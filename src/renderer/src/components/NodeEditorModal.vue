@@ -403,7 +403,7 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 .node-modal-shade { z-index: 72; }
 .node-modal { display: flex; flex-direction: column; width: min(920px, calc(100vw - 40px)); height: min(720px, calc(100vh - 48px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .node-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px 12px; border-bottom: 1px solid var(--app-divider); }
-.node-modal-head h2 { margin: 0; font-size: var(--font-size-body); font-weight: 650; }
+.node-modal-head h2 { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .node-modal-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
 .node-mode { display: inline-flex; padding: 2px; border-radius: 7px; background: color-mix(in srgb, var(--app-text) 8%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-text) 8%, transparent); }
 .node-mode button { min-width: 56px; height: 22px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; color: var(--app-muted); font-size: var(--font-size-xs); }

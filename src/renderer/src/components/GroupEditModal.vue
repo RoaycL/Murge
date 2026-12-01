@@ -104,7 +104,7 @@ function submit(): void {
 .group-edit { display: flex; flex-direction: column; width: min(460px, calc(100vw - 40px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .ge-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid var(--app-divider); }
 .ge-head > div { min-width: 0; }
-.ge-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-body); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.ge-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .ge-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
 .ge-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 8px; background: color-mix(in srgb, var(--app-text) 6%, transparent); }
 .ge-icon :deep(img) { width: 100%; height: 100%; object-fit: contain; }

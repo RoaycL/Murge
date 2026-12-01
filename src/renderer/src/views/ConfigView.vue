@@ -701,7 +701,7 @@ const selectedProfile = computed(() => profilesStore.profiles.find((entry) => en
   padding: 8px 10px;
   text-align: left;
   color: var(--app-text);
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
   white-space: nowrap;
 }
 .card-menu button:hover {

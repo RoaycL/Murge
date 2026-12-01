@@ -225,7 +225,7 @@ onMounted(async () => {
 .gd-source-row { display:grid; grid-template-columns: 150px 1fr; align-items:center; gap:var(--space-5); padding:9px 0; border-bottom:1px solid var(--app-divider); font-size:var(--font-size-sm); }
 .gd-source-row:last-child { border-bottom:0; }
 .gd-label { color: var(--app-muted); font-size: var(--font-size-xs); }
-.gd-note { margin: 6px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
+.gd-note { margin: 6px 0 0; color: var(--app-muted); font-size: var(--font-size-xs); }
 .gd-select,
 .gd-input {
   width: 100%;

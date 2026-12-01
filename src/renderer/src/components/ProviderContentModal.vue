@@ -88,7 +88,7 @@ async function copyContent(): Promise<void> {
 .provider-content-modal { width: min(960px, 100%); height: min(760px, 100%); min-height: 320px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--app-divider); border-radius: var(--radius-panel); background: var(--app-popover); -webkit-backdrop-filter: var(--app-popover-filter); backdrop-filter: var(--app-popover-filter); color: var(--app-text); box-shadow: 0 24px 72px rgb(0 0 0 / 28%); }
 .provider-content-modal > header { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 20px; border-bottom: 1px solid var(--app-divider); }
 .provider-content-heading { min-width: 0; }
-.provider-content-heading h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xl); }
+.provider-content-heading h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .provider-content-heading p { margin: 4px 0 0; color: var(--app-muted); font-size: var(--font-size-xs); }
 .provider-content-actions { display: flex; align-items: center; gap: var(--space-3); flex: none; }
 .secondary-button.compact { min-height: 30px; padding: 0 10px; display: inline-flex; align-items: center; gap: var(--space-2); }

@@ -163,7 +163,7 @@ const example = t('uiStyle.cssPlaceholder')
 .css-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: 10px; }
 .css-editor-actions small { margin-right: auto; color: var(--app-muted); font-size: var(--font-size-2xs); font-variant-numeric: tabular-nums; }
 .primary-button:disabled, .secondary-button:disabled { opacity: 0.5; cursor: default; }
-.section-hint { margin: 10px 2px 0; color: var(--app-muted); font-size: var(--font-size-2xs); line-height: 1.5; }
+.section-hint { margin: 10px 2px 0; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .css-variables { margin-top: 12px; color: var(--app-muted); font-size: var(--font-size-xs); }
 .css-variables summary { cursor: pointer; color: var(--app-text); }
 .css-variables dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 16px; margin: 10px 0 0; }

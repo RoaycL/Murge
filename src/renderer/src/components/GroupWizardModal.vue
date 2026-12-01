@@ -331,7 +331,7 @@ function submit(): void {
 .group-wizard { display: flex; flex-direction: column; width: min(700px, calc(100vw - 40px)); max-height: calc(100vh - 48px); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .group-wizard.step-2 { width: min(860px, calc(100vw - 40px)); height: min(620px, calc(100vh - 48px)); }
 .gw-head { padding: 16px 24px 12px; border-bottom: 1px solid var(--app-divider); }
-.gw-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-body); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.gw-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .gw-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
 .gw-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; }
 .gw-types { display: grid; gap: 4px; padding: 4px 6px; }

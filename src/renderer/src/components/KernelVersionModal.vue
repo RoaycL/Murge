@@ -132,7 +132,7 @@ async function confirmInstall(): Promise<void> {
   box-shadow: var(--app-shadow);
   padding: 18px;
 }
-.km-head h2 { margin: 0 0 5px; font-size: var(--font-size-lg); }
+.km-head h2 { margin: 0 0 5px; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .km-head p { margin: 0; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .km-toolbar { display: flex; gap: var(--space-3); margin-top: 14px; }
 .km-search {

@@ -42,4 +42,20 @@ describe('font size scale', () => {
       expect(rule?.[1], selector).toMatch(/font-size: var\(--font-size-md\);[^}]*font-weight: var\(--font-weight-semibold\)/)
     }
   })
+
+  it('gives large editor dialogs one title size', async () => {
+    for (const [file, selector] of [['GroupWizardModal', '.gw-head h2'], ['GroupEditModal', '.ge-head h2'], ['NodeEditorModal', '.node-modal-head h2'], ['KernelVersionModal', '.km-head h2'], ['ProviderContentModal', '.provider-content-heading h2']]) {
+      const source = await readFile(join(ROOT, `components/${file}.vue`), 'utf8')
+      const rule = source.match(new RegExp(`${selector.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`))
+      expect(rule?.[1], selector).toMatch(/font-size: var\(--font-size-lg\);[^}]*font-weight: var\(--font-weight-semibold\)/)
+    }
+  })
+
+  it('shows setting descriptions at 11px', async () => {
+    const css = await readFile(join(ROOT, 'styles/base.css'), 'utf8')
+    for (const selector of ['.preference-list small', '.inline-setting p', '.setting-help', '.form-columns p']) {
+      const rule = css.match(new RegExp(`${selector.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`))
+      expect(rule?.[1], selector).toMatch(/font-size: var\(--font-size-xs\)/)
+    }
+  })
 })

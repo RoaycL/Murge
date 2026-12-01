@@ -328,10 +328,10 @@ function submit(): void {
 
 <style scoped>
 .group-wizard-shade { z-index: 72; background: rgba(9, 11, 15, 0.28); }
-.group-wizard { display: flex; flex-direction: column; width: min(700px, calc(100vw - 40px)); max-height: calc(100vh - 48px); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
+.group-wizard { display: flex; flex-direction: column; width: min(700px, calc(100vw - 40px)); max-height: calc(100vh - 48px); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: var(--radius-panel); color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .group-wizard.step-2 { width: min(860px, calc(100vw - 40px)); height: min(620px, calc(100vh - 48px)); }
 .gw-head { padding: 16px 24px 12px; border-bottom: 1px solid var(--app-divider); }
-.gw-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-body); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.gw-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .gw-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
 .gw-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; }
 .gw-types { display: grid; gap: 4px; padding: 4px 6px; }
@@ -361,7 +361,7 @@ function submit(): void {
 .gw-table-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gw-options, .gw-final { display: grid; align-content: start; gap: 14px; min-height: 0; overflow: auto; }
 .gw-final { max-width: 560px; margin: 0 auto; width: 100%; }
-.gw-card { display: grid; padding: 0 14px; border-radius: 10px; background: color-mix(in srgb, var(--app-text) 4.5%, transparent); }
+.gw-card { display: grid; padding: 0 14px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--app-text) 4.5%, transparent); }
 .gw-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 40px; padding: 8px 0; border-top: 1px solid var(--app-divider); font-size: var(--font-size-sm); }
 .gw-row:first-child { border-top: 0; }
 .gw-card .switch:not(.on) { background: color-mix(in srgb, var(--app-text) 20%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-text) 14%, transparent); }
@@ -373,7 +373,7 @@ function submit(): void {
 .gw-pair { display: flex; flex: none; align-items: center; gap: 10px; }
 .gw-value { color: var(--app-muted); }
 .gw-select { flex: 0 1 260px; min-width: 0; }
-.gw-input { min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--app-divider); border-radius: 6px; background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); }
+.gw-input { min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--app-divider); border-radius: var(--radius-control); background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); }
 .gw-input::placeholder { color: var(--app-faint); }
 .gw-input:focus { outline: none; border-color: var(--app-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-blue) 22%, transparent); }
 .gw-input:disabled { opacity: 0.55; }

@@ -196,7 +196,7 @@ const ACTIONS: Array<{ value: RuleEditAction; label: string }> = [
 .rule-editor { display: grid; gap: 14px; }
 .rule-original { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--radius-panel); background: var(--app-surface-solid); }
 .rule-original small { color: var(--app-muted); font-size: var(--font-size-xs); }
-.rule-original code, .rule-line { font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: text; }
+.rule-original code, .rule-line { font: var(--font-size-sm)/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: text; }
 .rule-actions-list { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--radius-panel); background: var(--app-surface-solid); font-size: var(--font-size-sm); }
 .rule-form-card { display: grid; padding: 0 14px; border-radius: var(--radius-panel); background: var(--app-surface-solid); }
 .rule-form-card label { display: grid; grid-template-columns: minmax(90px, 34%) 1fr; align-items: center; gap: 12px; min-height: 38px; border-top: 1px solid var(--app-divider); font-size: var(--font-size-sm); }

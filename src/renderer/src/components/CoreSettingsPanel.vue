@@ -290,7 +290,7 @@ onMounted(async () => {
   background: var(--app-panel);
 }
 .core-group legend { padding: 0 6px; color: var(--app-muted); font-size: var(--font-size-xs); }
-.listener-note { margin: 0 0 8px; color: var(--app-muted); font-size: var(--font-size-2xs); line-height: 1.45; }
+.listener-note { margin: 0 0 8px; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.45; }
 .listener-list { display: grid; }
 .listener-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-7); min-height: 52px; border-bottom: 1px solid var(--app-divider); }
 .listener-row:last-child { border-bottom: 0; }

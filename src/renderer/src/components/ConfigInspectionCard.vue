@@ -50,7 +50,7 @@ onMounted(() => void refresh())
 </template>
 
 <style scoped>
-.inspection-card { margin-top: 18px; padding: 14px 16px; }
+.inspection-card { margin-top: 18px; padding: 14px 16px; border-radius: var(--radius-md); }
 .inspection-card header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); }
 .inspection-card h3 { margin: 0; font-size: var(--font-size-md); }
 .inspection-card header p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
@@ -65,7 +65,7 @@ onMounted(() => void refresh())
 .inspection-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-4); margin-top: 10px; }
 .inspection-columns details { min-width: 0; border: 1px solid var(--app-divider); border-radius: var(--radius-control); overflow: hidden; }
 .inspection-columns summary { padding: 8px 10px; cursor: pointer; color: var(--app-muted); font-size: var(--font-size-xs); }
-.inspection-columns pre { max-height: 220px; margin: 0; padding: 10px; overflow: auto; border-top: 1px solid var(--app-divider); background: var(--app-fill-subtle); font: 10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspection-columns pre { max-height: 220px; margin: 0; padding: 10px; overflow: auto; border-top: 1px solid var(--app-divider); background: var(--app-fill-subtle); font: var(--font-size-2xs)/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inspection-error { color: var(--app-danger); font-size: var(--font-size-xs); }
 @media (max-width: 720px) { .inspection-columns { grid-template-columns: 1fr; } }
 </style>

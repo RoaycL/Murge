@@ -463,7 +463,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', refreshOnFocus))
 .module-viewer-card dt { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
 .module-viewer-card dd { margin: 4px 0 0; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .module-viewer-section h3 { margin: 0 0 7px 4px; color: var(--app-muted); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
-.module-viewer-section pre { margin: 0; padding: 12px 14px; border-radius: var(--radius-panel); background: var(--app-surface-solid); font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.module-viewer-section pre { margin: 0; padding: 12px 14px; border-radius: var(--radius-panel); background: var(--app-surface-solid); font: var(--font-size-sm)/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .module-viewer-section pre.mitm { color: var(--app-danger); }
 .rewrite-kind-count { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .rewrite-kind-count:hover:not(:disabled) { color: var(--app-blue); }
@@ -472,7 +472,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', refreshOnFocus))
 .rewrite-active-list { display: grid; gap: 0; max-height: min(52vh, 420px); margin: 0; padding: 0; overflow: auto; list-style: none; border: 1px solid var(--app-divider); border-radius: var(--radius-control); }
 .rewrite-active-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--app-divider); }
 .rewrite-active-list li:first-child { border-top: 0; }
-.rewrite-active-list code { min-width: 0; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; user-select: text; }
+.rewrite-active-list code { min-width: 0; overflow-wrap: anywhere; font: var(--font-size-sm)/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; user-select: text; }
 .rewrite-active-list span { flex: 0 0 auto; max-width: 40%; overflow: hidden; color: var(--app-muted); font-size: var(--font-size-xs); text-overflow: ellipsis; white-space: nowrap; }
 .rewrite-kind-edit { min-height: 22px; padding: 0 8px; overflow: hidden; border: 1px solid var(--app-divider); border-radius: 6px; color: inherit; background: var(--app-surface-solid); font-size: var(--font-size-sm); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .rewrite-kind-edit:hover:not(:disabled) { background: var(--app-fill); }

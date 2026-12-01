@@ -206,7 +206,7 @@ defineExpose({ goToLine })
   border-right: 1px solid var(--app-divider);
   background: var(--app-surface-solid);
   color: var(--app-faint);
-  font: 12px/var(--ye-line) ui-monospace, "Cascadia Code", Consolas, monospace;
+  font: var(--font-size-sm)/var(--ye-line) ui-monospace, "Cascadia Code", Consolas, monospace;
   text-align: right;
   user-select: none;
 }
@@ -220,7 +220,7 @@ defineExpose({ goToLine })
   margin: 0;
   padding: 8px 24px 8px 10px;
   border: 0;
-  font: 12px/var(--ye-line) ui-monospace, "Cascadia Code", Consolas, monospace;
+  font: var(--font-size-sm)/var(--ye-line) ui-monospace, "Cascadia Code", Consolas, monospace;
   letter-spacing: 0;
   tab-size: 2;
   white-space: pre;

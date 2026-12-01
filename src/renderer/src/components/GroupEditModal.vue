@@ -101,21 +101,21 @@ function submit(): void {
 
 <style scoped>
 .group-edit-shade { z-index: 72; background: rgba(9, 11, 15, 0.28); }
-.group-edit { display: flex; flex-direction: column; width: min(460px, calc(100vw - 40px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
+.group-edit { display: flex; flex-direction: column; width: min(460px, calc(100vw - 40px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: var(--radius-panel); color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .ge-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid var(--app-divider); }
 .ge-head > div { min-width: 0; }
-.ge-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-body); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.ge-head h2 { overflow: hidden; margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .ge-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
 .ge-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; overflow: hidden; border-radius: 8px; background: color-mix(in srgb, var(--app-text) 6%, transparent); }
 .ge-icon :deep(img) { width: 100%; height: 100%; object-fit: contain; }
 .ge-body { display: grid; gap: 10px; padding: 16px 20px; }
-.ge-card { display: grid; padding: 0 14px; border-radius: 10px; background: color-mix(in srgb, var(--app-text) 4.5%, transparent); }
+.ge-card { display: grid; padding: 0 14px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--app-text) 4.5%, transparent); }
 .ge-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 40px; padding: 8px 0; border-top: 1px solid var(--app-divider); font-size: var(--font-size-sm); }
 .ge-row:first-child { border-top: 0; }
 .ge-label { display: grid; gap: 3px; min-width: 0; }
 .ge-label b { font-weight: 600; }
 .ge-label small { color: var(--app-muted); font-size: var(--font-size-2xs); line-height: 1.45; }
-.ge-input { flex: 0 1 240px; width: 240px; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--app-divider); border-radius: 6px; background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); }
+.ge-input { flex: 0 1 240px; width: 240px; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--app-divider); border-radius: var(--radius-control); background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); }
 .ge-input::placeholder { color: var(--app-faint); }
 .ge-input:focus { outline: none; border-color: var(--app-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-blue) 22%, transparent); }
 .ge-note { margin: 0 4px; color: var(--app-muted); font-size: var(--font-size-2xs); line-height: 1.5; }

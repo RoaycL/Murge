@@ -188,7 +188,7 @@ onMounted(async () => {
 .pb-group legend { padding: 0 6px; color: var(--app-muted); font-size: var(--font-size-xs); }
 .pb-field { display: grid; gap: var(--space-2); }
 .pb-label { color: var(--app-muted); font-size: var(--font-size-xs); }
-.pb-note { margin: 6px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
+.pb-note { margin: 6px 0 0; color: var(--app-muted); font-size: var(--font-size-xs); }
 .pb-textarea {
   width: 100%;
   min-height: 90px;

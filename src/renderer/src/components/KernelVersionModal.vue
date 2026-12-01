@@ -128,11 +128,11 @@ async function confirmInstall(): Promise<void> {
   max-height: min(78vh, 600px);
   background: var(--app-popover); -webkit-backdrop-filter: var(--app-popover-filter); backdrop-filter: var(--app-popover-filter);
   border: 1px solid var(--app-divider);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-panel);
   box-shadow: var(--app-shadow);
   padding: 18px;
 }
-.km-head h2 { margin: 0 0 5px; font-size: var(--font-size-lg); }
+.km-head h2 { margin: 0 0 5px; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .km-head p { margin: 0; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .km-toolbar { display: flex; gap: var(--space-3); margin-top: 14px; }
 .km-search {

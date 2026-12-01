@@ -568,11 +568,11 @@ onMounted(async () => {
 .editor-button:disabled{opacity:.5;cursor:not-allowed}
 .startup-behavior span:first-child{display:flex;flex-direction:column;gap:var(--space-1)}
 .startup-detail{color:var(--app-muted);font-size:var(--font-size-xs);font-weight:var(--font-weight-regular)}
-.backup-panel{padding:20px}
+.backup-panel{padding:20px;border-radius:var(--radius-md)}
 .backup-intro strong{font-size:var(--font-size-body)}
 .backup-intro p{max-width:650px;margin:5px 0 18px;color:var(--app-muted);font-size:var(--font-size-xs);line-height:1.6}
 .backup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-7)}
-.backup-action{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:16px;border:1px solid var(--app-divider);border-radius:var(--radius-card);background:color-mix(in srgb,var(--app-bg) 55%,var(--app-surface))}
+.backup-action{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:16px;border:1px solid var(--app-divider);border-radius:var(--radius-md);background:color-mix(in srgb,var(--app-bg) 55%,var(--app-surface))}
 .backup-action>strong{font-size:var(--font-size-md)}
 .backup-action>input{width:100%;max-width:320px;height:35px;padding:0 11px;border:1px solid var(--app-divider);border-radius:var(--radius-control);background:var(--app-surface);color:var(--app-text)}
 .backup-action>button{margin-top:auto}
@@ -582,7 +582,7 @@ onMounted(async () => {
 .backup-preview.incompatible{background:color-mix(in srgb,var(--app-danger) 10%,var(--app-surface))}
 .backup-preview span{overflow-wrap:anywhere}
 .backup-preview label{display:flex;align-items:center;gap:var(--space-3);margin:5px 0}
-.webdav-backup{display:grid;gap:var(--space-4);margin-top:16px;padding:16px;border:1px solid var(--app-divider);border-radius:var(--radius-card)}
+.webdav-backup{display:grid;gap:var(--space-4);margin-top:16px;padding:16px;border:1px solid var(--app-divider);border-radius:var(--radius-md)}
 .webdav-backup>strong{font-size:var(--font-size-md)}
 .webdav-backup p{margin:0;color:var(--app-muted);font-size:var(--font-size-xs);line-height:1.5}
 .webdav-backup input{min-width:0;width:100%;height:35px;padding:0 11px;border:1px solid var(--app-divider);border-radius:var(--radius-control);background:var(--app-surface);color:var(--app-text)}

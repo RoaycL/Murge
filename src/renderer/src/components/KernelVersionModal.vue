@@ -128,7 +128,7 @@ async function confirmInstall(): Promise<void> {
   max-height: min(78vh, 600px);
   background: var(--app-popover); -webkit-backdrop-filter: var(--app-popover-filter); backdrop-filter: var(--app-popover-filter);
   border: 1px solid var(--app-divider);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-panel);
   box-shadow: var(--app-shadow);
   padding: 18px;
 }

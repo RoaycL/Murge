@@ -406,7 +406,7 @@ watch(() => kernel.status.phase, (phase, previous) => {
 .node-delay.timeout { color: var(--app-danger); }
 .node-delay.idle { color: var(--app-faint); }
 .panel-error { margin-top: 14px; color: var(--app-danger); font-size: var(--font-size-sm); }
-.empty-state { margin-top: 26px; padding: 26px; border: 1px dashed var(--app-divider); border-radius: var(--radius-control); }
+.empty-state { margin-top: 26px; padding: 26px; border: 1px dashed var(--app-divider); border-radius: var(--radius-md); }
 .empty-state p { margin: 0 0 8px; }
 .empty-state span { color: var(--app-muted); font-size: var(--font-size-sm); }
 .empty-state button { margin-top: 12px; height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: var(--app-fill); }

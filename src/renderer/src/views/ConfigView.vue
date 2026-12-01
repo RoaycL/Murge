@@ -598,7 +598,7 @@ const selectedProfile = computed(() => profilesStore.profiles.find((entry) => en
 .empty-state {
   padding: 18px;
   border: 1px dashed var(--app-divider);
-  border-radius: var(--radius-large);
+  border-radius: var(--radius-md);
   color: var(--app-muted);
   text-align: center;
   margin: 8px 0;
@@ -690,14 +690,14 @@ const selectedProfile = computed(() => profilesStore.profiles.find((entry) => en
   min-width: 120px;
   background: var(--app-popover); -webkit-backdrop-filter: var(--app-popover-filter); backdrop-filter: var(--app-popover-filter);
   border: 1px solid var(--app-divider);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card);
   box-shadow: var(--app-shadow);
   padding: 6px;
 }
 .card-menu button {
   border: 0;
   background: transparent;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-sm);
   padding: 8px 10px;
   text-align: left;
   color: var(--app-text);

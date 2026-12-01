@@ -50,7 +50,7 @@ onMounted(() => void refresh())
 </template>
 
 <style scoped>
-.inspection-card { margin-top: 18px; padding: 14px 16px; }
+.inspection-card { margin-top: 18px; padding: 14px 16px; border-radius: var(--radius-md); }
 .inspection-card header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); }
 .inspection-card h3 { margin: 0; font-size: var(--font-size-md); }
 .inspection-card header p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }

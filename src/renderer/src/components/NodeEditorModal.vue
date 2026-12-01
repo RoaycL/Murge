@@ -401,7 +401,7 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 
 <style scoped>
 .node-modal-shade { z-index: 72; }
-.node-modal { display: flex; flex-direction: column; width: min(920px, calc(100vw - 40px)); height: min(720px, calc(100vh - 48px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: 14px; color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
+.node-modal { display: flex; flex-direction: column; width: min(920px, calc(100vw - 40px)); height: min(720px, calc(100vh - 48px)); overflow: hidden; border: 1px solid var(--glass-edge); border-radius: var(--radius-panel); color: var(--app-text); background: var(--glass-bg); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-shadow); }
 .node-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px 12px; border-bottom: 1px solid var(--app-divider); }
 .node-modal-head h2 { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .node-modal-head p { margin: 3px 0 0; color: var(--app-muted); font-size: var(--font-size-2xs); }
@@ -412,7 +412,7 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 .nf-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; align-items: start; }
 .nf-column { display: grid; gap: 16px; min-width: 0; }
 .nf-section h3 { margin: 0 0 6px 4px; color: var(--app-muted); font-size: var(--font-size-2xs); font-weight: 600; letter-spacing: 0.02em; }
-.nf-card { display: grid; padding: 0 14px; border-radius: 10px; background: color-mix(in srgb, var(--app-text) 4.5%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-text) 6%, transparent); }
+.nf-card { display: grid; padding: 0 14px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--app-text) 4.5%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-text) 6%, transparent); }
 .nf-card .switch:not(.on) { background: color-mix(in srgb, var(--app-text) 20%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-text) 14%, transparent); }
 .nf-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: center; gap: 12px; min-height: 38px; padding: 6px 0; border-top: 1px solid var(--app-divider); font-size: var(--font-size-sm); }
 .nf-row:first-child { border-top: 0; }
@@ -422,8 +422,8 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 .nf-label small { color: var(--app-muted); font-size: var(--font-size-2xs); line-height: 1.4; }
 .nf-control { min-width: 0; }
 .nf-control :deep(.app-select) { min-width: 0; }
-.nf-control :deep(.app-select-trigger) { min-height: 26px; border-radius: 6px; }
-.nf-input { width: 100%; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--app-text) 12%, transparent); border-radius: 6px; background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.05); transition: border-color 0.12s, box-shadow 0.12s; }
+.nf-control :deep(.app-select-trigger) { min-height: 26px; border-radius: var(--radius-control); }
+.nf-input { width: 100%; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--app-text) 12%, transparent); border-radius: var(--radius-control); background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.05); transition: border-color 0.12s, box-shadow 0.12s; }
 .nf-input::placeholder { color: var(--app-faint); }
 .nf-input:focus { outline: none; border-color: var(--app-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-blue) 22%, transparent); }
 .nf-area { height: auto; min-height: 64px; padding: 6px 9px; font: var(--font-size-sm)/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
@@ -432,7 +432,7 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 .nf-groups { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 11px 14px; font-size: var(--font-size-sm); }
 .nf-groups .surge-check input { accent-color: var(--app-blue); }
 .nf-text { display: grid; gap: 10px; height: 100%; grid-template-rows: minmax(220px, 1fr) auto auto; }
-.nf-text-area { height: 100%; min-height: 220px; padding: 12px 14px; border-radius: 10px; font: var(--font-size-sm)/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; resize: none; }
+.nf-text-area { height: 100%; min-height: 220px; padding: 12px 14px; border-radius: var(--radius-md); font: var(--font-size-sm)/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; resize: none; }
 .nf-hint { margin: 0 6px; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .nf-absent { color: var(--app-warning); }
 .nf-warning { margin: 0 6px; color: var(--app-warning, #d97706); font-size: var(--font-size-xs); line-height: 1.5; }

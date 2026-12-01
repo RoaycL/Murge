@@ -80,7 +80,7 @@ onBeforeUnmount(() => listen(false))
 .popover-item:hover:not(:disabled), .popover-item:focus-visible, .popover-item.active { outline: none; color: var(--app-on-accent); background: var(--app-blue); }
 .popover-item:disabled { opacity: 0.45; }
 .popover-item.danger:not(:hover):not(:focus-visible) { color: var(--app-danger); }
-.popover-sub i { font-size: 15px; font-style: normal; line-height: 1; opacity: 0.7; }
+.popover-sub i { font-size: var(--font-size-lg); font-style: normal; line-height: 1; opacity: 0.7; }
 .popover-sep { height: 1px; margin: 4px 10px; background: var(--app-divider); }
 .popover-section { padding: 6px 10px 2px; color: var(--app-muted); font-size: var(--font-size-2xs); font-weight: 600; }
 .popover-info { display: block; overflow: hidden; padding: 2px 10px; color: var(--app-muted); font-size: var(--font-size-sm); text-overflow: ellipsis; white-space: nowrap; }

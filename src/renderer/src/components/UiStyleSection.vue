@@ -157,7 +157,7 @@ const example = t('uiStyle.cssPlaceholder')
 .font-scale button { min-width: 48px; }
 .custom-css-section .preference-list { margin-bottom: var(--space-5); }
 .css-editor-card { padding: 10px; border-radius: var(--radius-md); }
-.css-editor { display: block; box-sizing: border-box; width: 100%; min-height: 220px; padding: 10px 12px; border: 1px solid var(--app-divider); border-radius: var(--radius-control); background: var(--app-panel); color: inherit; font: 12.5px/1.55 "Cascadia Code", Consolas, ui-monospace, monospace; resize: vertical; tab-size: 2; white-space: pre; outline: none; }
+.css-editor { display: block; box-sizing: border-box; width: 100%; min-height: 220px; padding: 10px 12px; border: 1px solid var(--app-divider); border-radius: var(--radius-control); background: var(--app-panel); color: inherit; font: var(--font-size-sm)/1.55 "Cascadia Code", Consolas, ui-monospace, monospace; resize: vertical; tab-size: 2; white-space: pre; outline: none; }
 .css-editor:focus { border-color: color-mix(in srgb, var(--app-blue) 55%, transparent); }
 .css-editor-actions button { font-size: var(--font-size-sm); }
 .css-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); margin-top: 10px; }

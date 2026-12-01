@@ -426,13 +426,13 @@ const TEXT_PLACEHOLDER = t('nodeEditor.textHelp')
 .nf-input { width: 100%; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--app-text) 12%, transparent); border-radius: 6px; background: var(--app-surface-solid); color: var(--app-text); font-size: var(--font-size-sm); box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.05); transition: border-color 0.12s, box-shadow 0.12s; }
 .nf-input::placeholder { color: var(--app-faint); }
 .nf-input:focus { outline: none; border-color: var(--app-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-blue) 22%, transparent); }
-.nf-area { height: auto; min-height: 64px; padding: 6px 9px; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
+.nf-area { height: auto; min-height: 64px; padding: 6px 9px; font: var(--font-size-sm)/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
 .nf-endpoint { display: grid; grid-template-columns: minmax(0, 1fr) auto 74px; align-items: center; gap: 6px; }
 .nf-endpoint i { color: var(--app-muted); font-style: normal; }
 .nf-groups { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 11px 14px; font-size: var(--font-size-sm); }
 .nf-groups .surge-check input { accent-color: var(--app-blue); }
 .nf-text { display: grid; gap: 10px; height: 100%; grid-template-rows: minmax(220px, 1fr) auto auto; }
-.nf-text-area { height: 100%; min-height: 220px; padding: 12px 14px; border-radius: 10px; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; resize: none; }
+.nf-text-area { height: 100%; min-height: 220px; padding: 12px 14px; border-radius: 10px; font: var(--font-size-sm)/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; resize: none; }
 .nf-hint { margin: 0 6px; color: var(--app-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .nf-absent { color: var(--app-warning); }
 .nf-warning { margin: 0 6px; color: var(--app-warning, #d97706); font-size: var(--font-size-xs); line-height: 1.5; }

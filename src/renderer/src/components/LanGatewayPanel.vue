@@ -132,7 +132,7 @@ async function copyText(text: string): Promise<void> {
   border-radius: var(--radius-control);
   background: var(--app-fill);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
   user-select: text;
 }

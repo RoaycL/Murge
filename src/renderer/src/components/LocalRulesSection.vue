@@ -161,7 +161,7 @@ onMounted(() => {
 .local-rule-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px 9px 16px; border-top: 1px solid var(--app-divider); }
 .local-rule-row:first-child { border-top: 0; }
 .local-rule-row.off code { opacity: 0.5; }
-.local-rule-row > code, .local-edit-text code { flex: 1; min-width: 0; overflow: hidden; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.local-rule-row > code, .local-edit-text code { flex: 1; min-width: 0; overflow: hidden; font: var(--font-size-sm)/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .local-edit-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .local-edit-text small { overflow: hidden; color: var(--app-muted); font-size: var(--font-size-xs); text-overflow: ellipsis; white-space: nowrap; }
 .local-rule-error { color: var(--app-danger); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); white-space: nowrap; }

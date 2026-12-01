@@ -93,7 +93,7 @@ async function copyContent(): Promise<void> {
 .provider-content-actions { display: flex; align-items: center; gap: var(--space-3); flex: none; }
 .secondary-button.compact { min-height: 30px; padding: 0 10px; display: inline-flex; align-items: center; gap: var(--space-2); }
 .provider-content-body { min-height: 0; flex: 1; padding: 14px; background: color-mix(in srgb, var(--app-surface) 92%, var(--app-text) 8%); }
-.provider-content-body pre { box-sizing: border-box; width: 100%; height: 100%; margin: 0; overflow: auto; padding: 16px; border: 1px solid var(--app-divider); border-radius: var(--radius-card); background: var(--app-surface); color: var(--app-text); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; white-space: pre; tab-size: 2; user-select: text; }
+.provider-content-body pre { box-sizing: border-box; width: 100%; height: 100%; margin: 0; overflow: auto; padding: 16px; border: 1px solid var(--app-divider); border-radius: var(--radius-card); background: var(--app-surface); color: var(--app-text); font: var(--font-size-sm)/1.6 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; white-space: pre; tab-size: 2; user-select: text; }
 .provider-content-state { margin: 18px; color: var(--app-muted); }
 .provider-content-error { display: flex; align-items: flex-start; gap: var(--space-3); margin: 8px; padding: 13px 14px; border: 1px solid color-mix(in srgb, var(--app-danger) 32%, transparent); border-radius: var(--radius-md); color: var(--app-danger); background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
 @media (max-width: 620px) {

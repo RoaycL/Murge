@@ -819,7 +819,10 @@ pub async fn dispatch(
                 .to_string();
             let meta =
                 profiles.replace_document(&id, &string_arg(payload, 1).unwrap_or_default())?;
-            if previous_active.as_deref() == Some(id.as_str()) {
+            // The active profile, or a 机场 whose nodes the active config carries.
+            if previous_active.as_deref() == Some(id.as_str())
+                || (previous_active.is_some() && airport_in_use(&id))
+            {
                 if let Err(error) = profile_reload_step(
                     profiles,
                     overrides,
@@ -1609,6 +1612,12 @@ fn profile_rollback(
 
 /// Shared manual/automatic subscription transaction, including unchanged-YAML
 /// suppression and rollback before any fallback recovery start.
+/// True when `id` is marked 用作机场, so the active config carries its nodes.
+fn airport_in_use(id: &str) -> bool {
+    crate::local_edits::global()
+        .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, id))
+}
+
 pub(crate) async fn refresh_subscription(
     id: &str,
     profiles: &Arc<ProfilesService>,
@@ -1635,14 +1644,7 @@ pub(crate) async fn refresh_subscription(
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
-    let is_airport = previous_active.is_some()
-        && crate::local_edits::global().is_some_and(|local| {
-            local
-                .settings()
-                .airports
-                .iter()
-                .any(|airport| airport == id)
-        });
+    let is_airport = previous_active.is_some() && airport_in_use(id);
     if (previous_active.as_deref() == Some(id) || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {

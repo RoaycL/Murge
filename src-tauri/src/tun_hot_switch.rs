@@ -128,7 +128,16 @@ where
     /// would make the shared core exit and leave an enabled system proxy with
     /// no listener.
     external_tun_in_use: ExternalTunProbe,
+    /// The full TUN-on document when the active profile has no usable DNS
+    /// (`live_config::build_tun_takeover_profile`); `None` keeps the PATCH.
+    dns_takeover: DnsTakeoverPayload,
 }
+
+/// A takeover reload re-initializes providers; allow more than a PATCH.
+const TAKEOVER_RELOAD_TIMEOUT_MS: u64 = 60_000;
+
+/// Builds the takeover reload document, or `None` when no takeover is due.
+pub type DnsTakeoverPayload = Box<dyn Fn() -> BoxFut<'static, Option<String>> + Send + Sync>;
 
 impl<T, D> MihomoHotSwitchTunAdapter<T, D>
 where
@@ -146,7 +155,17 @@ where
             read_dns_enabled,
             ready_timeout_ms: DEFAULT_READY_TIMEOUT_MS,
             external_tun_in_use: Box::new(|_| Box::pin(async { false })),
+            dns_takeover: Box::new(|| Box::pin(async { None })),
         }
+    }
+
+    /// The composition root supplies the takeover document builder.
+    pub fn with_dns_takeover(
+        mut self,
+        build: impl Fn() -> BoxFut<'static, Option<String>> + Send + Sync + 'static,
+    ) -> Self {
+        self.dns_takeover = Box::new(build);
+        self
     }
 
     /// The TS externalTunInUse probe: the composition root supplies the real
@@ -241,15 +260,44 @@ where
                 }
             }
             next.insert("enable".into(), json!(true));
-            // clash-party parity: port-53 hijacking only exists when a live
+            // A profile without a usable DNS module gets the app's managed DNS
+            // with TUN (tun_profile.rs). The dns block cannot be PATCHed, so
+            // that switch reloads the whole document with this tun block;
+            // otherwise port-53 hijacking only exists when the profile's own
             // DNS module can answer the hijacked queries.
-            if !document_dns_enabled((self.read_dns_enabled)().await.as_deref()) {
-                next.insert("dns-hijack".into(), json!([]));
-            }
-            if let Err(error) = client
-                .patch_config(&json!({ "tun": Value::Object(next) }))
-                .await
+            let dns_enabled = document_dns_enabled((self.read_dns_enabled)().await.as_deref());
+            let takeover = if dns_enabled {
+                None
+            } else {
+                (self.dns_takeover)().await
+            };
+            let applied = match takeover
+                .as_deref()
+                .and_then(crate::override_apply::parse_yaml_to_object)
             {
+                Some(mut document) => {
+                    document.insert("tun".into(), Value::Object(next));
+                    if let Some(mode) = current.get("mode").filter(|mode| mode.is_string()) {
+                        document.insert("mode".into(), mode.clone());
+                    }
+                    let payload = crate::override_apply::stringify_yaml(Value::Object(document));
+                    crate::diag!("[tun] profile has no usable DNS: enabling TUN with managed DNS");
+                    client
+                        .reload_config_within(&payload, TAKEOVER_RELOAD_TIMEOUT_MS)
+                        .await
+                        .map(|_| ())
+                }
+                None => {
+                    if !dns_enabled {
+                        next.insert("dns-hijack".into(), json!([]));
+                    }
+                    client
+                        .patch_config(&json!({ "tun": Value::Object(next) }))
+                        .await
+                        .map(|_| ())
+                }
+            };
+            if let Err(error) = applied {
                 // Roll the previous tun block back, best-effort; a failed
                 // rollback is the unconfirmed state.
                 return match self
@@ -399,6 +447,10 @@ mod tests {
                         (204, String::new())
                     }
                 }
+                ("PUT", "/configs") => {
+                    log.lock().unwrap().push(format!("PUT {body}"));
+                    (204, String::new())
+                }
                 ("GET", "/version") => (200, json!({ "version": "v0.0.0-test" }).to_string()),
                 _ => (404, String::new()),
             },
@@ -511,6 +563,53 @@ mod tests {
         let _ = TunMutationAdapter::enable(&adapter, &intent).await.unwrap();
         let patch: Value = serde_json::from_str(&log.lock().unwrap()[0]).unwrap();
         assert_eq!(patch["tun"]["dns-hijack"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn enable_reloads_with_managed_dns_when_the_document_has_none() {
+        let log: SharedLog = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let configs: Configs = std::sync::Arc::new(Mutex::new(vec![
+            json!({ "tun": { "enable": false }, "mode": "global" }),
+            json!({ "tun": { "enable": true } }),
+        ]));
+        let adapter = MihomoHotSwitchTunAdapter::new(
+            factory(configs, log.clone(), false),
+            model_reader(json!({
+                "device": "Mihomo", "mtu": 1500, "dnsHijack": ["any:53"],
+                "autoRoute": true, "autoDetectInterface": true, "strictRoute": false
+            })),
+            dns_reader(Some("rules:\n  - MATCH,DIRECT\n")),
+        )
+        .with_dns_takeover(|| {
+            Box::pin(async {
+                Some(
+                    "mode: rule\ndns:\n  enable: true\n  enhanced-mode: fake-ip\ntun:\n  enable: false\nrules:\n  - MATCH,DIRECT\n"
+                        .to_string(),
+                )
+            })
+        })
+        .with_ready_timeout(50);
+        let intent = MihomoOwnedTunIntent {
+            schema_version: 2,
+            device: "Murge TUN".into(),
+            stack: "mixed".into(),
+        };
+        let result = TunMutationAdapter::enable(&adapter, &intent).await.unwrap();
+        assert!(
+            matches!(result, TunEnableResult::Active { .. }),
+            "{result:?}"
+        );
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 1, "a reload, no PATCH: {log:?}");
+        let body: Value = serde_json::from_str(log[0].strip_prefix("PUT ").unwrap()).unwrap();
+        let document =
+            crate::override_apply::parse_yaml_to_object(body["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(document["dns"]["enable"], json!(true));
+        assert_eq!(document["tun"]["enable"], json!(true));
+        assert_eq!(document["tun"]["device"], json!("Murge TUN"));
+        assert_eq!(document["tun"]["dns-hijack"], json!(["any:53"]));
+        // The live outbound mode survives the reload.
+        assert_eq!(document["mode"], json!("global"));
     }
 
     #[tokio::test]

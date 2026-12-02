@@ -812,6 +812,7 @@ pub fn run() {
                 // The authoritative DNS-enabled flag: read from the SAME
                 // enhanced document the kernel materializes (overrides → DNS
                 // → sniffer); no profile → no DNS module → false.
+                let takeover_handle = handle.clone();
                 let read_dns_enabled = move || {
                     let handle = handle.clone();
                     Box::pin(async move {
@@ -861,6 +862,27 @@ pub fn run() {
                                 })
                             }).unwrap_or(false)
                         })
+                    })
+                    // A profile without usable DNS: TUN turns on with the
+                    // managed DNS through a full reload (dns is not PATCHable).
+                    .with_dns_takeover(move || {
+                        let handle = takeover_handle.clone();
+                        Box::pin(async move {
+                            let profiles =
+                                handle.state::<std::sync::Arc<crate::profile_service::ProfilesService>>();
+                            let overrides = handle.state::<std::sync::Arc<crate::override_service::OverrideService>>();
+                            let models = handle.state::<std::sync::Arc<crate::enhancements::ModelStores>>();
+                            match crate::live_config::build_tun_takeover_profile(&profiles, &overrides, &models) {
+                                Ok(payload) => payload,
+                                Err(error) => {
+                                    crate::diag!(
+                                        "[tun] managed DNS document unavailable: {}",
+                                        error.extract_message()
+                                    );
+                                    None
+                                }
+                            }
+                        }) as tun_hot_switch::BoxFutDocument
                     }),
                 )
             } else {

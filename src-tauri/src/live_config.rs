@@ -544,6 +544,7 @@ impl<'a> LiveConfigReloader<'a> {
                     options.insert("core".into(), core);
                     options.insert("geodata".into(), geodata);
                     options.insert("tunEnabled".into(), json!(true));
+                    options.insert("dnsSettings".into(), self.models.dns.get());
                 }
                 crate::tun_profile::generate_proxied_tun_config(&options)?
             }
@@ -885,13 +886,45 @@ pub fn build_service_profile(
     let core = enhancements::coerce_core_settings(&models.core.get());
     let runtime = LiveConfigRuntime::from_core(&core);
     record_applied_mixed_port(runtime.mixed_port);
+    build_tun_profile(document, core, &runtime, models, false)
+}
+
+/// The full TUN-on document for a hot switch that must also take DNS over:
+/// `Some` only when an active profile exists and its final document has no
+/// usable DNS module (`tun_profile::dns_takeover_needed`). mihomo cannot
+/// PATCH the dns block, so the hot switch applies this with a reload.
+pub fn build_tun_takeover_profile(
+    profiles: &Arc<ProfilesService>,
+    overrides: &OverrideService,
+    models: &enhancements::ModelStores,
+) -> Result<Option<String>, IpcError> {
+    let Some(document) = resolve_enhanced_document(profiles, overrides, models)? else {
+        return Ok(None);
+    };
+    let dns =
+        override_apply::parse_yaml_to_object(&document).and_then(|data| data.get("dns").cloned());
+    if !crate::tun_profile::dns_takeover_needed(dns.as_ref()) {
+        return Ok(None);
+    }
+    let core = enhancements::coerce_core_settings(&models.core.get());
+    let runtime = LiveConfigRuntime::from_core(&core);
+    build_tun_profile(Some(document), core, &runtime, models, true).map(Some)
+}
+
+fn build_tun_profile(
+    document: Option<String>,
+    core: Value,
+    runtime: &LiveConfigRuntime,
+    models: &enhancements::ModelStores,
+    tun_enabled: bool,
+) -> Result<String, IpcError> {
     let mut options = runtime.builder_options();
     if let Some(map) = options.as_object_mut() {
         map.insert(
             "tunConfig".into(),
             enhancements::coerce_tun_config(&models.tun_config.get()),
         );
-        map.insert("tunEnabled".into(), json!(false));
+        map.insert("tunEnabled".into(), json!(tun_enabled));
     }
     match document {
         Some(document) => {
@@ -902,6 +935,7 @@ pub fn build_service_profile(
                     "geodata".into(),
                     enhancements::coerce_geodata_settings(&models.geodata.get()),
                 );
+                map.insert("dnsSettings".into(), models.dns.get());
             }
             crate::tun_profile::generate_proxied_tun_config(&options)
         }
@@ -937,6 +971,7 @@ pub fn build_validation_profile(
             enhancements::coerce_tun_config(&models.tun_config.get()),
         );
         map.insert("tunEnabled".into(), json!(true));
+        map.insert("dnsSettings".into(), models.dns.get());
     }
     crate::tun_profile::generate_proxied_tun_config(&options)
 }

@@ -987,6 +987,31 @@ fn exclude_literal_proxy_servers(
 /// providers and rules are preserved and mihomo owns the adapter. The safety
 /// transform is NOT reimplemented here — `build_profile_kernel_config` is
 /// reused verbatim; the only deliberate divergence is the `tun:` block.
+/// Whether a document's `dns` block leaves TUN without a live DNS module:
+/// no block at all, or `enable` other than `true`.
+pub fn dns_takeover_needed(dns: Option<&Value>) -> bool {
+    dns.and_then(|dns| dns.get("enable")) != Some(&Value::Bool(true))
+}
+
+/// The DNS block the app takes over with when TUN is on and the profile has
+/// no usable DNS: the saved DNS settings (stock defaults: fake-ip with DoH
+/// nameservers), enabled even while DNS 复写 itself is off. A fake-ip range
+/// the profile chose is kept, since smart cores derive the TUN prefix from it.
+pub fn managed_tun_dns_block(existing: Option<&Value>, dns_settings: &Value) -> Value {
+    let mut enhancement = crate::enhancements::coerce_dns_enhancement(dns_settings);
+    enhancement["enabled"] = json!(true);
+    let mut block = crate::enhancements::build_dns_block(&enhancement);
+    if let (Some(range), Some(object)) = (
+        existing
+            .and_then(|dns| dns.get("fake-ip-range"))
+            .filter(|range| range.is_string()),
+        block.as_object_mut(),
+    ) {
+        object.insert("fake-ip-range".into(), range.clone());
+    }
+    block
+}
+
 pub fn generate_proxied_tun_config(options: &Value) -> Result<String, IpcError> {
     let mixed_port = options["mixedPort"].as_i64().unwrap_or(0);
     let controller_port = options["controllerPort"].as_i64().unwrap_or(0);
@@ -1117,23 +1142,29 @@ pub fn generate_proxied_tun_config(options: &Value) -> Result<String, IpcError> 
     crate::local_edits::extend_tun_excludes(&mut tun_block);
     data.insert("tun".into(), Value::Object(tun_block.clone()));
 
-    // DNS takeover follows clash-party's `controlDns=false` default: the
-    // profile is authoritative and this pass never force-enables the DNS
-    // module. Port-53 hijacking is cleared when no live DNS module can answer
-    // the hijacked queries; when the module IS enabled only the fake-ip
-    // defaults the profile omitted are filled in.
+    // DNS authority: a profile whose DNS module is live stays authoritative
+    // (only the fake-ip defaults it omitted are filled in). A profile with no
+    // usable DNS (no dns block, or enable != true) cannot answer hijacked
+    // port-53 queries, so apps would resolve through the system resolver and
+    // domain rules would never match. With TUN on, the app takes DNS over with
+    // its managed fake-ip block instead; the hot-switch enable path performs
+    // the same takeover with a full reload (tun_hot_switch.rs). With TUN off
+    // (the service start before a hot switch) the profile is left as is.
+    let existing_dns = data.get("dns").cloned();
+    if tun_enabled && dns_takeover_needed(existing_dns.as_ref()) {
+        data.insert(
+            "dns".into(),
+            managed_tun_dns_block(existing_dns.as_ref(), &options["dnsSettings"]),
+        );
+    }
     let existing_dns = data.get("dns").cloned();
     let mut dns: Map<String, Value> = match existing_dns {
         Some(ref dns) if dns.is_object() => dns.as_object().cloned().unwrap_or_default(),
         _ => Map::new(),
     };
     if dns.get("enable") != Some(&Value::Bool(true)) && existing_dns.is_none() {
-        // clash-party parity: a profile without a dns block keeps the DNS
-        // module off and TUN does not hijack port 53, so apps keep real IPs.
-        // This must match the hot-switch enable path (which reads the same
-        // document and clears dns-hijack); a fake-ip fallback here made a later
-        // config reload flip a running TUN from real IPs to fake IPs and
-        // rebuild the adapter. Smart cores still derive the TUN prefix from
+        // TUN off and no dns block: the DNS module stays off and port 53 is
+        // not hijacked. Smart cores still derive the TUN prefix from
         // dns.fake-ip-range.
         tun_block.insert("dns-hijack".into(), json!([]));
         let mut baseline = Map::new();
@@ -1141,9 +1172,7 @@ pub fn generate_proxied_tun_config(options: &Value) -> Result<String, IpcError> 
         baseline.insert("fake-ip-range".into(), json!("198.18.0.1/16"));
         data.insert("dns".into(), Value::Object(baseline));
     } else if dns.get("enable") != Some(&Value::Bool(true)) {
-        // An explicit profile dns.enable=false remains authoritative. Port-53
-        // hijacking must be removed, even though this uncommon transition
-        // requires TUN to rebuild.
+        // TUN off and dns.enable=false: port-53 hijacking is removed.
         tun_block.insert("dns-hijack".into(), json!([]));
         // Smart cores derive the TUN IPv4 prefix from dns.fake-ip-range even
         // while DNS is explicitly disabled, so retain a stable prefix in that
@@ -1671,19 +1700,72 @@ mod tests {
         assert!(text.contains("198.51.100.7/32"), "{text}");
     }
 
-    #[test]
-    fn dns_without_a_live_module_follows_the_authority_contract() {
-        // clash-party parity: a document with NO dns block keeps the DNS
-        // module off and TUN does not hijack port 53 (apps keep real IPs);
-        // the fake-ip prefix stays for smart cores.
-        let text = generate_proxied_tun_config(&proxied_options(proxied_document())).unwrap();
-        let dns_hijack = text
-            .lines()
+    fn tun_hijack_lines(text: &str) -> String {
+        text.lines()
             .skip_while(|line| !line.starts_with("tun:"))
             .take_while(|line| !line.starts_with("rules:") && !line.starts_with("dns:"))
             .collect::<Vec<_>>()
-            .join("\n");
-        assert!(dns_hijack.contains("dns-hijack: []"), "{dns_hijack}");
+            .join("\n")
+    }
+
+    fn dns_section(text: &str) -> Value {
+        crate::override_apply::parse_yaml_to_object(text)
+            .and_then(|data| data.get("dns").cloned())
+            .unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn tun_takes_dns_over_when_the_profile_has_none() {
+        // No dns block, TUN on: the managed fake-ip DNS answers the hijacked
+        // port-53 queries, so domain rules match.
+        let text = generate_proxied_tun_config(&proxied_options(proxied_document())).unwrap();
+        assert!(
+            !tun_hijack_lines(&text).contains("dns-hijack: []"),
+            "{text}"
+        );
+        let dns = dns_section(&text);
+        assert_eq!(dns["enable"], true, "{text}");
+        assert_eq!(dns["enhanced-mode"], "fake-ip", "{text}");
+        assert_eq!(dns["fake-ip-range"], "198.18.0.1/16", "{text}");
+        assert_eq!(dns["nameserver"][0], "https://doh.pub/dns-query", "{text}");
+        assert!(text.contains("store-fake-ip: true"), "{text}");
+        assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
+
+        // dns.enable=false is taken over too; a chosen fake-ip range is kept.
+        let disabled = format!(
+            "dns:\n  enable: false\n  fake-ip-range: 198.19.0.1/16\n{}",
+            proxied_document()
+        );
+        let text = generate_proxied_tun_config(&proxied_options(&disabled)).unwrap();
+        let dns = dns_section(&text);
+        assert_eq!(dns["enable"], true, "{text}");
+        assert_eq!(dns["fake-ip-range"], "198.19.0.1/16", "{text}");
+        assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
+
+        // The saved DNS settings are used, enabled even while 复写 is off.
+        let mut options = proxied_options(proxied_document());
+        options["dnsSettings"] = json!({
+            "enabled": false,
+            "enhancedMode": "redir-host",
+            "nameserver": ["tls://1.1.1.1"]
+        });
+        let text = generate_proxied_tun_config(&options).unwrap();
+        let dns = dns_section(&text);
+        assert_eq!(dns["enable"], true, "{text}");
+        assert_eq!(dns["enhanced-mode"], "redir-host", "{text}");
+        assert_eq!(dns["nameserver"], json!(["tls://1.1.1.1"]), "{text}");
+        assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
+    }
+
+    #[test]
+    fn dns_without_a_live_module_follows_the_authority_contract() {
+        // TUN off (the service start before a hot switch): a document with
+        // NO dns block keeps the DNS module off and port 53 unhijacked; the
+        // fake-ip prefix stays for smart cores.
+        let mut options = proxied_options(proxied_document());
+        options["tunEnabled"] = json!(false);
+        let text = generate_proxied_tun_config(&options).unwrap();
+        assert!(tun_hijack_lines(&text).contains("dns-hijack: []"), "{text}");
         assert!(text.contains("dns:"), "{text}");
         assert!(text.contains("enable: false"), "{text}");
         assert!(!text.contains("enhanced-mode: fake-ip"), "{text}");
@@ -1691,26 +1773,22 @@ mod tests {
         assert!(text.contains("store-fake-ip: true"), "{text}");
         assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
 
+        // TUN off with an explicit dns.enable=false: hijacking is cleared and
+        // the fake-ip prefix is retained.
+        let disabled = format!("dns:\n  enable: false\n{}", proxied_document());
+        let mut options = proxied_options(&disabled);
+        options["tunEnabled"] = json!(false);
+        let text = generate_proxied_tun_config(&options).unwrap();
+        assert!(tun_hijack_lines(&text).contains("dns-hijack: []"), "{text}");
+        assert!(text.contains("enable: false"), "{text}");
+        assert!(text.contains("fake-ip-range: 198.18.0.1/16"), "{text}");
+        assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
+
         // An enabled dns block without a mode defaults to mihomo's own
         // redir-host, never a silent switch to fake-ip.
         let no_mode = format!("dns:\n  enable: true\n{}", proxied_document());
         let text = generate_proxied_tun_config(&proxied_options(&no_mode)).unwrap();
         assert!(text.contains("enhanced-mode: redir-host"), "{text}");
-        assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
-
-        // An EXPLICIT dns.enable=false stays authoritative: port-53 hijacking
-        // is cleared and the fake-ip prefix is retained for smart cores.
-        let disabled = format!("dns:\n  enable: false\n{}", proxied_document());
-        let text = generate_proxied_tun_config(&proxied_options(&disabled)).unwrap();
-        let dns_hijack = text
-            .lines()
-            .skip_while(|line| !line.starts_with("tun:"))
-            .take_while(|line| !line.starts_with("rules:") && !line.starts_with("dns:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(dns_hijack.contains("dns-hijack: []"), "{dns_hijack}");
-        assert!(text.contains("enable: false"), "{text}");
-        assert!(text.contains("fake-ip-range: 198.18.0.1/16"), "{text}");
         assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
 
         // With an enabled dns block (fake-ip, no filter) the defaults are filled.

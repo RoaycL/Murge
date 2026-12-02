@@ -247,7 +247,44 @@ impl PrivilegedKernelGateway {
                 owned = self.start_profile(&profile, requested.as_deref()).await?;
             }
         }
-        let observed = self.wait_until_ready_or_exited().await?;
+        // A port another program holds (one the service could not see or
+        // terminate, e.g. inside WSL's mirrored network) makes mihomo log a
+        // failed listen and keep running; a foreign controller on our port
+        // even answers our readiness probe with 401. Move exactly the ports
+        // mihomo could not bind and start once more on the new ones.
+        let observed = match self.wait_until_ready_or_exited().await? {
+            WaitOutcome::Ready(version) => version,
+            WaitOutcome::BindConflict(ports) => {
+                self.client.stop().await?;
+                let moved = match self.options.relocate_reserved.clone() {
+                    Some(relocate) => {
+                        let conflicting = ports.clone();
+                        tokio::task::spawn_blocking(move || relocate(conflicting))
+                            .await
+                            .map_err(|error| IpcError::internal(error.to_string()))??
+                    }
+                    None => Vec::new(),
+                };
+                if moved.is_empty() {
+                    return Err(IpcError::code(
+                        code::KERNEL_SPAWN_FAILED,
+                        crate::port_reservation::ports_in_use_message(&ports),
+                    ));
+                }
+                profile = (self.build_profile)()?;
+                owned = self.start_profile(&profile, requested.as_deref()).await?;
+                match self.wait_until_ready_or_exited().await? {
+                    WaitOutcome::Ready(version) => version,
+                    WaitOutcome::BindConflict(ports) => {
+                        self.client.stop().await?;
+                        return Err(IpcError::code(
+                            code::KERNEL_SPAWN_FAILED,
+                            crate::port_reservation::ports_in_use_message(&ports),
+                        ));
+                    }
+                }
+            }
+        };
         if let Some(requested) = requested.as_deref().filter(|value| is_release_tag(value)) {
             let effective = observed
                 .as_deref()
@@ -334,16 +371,43 @@ impl PrivilegedKernelGateway {
         self.set_status(failed);
     }
 
-    async fn wait_until_ready_or_exited(&self) -> Result<Option<String>, IpcError> {
-        let deadline = Instant::now() + Duration::from_millis(self.options.ready_timeout_ms);
+    async fn wait_until_ready_or_exited(&self) -> Result<WaitOutcome, IpcError> {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(self.options.ready_timeout_ms);
         let mut last_failure = "controller did not respond".to_string();
+        // None until the first look: a 401 checks right away.
+        let mut last_output_check: Option<Instant> = None;
         while Instant::now() < deadline {
             if (self.options.abort)() {
                 return Err(start_aborted());
             }
             match (self.readiness)().await {
-                Ok(version) => return Ok(version),
-                Err(error) => last_failure = error.extract_message(),
+                Ok(version) => {
+                    // The controller answered, but the mixed/HTTP/SOCKS
+                    // listeners may still have failed to bind.
+                    let failed = self.bind_failures().await;
+                    if !failed.is_empty() {
+                        return Ok(WaitOutcome::BindConflict(failed));
+                    }
+                    return Ok(WaitOutcome::Ready(version));
+                }
+                Err(error) => {
+                    // 401: a different controller owns our port.
+                    let foreign = error.parts().0 == code::UNAUTHORIZED;
+                    last_failure = error.extract_message();
+                    let since = last_output_check.unwrap_or(started).elapsed();
+                    let due = since >= Duration::from_millis(OUTPUT_CHECK_MS)
+                        || (foreign
+                            && (last_output_check.is_none()
+                                || since >= Duration::from_millis(FOREIGN_CHECK_MS)));
+                    if due {
+                        last_output_check = Some(Instant::now());
+                        let failed = self.bind_failures().await;
+                        if !failed.is_empty() {
+                            return Ok(WaitOutcome::BindConflict(failed));
+                        }
+                    }
+                }
             }
             let response = self.client.reconcile().await?;
             if matches!(response.outcome.as_str(), "failed" | "stopped") {
@@ -369,6 +433,15 @@ impl PrivilegedKernelGateway {
             }
         }
         Err(IpcError::code(code::KERNEL_START_TIMEOUT, message))
+    }
+
+    /// Ports the live core logged as impossible to listen on (empty when the
+    /// service cannot report the core's output).
+    async fn bind_failures(&self) -> Vec<u16> {
+        match self.client.core_output().await {
+            Ok(output) => bind_failed_ports(&output),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Absorb the bounded SCM startup window so a login start or an
@@ -428,6 +501,31 @@ impl PrivilegedKernelGateway {
             }
         }
     }
+}
+
+/// How often a not-yet-ready start looks at the core's own log.
+const OUTPUT_CHECK_MS: u64 = 2_000;
+/// Sooner while a foreign controller (401) answers on our port.
+const FOREIGN_CHECK_MS: u64 = 300;
+
+enum WaitOutcome {
+    Ready(Option<String>),
+    /// mihomo is running but could not listen on these ports.
+    BindConflict(Vec<u16>),
+}
+
+/// `listen tcp 127.0.0.1:9090: bind: ...` lines of mihomo's output → ports.
+fn bind_failed_ports(output: &str) -> Vec<u16> {
+    let pattern = regex::Regex::new(r"listen tcp [^\s]*:(\d{1,5}): bind:").expect("valid regex");
+    let mut ports: Vec<u16> = Vec::new();
+    for captures in pattern.captures_iter(output) {
+        if let Ok(port) = captures[1].parse::<u16>() {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    ports
 }
 
 /// The most telling lines of mihomo's captured output: its last
@@ -745,7 +843,12 @@ mod tests {
             .iter()
             .map(|r| r["operation"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(operations, vec!["reconcile", "start", "reconcile"]);
+        // core-output: the controller answered, the core's log is checked
+        // for listeners that failed to bind.
+        assert_eq!(
+            operations,
+            vec!["reconcile", "start", "reconcile", "core-output"]
+        );
         // A second start while running is a no-op.
         assert_eq!(gateway.start().await.unwrap()["phase"], "running");
     }
@@ -928,6 +1031,96 @@ mod tests {
         let message = error.extract_message();
         assert!(message.contains("did not become ready: controller unreachable"));
         assert!(message.ends_with("\nmihomo: External controller listen error: bind: forbidden"));
+    }
+
+    #[test]
+    fn bind_failures_are_read_from_the_core_log() {
+        let output = "time=\"t\" level=error msg=\"External controller listen error: listen tcp 127.0.0.1:9090: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.\"\n\
+                      time=\"t\" level=error msg=\"Start Mixed(http+socks) server error: listen tcp 127.0.0.1:7890: bind: Only one usage of each socket address\"\n\
+                      time=\"t\" level=error msg=\"External controller listen error: listen tcp 127.0.0.1:9090: bind: again\"";
+        assert_eq!(bind_failed_ports(output), vec![9090, 7890]);
+        assert!(
+            bind_failed_ports("level=info msg=\"Mixed proxy listening at: 127.0.0.1:7890\"")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_foreign_controller_on_our_port_moves_the_ports_and_restarts() {
+        let transport = ScriptedTransport::default();
+        transport.push(|request| Ok(reply(request, "stopped", None, None))); // stale reconcile
+        running(&transport); // start on 9090/7890
+        let core_log = |request: &Value, text: &str| {
+            let mut value = reply(request, "content", None, None);
+            value["content"] = json!(text);
+            value["contentFormat"] = json!("text");
+            value["contentSource"] = json!("inline");
+            value
+        };
+        transport.push(move |request| {
+            assert_eq!(request["operation"], "core-output");
+            Ok(core_log(request, "level=error msg=\"External controller listen error: listen tcp 127.0.0.1:9090: bind: Only one usage\"\nlevel=error msg=\"Start Mixed(http+socks) server error: listen tcp 127.0.0.1:7890: bind: Only one usage\""))
+        });
+        transport.push(|request| {
+            assert_eq!(request["operation"], "stop");
+            Ok(reply(request, "stopped", None, None))
+        });
+        transport.push(|request| {
+            assert_eq!(request["operation"], "start");
+            assert!(request["profile"]
+                .as_str()
+                .unwrap()
+                .contains("mixed-port: 7950"));
+            Ok(reply(
+                request,
+                "running",
+                request["sessionId"].as_str(),
+                Some(654),
+            ))
+        });
+        transport.push(move |request| Ok(core_log(request, "level=info msg=\"ok\"")));
+        let moved_to = Arc::new(Mutex::new(None::<Vec<u16>>));
+        let moved = moved_to.clone();
+        let profile_moved = moved_to.clone();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let gateway = PrivilegedKernelGateway::new(
+            Arc::new(TunServiceClient::new(Box::new(transport.clone()))),
+            Arc::new(move || {
+                Ok(if profile_moved.lock().unwrap().is_some() {
+                    "mixed-port: 7950\nexternal-controller: 127.0.0.1:9150\n".to_string()
+                } else {
+                    "mixed-port: 7890\nexternal-controller: 127.0.0.1:9090\n".to_string()
+                })
+            }),
+            Arc::new(move || {
+                let attempt = probes.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if attempt == 0 {
+                        Err(IpcError::code(
+                            code::UNAUTHORIZED,
+                            "controller secret mismatch",
+                        ))
+                    } else {
+                        Ok(Some("v1.19.30".to_string()))
+                    }
+                })
+            }),
+            Arc::new(|| true),
+            Arc::new(|| ("stable".to_string(), None)),
+            PrivilegedKernelOptions {
+                poll_ms: 1,
+                relocate_reserved: Some(Arc::new(move |ports: Vec<u16>| {
+                    assert_eq!(ports, vec![9090, 7890]);
+                    *moved.lock().unwrap() = Some(ports);
+                    Ok(vec![(7890, 7950), (9090, 9150)])
+                })),
+                ..PrivilegedKernelOptions::default()
+            },
+        );
+        let status = gateway.start().await.unwrap();
+        assert_eq!(status["phase"], "running");
+        assert_eq!(status["pid"], 654);
+        assert!(moved_to.lock().unwrap().is_some());
     }
 
     #[tokio::test]

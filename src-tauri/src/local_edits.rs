@@ -968,8 +968,20 @@ pub fn apply_global(document: &str, profile_id: Option<&str>) -> String {
 
 /// The runtime hook used by `live_config::resolve_enhanced_document`.
 pub fn apply_runtime_global(document: &str) -> String {
-    let Some(service) = global() else {
+    let Some(mut config) = parse_yaml_to_object(document) else {
         return document.to_string();
+    };
+    if !apply_runtime_global_to_config(&mut config) {
+        return document.to_string();
+    }
+    stringify_yaml(Value::Object(config))
+}
+
+/// `apply_runtime_global` on a parsed document; false when nothing applies.
+/// Idempotent, so a later pass (the TUN DNS takeover) can re-run it.
+pub fn apply_runtime_global_to_config(config: &mut Map<String, Value>) -> bool {
+    let Some(service) = global() else {
+        return false;
     };
     let settings = service.settings();
     let adapter = if settings.tailscale_coexist {
@@ -982,13 +994,10 @@ pub fn apply_runtime_global(document: &str) -> String {
         .iter()
         .any(|node| node.enabled && node.kind() == "tailscale");
     if adapter.is_none() && !has_ts_node {
-        return document.to_string();
+        return false;
     }
-    let Some(mut config) = parse_yaml_to_object(document) else {
-        return document.to_string();
-    };
-    apply_runtime_to_config(&mut config, &settings, adapter.as_deref());
-    stringify_yaml(Value::Object(config))
+    apply_runtime_to_config(config, &settings, adapter.as_deref());
+    true
 }
 
 /// TUN route exclusions for the official Tailscale client, when it runs.
@@ -1733,6 +1742,29 @@ mod tests {
         assert!(filter.contains(&json!("+.lan")));
         // Idempotent.
         apply_runtime_to_config(&mut config, &LocalSettings::default(), Some("Tailscale"));
+        assert_eq!(rules_of(&config).len(), 4);
+        assert_eq!(config["proxies"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rerun_after_dns_takeover_adds_the_tailnet_dns_policy() {
+        // The TUN DNS takeover enables DNS after this layer first ran with
+        // DNS off; re-running fills the policies without duplicating routes.
+        let doc = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let mut config = parse_yaml_to_object(doc).unwrap();
+        apply_runtime_to_config(&mut config, &LocalSettings::default(), Some("Tailscale"));
+        assert!(config.get("dns").is_none());
+        config.insert(
+            "dns".into(),
+            crate::tun_profile::managed_tun_dns_block(None, &Value::Null),
+        );
+        apply_runtime_to_config(&mut config, &LocalSettings::default(), Some("Tailscale"));
+        assert_eq!(
+            config["dns"]["nameserver-policy"]["+.ts.net"],
+            json!("100.100.100.100#Murge-Tailscale")
+        );
+        let filter = config["dns"]["fake-ip-filter"].as_array().unwrap();
+        assert!(filter.contains(&json!("+.ts.net")));
         assert_eq!(rules_of(&config).len(), 4);
         assert_eq!(config["proxies"].as_array().unwrap().len(), 1);
     }

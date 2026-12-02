@@ -1152,10 +1152,20 @@ pub fn generate_proxied_tun_config(options: &Value) -> Result<String, IpcError> 
     // (the service start before a hot switch) the profile is left as is.
     let existing_dns = data.get("dns").cloned();
     if tun_enabled && dns_takeover_needed(existing_dns.as_ref()) {
-        data.insert(
-            "dns".into(),
-            managed_tun_dns_block(existing_dns.as_ref(), &options["dnsSettings"]),
-        );
+        let mut managed = managed_tun_dns_block(existing_dns.as_ref(), &options["dnsSettings"]);
+        // AAAA answers follow the document's top-level ipv6 switch (the
+        // controlled core settings already wrote it), as DNS 复写 does.
+        if let (Some(ipv6), Some(block)) = (
+            data.get("ipv6").filter(|ipv6| ipv6.is_boolean()).cloned(),
+            managed.as_object_mut(),
+        ) {
+            block.insert("ipv6".into(), ipv6);
+        }
+        data.insert("dns".into(), managed);
+        // The Tailscale runtime layer skipped DNS policies while DNS was off:
+        // re-apply it so MagicDNS and the coexistence fake-ip exclusions
+        // reach the managed resolver.
+        crate::local_edits::apply_runtime_global_to_config(&mut data);
     }
     let existing_dns = data.get("dns").cloned();
     let mut dns: Map<String, Value> = match existing_dns {
@@ -1741,6 +1751,11 @@ mod tests {
         assert_eq!(dns["enable"], true, "{text}");
         assert_eq!(dns["fake-ip-range"], "198.19.0.1/16", "{text}");
         assert!(proxied_tun_config_errors(&text).is_empty(), "{text}");
+
+        // AAAA answers follow the document's top-level ipv6 switch.
+        let ipv6 = format!("ipv6: true\n{}", proxied_document());
+        let text = generate_proxied_tun_config(&proxied_options(&ipv6)).unwrap();
+        assert_eq!(dns_section(&text)["ipv6"], true, "{text}");
 
         // The saved DNS settings are used, enabled even while 复写 is off.
         let mut options = proxied_options(proxied_document());

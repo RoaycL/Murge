@@ -610,6 +610,16 @@ func (runtime *windowsRuntime) Stop(pid int) error {
 	return nil
 }
 
+func (runtime *windowsRuntime) CoreOutput(pid int) string {
+	runtime.processMu.Lock()
+	output := runtime.processOutput[pid]
+	runtime.processMu.Unlock()
+	if output == nil {
+		return ""
+	}
+	return output.String()
+}
+
 func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {

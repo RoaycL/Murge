@@ -64,6 +64,7 @@ mod lan_gateway;
 mod live_config;
 mod local_edits;
 mod mihomo_artifact;
+mod port_reservation;
 mod privileged_kernel;
 mod profile_auto_update;
 mod profile_check;

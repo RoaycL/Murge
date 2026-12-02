@@ -191,6 +191,19 @@ impl PrivilegedKernelGateway {
             self.client.stop().await?;
         }
         let profile = (self.build_profile)()?;
+        // A Windows-reserved port makes mihomo run without a controller (it
+        // only logs the failed listen); fail now with the actual reason
+        // instead of after the whole ready window.
+        let reserved = crate::port_reservation::reserved_ports(
+            crate::port_reservation::listener_ports(&profile),
+        )
+        .await;
+        if !reserved.is_empty() {
+            return Err(IpcError::code(
+                code::KERNEL_SPAWN_FAILED,
+                crate::port_reservation::reserved_ports_message(&reserved),
+            ));
+        }
         let (channel, specific) = (self.version_selection)();
         let requested = match channel.as_str() {
             "specific" => specific,
@@ -310,10 +323,16 @@ impl PrivilegedKernelGateway {
             }
             tokio::time::sleep(Duration::from_millis(self.options.poll_ms)).await;
         }
-        Err(IpcError::code(
-            code::KERNEL_START_TIMEOUT,
-            format!("privileged mihomo did not become ready: {last_failure}"),
-        ))
+        let mut message = format!("privileged mihomo did not become ready: {last_failure}");
+        // The core is alive but silent on its controller; its own log says
+        // why (a failed listen, a stalled download, a config error).
+        if let Ok(output) = self.client.core_output().await {
+            if let Some(reason) = core_failure_summary(&output) {
+                message.push_str("\nmihomo: ");
+                message.push_str(&reason);
+            }
+        }
+        Err(IpcError::code(code::KERNEL_START_TIMEOUT, message))
     }
 
     /// Absorb the bounded SCM startup window so a login start or an
@@ -372,6 +391,50 @@ impl PrivilegedKernelGateway {
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+/// The most telling lines of mihomo's captured output: its last
+/// error/fatal/warning messages (at most three), else its last line.
+fn core_failure_summary(output: &str) -> Option<String> {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let severe: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.contains("level=error")
+                || line.contains("level=fatal")
+                || line.contains("level=warning")
+        })
+        .collect();
+    let picked: Vec<&str> = if severe.is_empty() {
+        lines.last().copied().into_iter().collect()
+    } else {
+        severe[severe.len().saturating_sub(3)..].to_vec()
+    };
+    let text = picked
+        .iter()
+        .map(|line| core_log_message(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(1200).collect())
+}
+
+/// `time=".." level=error msg="X"` → `X`; other lines unchanged.
+fn core_log_message(line: &str) -> String {
+    match line.find("msg=\"") {
+        Some(start) => {
+            let body = &line[start + 5..];
+            body.strip_suffix('"').unwrap_or(body).replace("\\\"", "\"")
+        }
+        None => line.to_string(),
     }
 }
 
@@ -766,6 +829,68 @@ mod tests {
         );
         assert!(error.extract_message().contains("正在退出"));
         assert_eq!(gateway.get_status()["phase"], "failed");
+    }
+
+    #[test]
+    fn the_core_failure_summary_keeps_the_last_severe_lines() {
+        let output = "time=\"t\" level=info msg=\"Start initial configuration in progress\"\n\
+                      time=\"t\" level=error msg=\"External controller listen error: listen tcp 127.0.0.1:9090: bind: An attempt was made to access a socket in a way forbidden by its access permissions.\"\n\
+                      time=\"t\" level=info msg=\"Mixed(http+socks) proxy listening at: 127.0.0.1:7890\"\n";
+        assert_eq!(
+            core_failure_summary(output).unwrap(),
+            "External controller listen error: listen tcp 127.0.0.1:9090: bind: An attempt was made to access a socket in a way forbidden by its access permissions."
+        );
+        assert_eq!(
+            core_failure_summary("first\nlast line\n").unwrap(),
+            "last line"
+        );
+        assert_eq!(core_failure_summary("  \n"), None);
+    }
+
+    #[tokio::test]
+    async fn a_ready_timeout_reports_what_the_core_logged() {
+        let transport = ScriptedTransport::default();
+        transport.push(|request| Ok(reply(request, "stopped", None, None))); // stale reconcile
+        running(&transport); // start
+        for _ in 0..256 {
+            transport.push(|request| {
+                Ok(match request["operation"].as_str().unwrap() {
+                    "core-output" => {
+                        let mut value = reply(request, "content", None, None);
+                        value["content"] = json!("time=\"t\" level=error msg=\"External controller listen error: bind: forbidden\"");
+                        value["contentFormat"] = json!("text");
+                        value["contentSource"] = json!("inline");
+                        value
+                    }
+                    "stop" => reply(request, "stopped", None, None),
+                    _ => reply(request, "running", Some(SESSION), Some(321)),
+                })
+            });
+        }
+        let gateway = PrivilegedKernelGateway::new(
+            Arc::new(TunServiceClient::new(Box::new(transport))),
+            Arc::new(|| Ok("mixed-port: 7890\n".to_string())),
+            Arc::new(|| {
+                Box::pin(async {
+                    Err(IpcError::code(
+                        code::UPSTREAM_UNREACHABLE,
+                        "controller unreachable",
+                    ))
+                })
+            }),
+            Arc::new(|| true),
+            Arc::new(|| ("stable".to_string(), None)),
+            PrivilegedKernelOptions {
+                ready_timeout_ms: 60,
+                poll_ms: 10,
+                ..PrivilegedKernelOptions::default()
+            },
+        );
+        let error = gateway.start().await.unwrap_err();
+        assert_eq!(error.parts().0, code::KERNEL_START_TIMEOUT);
+        let message = error.extract_message();
+        assert!(message.contains("did not become ready: controller unreachable"));
+        assert!(message.ends_with("\nmihomo: External controller listen error: bind: forbidden"));
     }
 
     #[tokio::test]

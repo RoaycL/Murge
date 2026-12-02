@@ -688,7 +688,18 @@ pub async fn dispatch(
         "profiles:delete" => {
             let _gate = runtime_update_guard().await?;
             let previous_active = active_profile_id(profiles)?;
-            let deleted = profiles.delete(&required_string(payload, 0, "profiles:delete id")?)?;
+            let id = required_string(payload, 0, "profiles:delete id")?;
+            // A 机场 feeds the running config: deleting it would leave its
+            // nodes running and the next build without the provider its
+            // groups use. Turning 用作机场 off goes through the config gate.
+            if crate::local_edits::global()
+                .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, &id))
+            {
+                return Err(IpcError::invalid_argument(
+                    "这个订阅正用作机场，请先在详情里关闭「用作机场」再删除",
+                ));
+            }
+            let deleted = profiles.delete(&id)?;
             // The deleted document cannot be restored: re-materialize the
             // strict fallback immediately so the process never keeps using
             // deleted secrets.
@@ -713,10 +724,33 @@ pub async fn dispatch(
             }
             Ok(deleted)
         }
-        "profiles:rename" => profiles.rename(
-            &required_string(payload, 0, "profiles:rename id")?,
-            &string_arg(payload, 1).unwrap_or_default(),
-        ),
+        "profiles:rename" => {
+            let id = required_string(payload, 0, "profiles:rename id")?;
+            let name = string_arg(payload, 1).unwrap_or_default();
+            let airport = crate::local_edits::global()
+                .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, &id));
+            if !airport {
+                return profiles.rename(&id, &name);
+            }
+            // A 机场's name is its provider name: check the running config
+            // under the new name first, then reload it.
+            let _gate = runtime_update_guard().await?;
+            let previous = profiles.get(&id)?["meta"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let meta = profiles.rename(&id, &name)?;
+            if let Err(error) = profiles.check_active_semantics().await {
+                let _ = profiles.rename(&id, &previous);
+                return Err(error);
+            }
+            if let Err(message) =
+                live_config::reload_saved_layer(kernel, models, profiles, overrides).await
+            {
+                crate::diag!("[airports] reload after renaming an airport failed: {message}");
+            }
+            Ok(meta)
+        }
         "profiles:edit-document" => {
             let _gate = runtime_update_guard().await?;
             let raw_edits: Vec<serde_json::Value> = arg(payload, 1)
@@ -785,7 +819,13 @@ pub async fn dispatch(
                 .to_string();
             let meta =
                 profiles.replace_document(&id, &string_arg(payload, 1).unwrap_or_default())?;
-            if previous_active.as_deref() == Some(id.as_str()) {
+            // The active profile, or a 机场 whose nodes the active config carries.
+            // The active profile may be an airport too: re-checked like any other.
+            let is_airport = previous_active.is_some() && airport_in_use(&id);
+            if previous_active.as_deref() == Some(id.as_str()) || is_airport {
+                if is_airport {
+                    check_airport_consumer(profiles, &id, &previous_document).await?;
+                }
                 if let Err(error) = profile_reload_step(
                     profiles,
                     overrides,
@@ -1575,6 +1615,28 @@ fn profile_rollback(
 
 /// Shared manual/automatic subscription transaction, including unchanged-YAML
 /// suppression and rollback before any fallback recovery start.
+/// True when `id` is marked 用作机场, so the active config carries its nodes.
+fn airport_in_use(id: &str) -> bool {
+    crate::local_edits::global()
+        .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, id))
+}
+
+/// A changed 机场 must still give the active config what its groups use,
+/// whether or not the core runs (a stopped core reloads nothing): check the
+/// active profile as the core would load it, and put the old document back
+/// when the core rejects it.
+async fn check_airport_consumer(
+    profiles: &Arc<ProfilesService>,
+    id: &str,
+    previous_document: &str,
+) -> Result<(), IpcError> {
+    if let Err(error) = profiles.check_active_semantics().await {
+        let _ = profiles.restore_document(id, previous_document);
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(crate) async fn refresh_subscription(
     id: &str,
     profiles: &Arc<ProfilesService>,
@@ -1598,11 +1660,18 @@ pub(crate) async fn refresh_subscription(
         .unwrap_or_default()
         .to_string();
     let meta = profiles.commit_fetched(id, fetched)?;
-    // ONLY when the updated profile is the live one: updating a
-    // non-active profile must not switch or restart anything.
-    if previous_active.as_deref() == Some(id)
+    // ONLY when the updated profile feeds the live config: the active one,
+    // or a 机场 whose nodes the active config carries (`crate::airports`).
+    // Updating any other profile must not switch or restart anything.
+    // The active profile may be an airport too: its stored nodes feed the
+    // provider named after it, so it is re-checked like any other airport.
+    let is_airport = previous_active.is_some() && airport_in_use(id);
+    if (previous_active.as_deref() == Some(id) || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {
+        if is_airport {
+            check_airport_consumer(profiles, id, &previous_document).await?;
+        }
         if let Err(error) = profile_reload_step(
             profiles,
             overrides,

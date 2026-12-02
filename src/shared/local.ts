@@ -68,7 +68,16 @@ export interface LocalSettings {
   profileEdits: Record<string, RuleEdit[]>
   /** Hand tailnet traffic to the official Tailscale client when it runs. */
   tailscaleCoexist: boolean
+  /**
+   * 机场: ids of subscriptions whose nodes every config build adds as an
+   * inline provider named after the subscription (src-tauri/src/airports.rs).
+   * Older settings files lack the field.
+   */
+  airports?: string[]
 }
+
+/** Provider names that stand for the active subscription (`use: [当前订阅]`). */
+export const ACTIVE_SUBSCRIPTION_PROVIDERS = ['当前订阅', 'current-subscription'] as const
 
 export interface LocalState {
   settings: LocalSettings
@@ -96,7 +105,8 @@ export const EMPTY_LOCAL_SETTINGS: LocalSettings = {
   groups: [],
   rules: [],
   profileEdits: {},
-  tailscaleCoexist: true
+  tailscaleCoexist: true,
+  airports: []
 }
 
 export const EMPTY_LOCAL_STATE: LocalState = {

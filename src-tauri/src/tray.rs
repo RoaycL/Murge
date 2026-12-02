@@ -740,7 +740,9 @@ fn selectable_groups(state: &TrayState) -> Vec<(String, Value)> {
         .map(|map| {
             map.iter()
                 .filter(|(_, proxy)| {
+                    // `hidden: true` helper groups stay out of the menu, as on the policy page.
                     SELECTABLE_GROUP_TYPES.contains(&proxy["type"].as_str().unwrap_or_default())
+                        && proxy["hidden"].as_bool() != Some(true)
                         && proxy["all"]
                             .as_array()
                             .map(|all| !all.is_empty())
@@ -1880,6 +1882,7 @@ mod tests {
             "Selector 组": {"type": "Selector", "now": "香港 01", "all": ["香港 01", "日本 02"]},
             "URLTest 组": {"type": "URLTest", "fixed": "美国 03", "all": ["美国 03", "香港 01"]},
             "Empty 组": {"type": "Selector", "now": "x", "all": []},
+            "Hidden 组": {"type": "URLTest", "now": "香港 01", "all": ["香港 01"], "hidden": true},
             "Direct": {"type": "Direct", "now": "DIRECT"}
         });
         state.group_order = vec!["URLTest 组".to_string(), "Selector 组".to_string()];
@@ -1901,6 +1904,9 @@ mod tests {
         assert!(!labels
             .iter()
             .any(|(label, _, _)| label.starts_with("Empty 组")));
+        assert!(!labels
+            .iter()
+            .any(|(label, _, _)| label.starts_with("Hidden 组")));
         // The fixed selection drives the checked member.
         let checked_us = labels
             .iter()

@@ -125,6 +125,13 @@ export const usePoliciesStore = defineStore('policies', () => {
     return Object.values(byName).filter((proxy) => isPolicyGroup(proxy))
   })
 
+  /**
+   * The groups shown as cards. `hidden: true` groups (helpers such as a
+   * per-region url-test nested under a fallback) stay reachable from the group
+   * that contains them, but get no card of their own, as in Surge and Verge.
+   */
+  const visibleGroups = computed<MihomoProxy[]>(() => groups.value.filter((group) => group.hidden !== true))
+
   const groupMembers = computed<string[]>(() => {
     const group = currentGroup.value
     if (!group) return []
@@ -172,6 +179,27 @@ export const usePoliciesStore = defineStore('policies', () => {
     return isSelectableGroup(group) ? (group.all?.[0] ?? '') : ''
   }
 
+  /**
+   * Follow a group's selection down through nested groups to the node that
+   * carries its traffic, e.g. 入口 → 机场 → 地区 → 节点 gives
+   * `['机场', '地区', '节点']`. Stops at a concrete node, a group without a
+   * selection (load-balance) or a loop.
+   */
+  function resolveChain(name: string): string[] {
+    const chain: string[] = []
+    const byName = proxies.value?.proxies ?? {}
+    const seen = new Set([name])
+    let current: MihomoProxy | undefined = byName[name]
+    while (isPolicyGroup(current) && chain.length < 16) {
+      const next = groupSelectedMember(current)
+      if (!next || seen.has(next)) break
+      chain.push(next)
+      seen.add(next)
+      current = byName[next]
+    }
+    return chain
+  }
+
   async function load(): Promise<void> {
     status.value = 'loading'
     lastError.value = null
@@ -201,7 +229,7 @@ export const usePoliciesStore = defineStore('policies', () => {
       })
       proxies.value = result
       providerProxies.value = indexProviderProxies(providersResult.providers)
-      const ordered = groups.value
+      const ordered = visibleGroups.value.length > 0 ? visibleGroups.value : groups.value
       const firstGroup = ordered.length > 0 ? ordered[0] : null
       if (firstGroup) {
         selectedGroup.value = firstGroup.name
@@ -507,11 +535,13 @@ export const usePoliciesStore = defineStore('policies', () => {
     delayByNode,
     groupDelayStatus,
     groups,
+    visibleGroups,
     groupMembers,
     currentGroup,
     nodeByMember,
     nodeState,
     groupSelectedMember,
+    resolveChain,
     isSelectableGroup,
     load,
     selectGroup,

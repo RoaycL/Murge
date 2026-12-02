@@ -11,6 +11,7 @@
 //! in the existing LocalSystem Go service — the renderer never calls it
 //! directly).
 
+mod airports;
 mod app_info;
 mod backup;
 mod bandwidth;
@@ -540,6 +541,7 @@ pub fn run() {
                 secret: core["controllerSecret"].as_str().unwrap_or_default().to_string(),
             });
             app.manage(std::sync::Arc::new(store));
+            let profiles_for_airports = profiles.clone();
             app.manage(profiles);
             app.manage(std::sync::Arc::new(overrides));
             app.manage(std::sync::Arc::new(models));
@@ -548,6 +550,16 @@ pub fn run() {
             {
                 let handle_for_mitm = app.handle().clone();
                 local_edits::initialize(paths.app_data_root.clone());
+                {
+                    let profiles_for_airports = profiles_for_airports.clone();
+                    airports::initialize(std::sync::Arc::new(move |id: &str| {
+                        let profile = profiles_for_airports.repository.get(id).ok()?;
+                        Some(airports::ProfileDocument {
+                            name: profile["meta"]["name"].as_str()?.to_string(),
+                            document: profile["document"].as_str()?.to_string(),
+                        })
+                    }));
+                }
                 mitm::initialize(
                     paths.app_data_root.clone(),
                     &paths::app_data_namespace(),

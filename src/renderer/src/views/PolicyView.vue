@@ -24,11 +24,38 @@ const kernel = useKernelStore()
 // The node list lives in a drawer since the inline section was removed: the
 // group card IS the entry point now.
 const groupDrawerOpen = ref(false)
+/**
+ * The groups the drawer drilled down from, outermost first: opening
+ * 入口 and entering 机场 then 地区 leaves `['入口', '机场']` with 地区 shown.
+ */
+const drawerTrail = ref<string[]>([])
 
 function openGroup(name: string): void {
+  drawerTrail.value = []
   policies.selectGroup(name)
   groupDrawerOpen.value = true
 }
+
+/** Show a nested group's own members in the drawer (Surge's disclosure arrow). */
+function enterGroup(member: string): void {
+  const from = policies.selectedGroup
+  if (!from || member === from) return
+  drawerTrail.value = [...drawerTrail.value, from]
+  policies.selectGroup(member)
+}
+
+function drawerBack(): void {
+  const trail = [...drawerTrail.value]
+  const parent = trail.pop()
+  if (!parent) return
+  drawerTrail.value = trail
+  policies.selectGroup(parent)
+}
+
+const drawerBackLabel = computed(() => {
+  const parent = drawerTrail.value[drawerTrail.value.length - 1]
+  return parent ? t('policy.drawerBack', [parent]) : undefined
+})
 
 const MODE_LABELS: Record<PolicyMode, string> = {
   direct: t('common.modeDirect'),
@@ -76,8 +103,29 @@ function nodeTags(member: string): string[] {
   return tags
 }
 
+/**
+ * What a group card shows: the node its traffic finally reaches, following the
+ * selection down every nested group (入口 → 机场 → 地区 → 节点 shows 节点).
+ */
 function groupSummary(group: Parameters<typeof policies.groupSelectedMember>[0]): string {
+  const chain = policies.resolveChain(group.name)
+  if (chain.length > 0) return chain[chain.length - 1]!
   return policies.groupSelectedMember(group) || (policies.isSelectableGroup(group) ? t('policy.notSelected') : t('policy.coreAuto'))
+}
+
+/** The whole route, `机场 › 地区 › 节点`, for the card's tooltip and its menu. */
+function groupRoute(group: Parameters<typeof policies.groupSelectedMember>[0]): string {
+  const chain = policies.resolveChain(group.name)
+  return chain.length > 0 ? chain.join(' › ') : groupSummary(group)
+}
+
+/** Where a nested group member currently leads: its final node, and the whole route for the tooltip. */
+function nestedSummary(member: string): string {
+  return policies.resolveChain(member).at(-1) ?? ''
+}
+
+function nestedRoute(member: string): string {
+  return policies.resolveChain(member).join(' › ')
 }
 
 /**
@@ -193,7 +241,7 @@ async function saveRename(next: { name: string; icon: string }): Promise<void> {
 
 function onGroupContext(event: MouseEvent, group: (typeof policies.groups)[number]): void {
   event.preventDefault()
-  groupMenu.value = { name: group.name, type: displayType(group.type), current: groupSummary(group), local: localGroupOf(group.name) }
+  groupMenu.value = { name: group.name, type: displayType(group.type), current: groupRoute(group), local: localGroupOf(group.name) }
   groupMenuAt.value = { x: event.clientX, y: event.clientY }
 }
 
@@ -247,7 +295,8 @@ function delayTitle(name: string): string {
 const drawerSubtitle = computed(() => {
   const group = policies.currentGroup
   if (!group) return t('policy.nodeList')
-  return displayType(group.type)
+  const type = displayType(group.type)
+  return drawerTrail.value.length > 0 ? `${drawerTrail.value.join(' › ')} › ${type}` : type
 })
 
 async function onCardClick(name: string): Promise<void> {
@@ -309,7 +358,7 @@ watch(() => kernel.status.phase, (phase, previous) => {
     <template v-else>
       <div class="section-caption"><span>{{ t('policy.groups') }}</span></div>
       <div class="policy-group-grid">
-        <button v-for="group in policies.groups" :key="group.name" type="button" :class="{ selected: policies.selectedGroup === group.name, 'has-icon': Boolean(group.icon) }" @click="openGroup(group.name)" @contextmenu="onGroupContext($event, group)"><CachedRemoteIcon v-if="group.icon" class="group-icon" :src="group.icon" :cache-key="`policy:${group.name}`" /><small>{{ displayType(group.type) }}</small><strong>{{ group.name }}</strong><span>{{ groupSummary(group) }}</span><AppIcon name="next" :size="14" /></button>
+        <button v-for="group in policies.visibleGroups" :key="group.name" type="button" :class="{ selected: policies.selectedGroup === group.name, 'has-icon': Boolean(group.icon) }" @click="openGroup(group.name)" @contextmenu="onGroupContext($event, group)"><CachedRemoteIcon v-if="group.icon" class="group-icon" :src="group.icon" :cache-key="`policy:${group.name}`" /><small>{{ displayType(group.type) }}</small><strong>{{ group.name }}</strong><span :title="groupRoute(group)">{{ groupSummary(group) }}</span><AppIcon name="next" :size="14" /></button>
         <button type="button" class="policy-group-add" :disabled="localStore.busy" :aria-label="t('groupWizard.newTitle')" :title="t('groupWizard.newTitle')" @click="addGroup"><span aria-hidden="true">+</span></button>
       </div>
     </template>
@@ -348,10 +397,10 @@ watch(() => kernel.status.phase, (phase, previous) => {
     <GroupEditModal :open="!!renaming" :name="renaming?.config.name ?? ''" :icon="String(renaming?.config.icon ?? '')" :taken-names="renameTaken" :busy="localStore.busy" @close="renaming = null" @save="saveRename" />
     <ConfirmModal :open="!!removingGroup" :title="t('policy.deleteGroupTitle')" :description="t('policy.confirmDelete', [removingGroup?.config.name ?? ''])" :busy="localStore.busy" @close="removingGroup = null" @confirm="confirmRemoveGroup" />
 
-    <DetailDrawer :open="groupDrawerOpen && Boolean(policies.selectedGroup)" :title="policies.selectedGroup" :subtitle="drawerSubtitle" :icon="policies.currentGroup?.icon" :icon-cache-key="`policy:${policies.selectedGroup}`" @close="groupDrawerOpen = false">
+    <DetailDrawer :open="groupDrawerOpen && Boolean(policies.selectedGroup)" :title="policies.selectedGroup" :subtitle="drawerSubtitle" :icon="policies.currentGroup?.icon" :icon-cache-key="`policy:${policies.selectedGroup}`" :back-label="drawerBackLabel" @close="groupDrawerOpen = false" @back="drawerBack">
       <div class="node-caption"><span>{{ t('policy.nodeList') }}</span><button type="button" :disabled="policies.groupDelayStatus === 'testing'" @click="testGroup">{{ policies.groupDelayStatus === 'testing' ? t('nodeLatency.testing') : t('policy.testGroup') }}</button></div>
       <div class="drawer-body-grid">
-        <div class="node-grid"><div v-for="member in policies.groupMembers" :key="member" class="node-card" :class="{ selected: policies.selectedMember === member, unavailable: isUnavailable(member) }"><button type="button" class="node-select" :disabled="!policies.isSelectableGroup(policies.currentGroup)" @click="onCardClick(member)"><small v-if="isNestedGroup(member)">{{ displayType(policies.nodeByMember[member]?.type) }}</small><strong>{{ member }}</strong><span v-if="nodeTags(member).length" class="node-tags"><i v-for="tag in nodeTags(member)" :key="tag">{{ tag }}</i></span></button><button type="button" class="node-delay" :class="latencyLabel(member).kind" :title="delayTitle(member)" :disabled="memberState(member).status === 'testing'" @click="testMember(member)">{{ latencyLabel(member).text }}</button></div></div>
+        <div class="node-grid"><div v-for="member in policies.groupMembers" :key="member" class="node-card" :class="{ selected: policies.selectedMember === member, unavailable: isUnavailable(member) }"><button type="button" class="node-select" :disabled="!policies.isSelectableGroup(policies.currentGroup)" @click="onCardClick(member)"><small v-if="isNestedGroup(member)">{{ displayType(policies.nodeByMember[member]?.type) }}</small><strong>{{ member }}</strong><span v-if="nodeTags(member).length" class="node-tags"><i v-for="tag in nodeTags(member)" :key="tag">{{ tag }}</i></span><span v-else-if="isNestedGroup(member) && nestedSummary(member)" class="node-route" :title="nestedRoute(member)">{{ nestedSummary(member) }}</span></button><button v-if="isNestedGroup(member)" type="button" class="node-enter" :aria-label="t('policy.enterGroup', [member])" :title="t('policy.enterGroup', [member])" @click="enterGroup(member)"><AppIcon name="next" :size="14" /></button><button type="button" class="node-delay" :class="latencyLabel(member).kind" :title="delayTitle(member)" :disabled="memberState(member).status === 'testing'" @click="testMember(member)">{{ latencyLabel(member).text }}</button></div></div>
       </div>
       <div v-if="policies.panelError" class="panel-error drawer-panel-error">{{ policies.panelError }}</div>
     </DetailDrawer>
@@ -390,7 +439,7 @@ watch(() => kernel.status.phase, (phase, previous) => {
 .group-tabs button.selected { color: var(--app-on-accent); background: var(--app-blue); }
 /* 选中环用 inset box-shadow 画在卡片内部：outline 型外扩环会溢出网格，
    在抽屉左缘被裁切，看起来像整列边框错位。 */
-.node-grid .node-card { display:flex; flex-direction:column; min-width:0; height:94px; padding:12px; border-radius:var(--radius-control); background:var(--app-fill); }
+.node-grid .node-card { position:relative; display:flex; flex-direction:column; min-width:0; height:94px; padding:12px; border-radius:var(--radius-control); background:var(--app-fill); }
 .node-grid .node-card.selected { box-shadow: inset 0 0 0 2px var(--app-blue); background: rgba(22,132,248,.12); }
 .node-grid .node-card.unavailable { opacity: .78; }
 .node-select,.node-delay { min-width:0; padding:0; border:0; background:transparent; color:inherit; text-align:left; }
@@ -401,6 +450,11 @@ watch(() => kernel.status.phase, (phase, previous) => {
 /* 节点协议/能力标签（协议 + udp/xudp/tfo/mptcp/smux），对齐 clash-party/sparkle。 */
 .node-tags{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:5px}
 .node-tags i{padding:1px 6px;border-radius:var(--radius-sm);background:rgba(127,127,127,.16);color:var(--app-muted);font-size:var(--font-size-2xs);font-style:normal;line-height:1.5;white-space:nowrap}
+/* 嵌套策略组：名字下面显示它当前一路走到的节点，右上角 › 进入它的成员列表。 */
+.node-route { overflow:hidden; margin-top:3px; color:var(--app-muted); font-size:var(--font-size-2xs); text-overflow:ellipsis; white-space:nowrap; }
+.node-grid .node-card:has(.node-enter) .node-select { padding-right:22px; }
+.node-enter { position:absolute; top:8px; right:6px; display:grid; place-items:center; width:24px; height:24px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--app-muted); }
+.node-enter:hover { background:color-mix(in srgb, var(--app-text) 10%, transparent); color:var(--app-text); }
 .node-delay { align-self:flex-start; margin-top:auto; color:var(--app-latency-good); }
 .node-delay.testing { color: var(--app-muted); }
 .node-delay.timeout { color: var(--app-danger); }

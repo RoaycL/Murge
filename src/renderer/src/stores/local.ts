@@ -256,6 +256,17 @@ export const useLocalStore = defineStore('local', () => {
     return save(next)
   }
 
+  /** The subscriptions used as 机场 (providers named after them). */
+  const airports = computed<string[]>(() => settings.value.airports ?? [])
+
+  function setAirport(profileId: string, enabled: boolean): Promise<string | null> {
+    const next = clone()
+    const list = (next.airports ?? []).filter((id) => id !== profileId)
+    if (enabled) list.push(profileId)
+    next.airports = list
+    return save(next)
+  }
+
   return {
     state,
     loaded,
@@ -286,6 +297,8 @@ export const useLocalStore = defineStore('local', () => {
     moveRule,
     setEdit,
     removeEdit,
-    setTailscaleCoexist
+    setTailscaleCoexist,
+    airports,
+    setAirport
   }
 })

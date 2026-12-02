@@ -219,6 +219,8 @@ pub struct LocalSettings {
     /// Hand tailnet traffic to the official Tailscale client when it runs.
     #[serde(default = "default_true")]
     pub tailscale_coexist: bool,
+    /// 机场: ids of subscriptions injected as providers (`crate::airports`).
+    pub airports: Vec<String>,
 }
 
 impl Default for LocalSettings {
@@ -229,6 +231,7 @@ impl Default for LocalSettings {
             rules: Vec::new(),
             profile_edits: BTreeMap::new(),
             tailscale_coexist: true,
+            airports: Vec::new(),
         }
     }
 }
@@ -961,7 +964,13 @@ pub fn initialize(app_data_root: Option<PathBuf>) {
 /// The document hook used by `OverrideService::apply_for_profile`.
 pub fn apply_global(document: &str, profile_id: Option<&str>) -> String {
     match global() {
-        Some(service) => apply_to_document(document, &service.settings(), profile_id).0,
+        Some(service) => {
+            let settings = service.settings();
+            // 机场 first: local groups may `use` them too.
+            let (document, _) =
+                crate::airports::apply_global(document, &settings.airports, profile_id);
+            apply_to_document(&document, &settings, profile_id).0
+        }
         None => document.to_string(),
     }
 }
@@ -1179,8 +1188,11 @@ impl LocalService {
         let mut report = ApplyReport::default();
         let mut profile = Value::Null;
         if let Some((document, profile_id, profile_name)) = active {
-            if let Some(mut config) = parse_yaml_to_object(document) {
+            let (document, airport_warnings) =
+                crate::airports::apply_global(document, &settings.airports, profile_id);
+            if let Some(mut config) = parse_yaml_to_object(&document) {
                 report = apply_to_config(&mut config, &settings, profile_id);
+                report.warnings.splice(0..0, airport_warnings);
                 let local: HashSet<&str> =
                     settings.groups.iter().map(|g| g.name().trim()).collect();
                 for entry in config

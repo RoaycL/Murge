@@ -1598,9 +1598,18 @@ pub(crate) async fn refresh_subscription(
         .unwrap_or_default()
         .to_string();
     let meta = profiles.commit_fetched(id, fetched)?;
-    // ONLY when the updated profile is the live one: updating a
-    // non-active profile must not switch or restart anything.
-    if previous_active.as_deref() == Some(id)
+    // ONLY when the updated profile feeds the live config: the active one,
+    // or a 机场 whose nodes the active config carries (`crate::airports`).
+    // Updating any other profile must not switch or restart anything.
+    let is_airport = previous_active.is_some()
+        && crate::local_edits::global().is_some_and(|local| {
+            local
+                .settings()
+                .airports
+                .iter()
+                .any(|airport| airport == id)
+        });
+    if (previous_active.as_deref() == Some(id) || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {
         if let Err(error) = profile_reload_step(

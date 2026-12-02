@@ -108,7 +108,9 @@ describe('renderer source', () => {
   const allowed: Record<string, RegExp[]> = {
     'src/shared/i18n/index.ts': [/'简体中文'/],
     // Usage-history bucket names persisted by the shell.
-    'src/shared/process-usage.ts': [/'其他进程'/, /'未知进程'/]
+    'src/shared/process-usage.ts': [/'其他进程'/, /'未知进程'/],
+    // The provider name a config writes (`use: [当前订阅]`), same in every language.
+    'src/shared/local.ts': [/'当前订阅'/]
   }
 
   it('keeps interface text in the locale files', () => {

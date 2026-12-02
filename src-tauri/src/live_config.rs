@@ -544,6 +544,7 @@ impl<'a> LiveConfigReloader<'a> {
                     options.insert("core".into(), core);
                     options.insert("geodata".into(), geodata);
                     options.insert("tunEnabled".into(), json!(true));
+                    options.insert("dnsSettings".into(), self.models.dns.get());
                 }
                 crate::tun_profile::generate_proxied_tun_config(&options)?
             }
@@ -885,13 +886,65 @@ pub fn build_service_profile(
     let core = enhancements::coerce_core_settings(&models.core.get());
     let runtime = LiveConfigRuntime::from_core(&core);
     record_applied_mixed_port(runtime.mixed_port);
+    build_tun_profile(document, core, &runtime, models, false)
+}
+
+/// The TUN DNS takeover after a hot switch turned TUN on while the active
+/// profile has no usable DNS module: the regular live reload (TUN is on now,
+/// so the payload carries the managed DNS and port-53 hijacking), then the
+/// tails every full reload needs: the sniffer fast path is re-armed and the
+/// remembered node picks are replayed. Failures are logged; TUN keeps
+/// working on the system resolver.
+pub async fn apply_tun_dns_takeover(
+    kernel: &crate::kernel::KernelServices,
+    models: &enhancements::ModelStores,
+    profiles: &Arc<ProfilesService>,
+    overrides: &OverrideService,
+    mihomo: &crate::mihomo::MihomoServices,
+) {
+    let document = match resolve_enhanced_document(profiles, overrides, models) {
+        Ok(Some(document)) => document,
+        _ => return,
+    };
+    let dns =
+        override_apply::parse_yaml_to_object(&document).and_then(|data| data.get("dns").cloned());
+    if !crate::tun_profile::dns_takeover_needed(dns.as_ref()) {
+        return;
+    }
+    crate::diag!("[tun] profile has no usable DNS: applying the managed DNS");
+    let reloaded = match LiveConfigReloader::from_ipc(kernel, models, profiles, overrides) {
+        Ok(reloader) => reloader.reload_if_running().await,
+        Err(error) => Err(error),
+    };
+    match reloaded {
+        Ok(true) => {
+            *SUSPENDED_SNIFFER_SIGNATURE
+                .lock()
+                .expect("suspended sniffer signature") = None;
+            restore_selections_after_reload(mihomo, models, profiles).await;
+        }
+        Ok(false) => {}
+        Err(error) => crate::diag!(
+            "[tun] managed DNS reload failed: {}",
+            error.extract_message()
+        ),
+    }
+}
+
+fn build_tun_profile(
+    document: Option<String>,
+    core: Value,
+    runtime: &LiveConfigRuntime,
+    models: &enhancements::ModelStores,
+    tun_enabled: bool,
+) -> Result<String, IpcError> {
     let mut options = runtime.builder_options();
     if let Some(map) = options.as_object_mut() {
         map.insert(
             "tunConfig".into(),
             enhancements::coerce_tun_config(&models.tun_config.get()),
         );
-        map.insert("tunEnabled".into(), json!(false));
+        map.insert("tunEnabled".into(), json!(tun_enabled));
     }
     match document {
         Some(document) => {
@@ -902,6 +955,7 @@ pub fn build_service_profile(
                     "geodata".into(),
                     enhancements::coerce_geodata_settings(&models.geodata.get()),
                 );
+                map.insert("dnsSettings".into(), models.dns.get());
             }
             crate::tun_profile::generate_proxied_tun_config(&options)
         }
@@ -937,6 +991,7 @@ pub fn build_validation_profile(
             enhancements::coerce_tun_config(&models.tun_config.get()),
         );
         map.insert("tunEnabled".into(), json!(true));
+        map.insert("dnsSettings".into(), models.dns.get());
     }
     crate::tun_profile::generate_proxied_tun_config(&options)
 }

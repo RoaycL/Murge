@@ -820,9 +820,8 @@ pub async fn dispatch(
             let meta =
                 profiles.replace_document(&id, &string_arg(payload, 1).unwrap_or_default())?;
             // The active profile, or a 机场 whose nodes the active config carries.
-            let is_airport = previous_active.is_some()
-                && previous_active.as_deref() != Some(id.as_str())
-                && airport_in_use(&id);
+            // The active profile may be an airport too: re-checked like any other.
+            let is_airport = previous_active.is_some() && airport_in_use(&id);
             if previous_active.as_deref() == Some(id.as_str()) || is_airport {
                 if is_airport {
                     check_airport_consumer(profiles, &id, &previous_document).await?;
@@ -1664,8 +1663,9 @@ pub(crate) async fn refresh_subscription(
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
-    let is_airport =
-        previous_active.is_some() && previous_active.as_deref() != Some(id) && airport_in_use(id);
+    // The active profile may be an airport too: its stored nodes feed the
+    // provider named after it, so it is re-checked like any other airport.
+    let is_airport = previous_active.is_some() && airport_in_use(id);
     if (previous_active.as_deref() == Some(id) || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {

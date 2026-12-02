@@ -1025,9 +1025,10 @@ fn current_controller(handle: &tauri::AppHandle) -> (i64, String) {
     )
 }
 
-/// Hyper-V / WSL / Docker reserved a configured listener port: move it to
+/// A configured listener port is unusable (reserved by Hyper-V / WSL /
+/// Docker, or held by a program the service cannot terminate): move it to
 /// the nearest usable port and persist that, so the core can start without
-/// the user editing ports or restarting WinNAT. The controller client and
+/// the user editing ports. The controller client and
 /// the system proxy read the ports per start, so they follow.
 fn relocate_reserved_ports(
     handle: &tauri::AppHandle,
@@ -1053,7 +1054,7 @@ fn relocate_reserved_ports(
     file_log::app_log(
         file_log::FileLogLevel::Warn,
         "kernel",
-        &format!("ports reserved by Windows moved: {summary}"),
+        &format!("unusable listener ports moved: {summary}"),
     );
     Ok(moves)
 }

@@ -163,6 +163,18 @@ fn port_is_free(port: u16) -> bool {
         && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
 }
 
+pub fn ports_in_use_message(ports: &[u16]) -> String {
+    let list = ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join("、");
+    format!(
+        "端口 {list} 已被其他程序占用（可能是另一个代理客户端，或 WSL / Docker 中运行的服务），自动换端口也没有成功，内核无法监听。\
+         请退出占用这些端口的程序，或在「内核运行设置」中手动改用其他端口后重试。"
+    )
+}
+
 pub fn reserved_ports_message(ports: &[u16]) -> String {
     let list = ports
         .iter()

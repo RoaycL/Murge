@@ -724,10 +724,33 @@ pub async fn dispatch(
             }
             Ok(deleted)
         }
-        "profiles:rename" => profiles.rename(
-            &required_string(payload, 0, "profiles:rename id")?,
-            &string_arg(payload, 1).unwrap_or_default(),
-        ),
+        "profiles:rename" => {
+            let id = required_string(payload, 0, "profiles:rename id")?;
+            let name = string_arg(payload, 1).unwrap_or_default();
+            let airport = crate::local_edits::global()
+                .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, &id));
+            if !airport {
+                return profiles.rename(&id, &name);
+            }
+            // A 机场's name is its provider name: check the running config
+            // under the new name first, then reload it.
+            let _gate = runtime_update_guard().await?;
+            let previous = profiles.get(&id)?["meta"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let meta = profiles.rename(&id, &name)?;
+            if let Err(error) = profiles.check_active_semantics().await {
+                let _ = profiles.rename(&id, &previous);
+                return Err(error);
+            }
+            if let Err(message) =
+                live_config::reload_saved_layer(kernel, models, profiles, overrides).await
+            {
+                crate::diag!("[airports] reload after renaming an airport failed: {message}");
+            }
+            Ok(meta)
+        }
         "profiles:edit-document" => {
             let _gate = runtime_update_guard().await?;
             let raw_edits: Vec<serde_json::Value> = arg(payload, 1)

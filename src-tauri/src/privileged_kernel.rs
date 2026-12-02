@@ -199,42 +199,49 @@ impl PrivilegedKernelGateway {
             self.client.stop().await?;
         }
         let mut profile = (self.build_profile)()?;
-        // A Windows-reserved port makes mihomo run without a controller (it
-        // only logs the failed listen). Move the affected ports to usable
-        // ones when possible; otherwise fail now with the actual reason
-        // instead of after the whole ready window.
-        let mut reserved = crate::port_reservation::reserved_ports(
-            crate::port_reservation::listener_ports(&profile),
-        )
-        .await;
-        if !reserved.is_empty() {
-            if let Some(relocate) = self.options.relocate_reserved.clone() {
-                let ports = reserved.clone();
-                let moved = tokio::task::spawn_blocking(move || relocate(ports))
-                    .await
-                    .map_err(|error| IpcError::internal(error.to_string()))??;
-                if !moved.is_empty() {
-                    profile = (self.build_profile)()?;
-                    reserved = crate::port_reservation::reserved_ports(
-                        crate::port_reservation::listener_ports(&profile),
-                    )
-                    .await;
-                }
-            }
-        }
-        if !reserved.is_empty() {
-            return Err(IpcError::code(
-                code::KERNEL_SPAWN_FAILED,
-                crate::port_reservation::reserved_ports_message(&reserved),
-            ));
-        }
         let (channel, specific) = (self.version_selection)();
         let requested = match channel.as_str() {
             "specific" => specific,
             "preview" | "smart" => Some(channel.clone()),
             _ => None,
         };
-        let owned = self.start_profile(&profile, requested.as_deref()).await?;
+        // A Windows-reserved port makes mihomo run without a controller (it
+        // only logs the failed listen). The service releases reserved
+        // listener ports itself (WinNAT restart) right before it spawns the
+        // core, so the configured ports are tried first. Whatever is still
+        // reserved after that start moves to usable ports, and only when
+        // that is impossible does the start fail, now, with the reason.
+        let reserved_before = crate::port_reservation::reserved_ports(
+            crate::port_reservation::listener_ports(&profile),
+        )
+        .await;
+        let mut owned = self.start_profile(&profile, requested.as_deref()).await?;
+        if !reserved_before.is_empty() {
+            let mut still = crate::port_reservation::reserved_ports(reserved_before).await;
+            if !still.is_empty() {
+                self.client.stop().await?;
+                if let Some(relocate) = self.options.relocate_reserved.clone() {
+                    let ports = still.clone();
+                    let moved = tokio::task::spawn_blocking(move || relocate(ports))
+                        .await
+                        .map_err(|error| IpcError::internal(error.to_string()))??;
+                    if !moved.is_empty() {
+                        profile = (self.build_profile)()?;
+                        still = crate::port_reservation::reserved_ports(
+                            crate::port_reservation::listener_ports(&profile),
+                        )
+                        .await;
+                    }
+                }
+                if !still.is_empty() {
+                    return Err(IpcError::code(
+                        code::KERNEL_SPAWN_FAILED,
+                        crate::port_reservation::reserved_ports_message(&still),
+                    ));
+                }
+                owned = self.start_profile(&profile, requested.as_deref()).await?;
+            }
+        }
         let observed = self.wait_until_ready_or_exited().await?;
         if let Some(requested) = requested.as_deref().filter(|value| is_release_tag(value)) {
             let effective = observed

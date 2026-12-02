@@ -170,8 +170,8 @@ pub fn reserved_ports_message(ports: &[u16]) -> String {
         .collect::<Vec<_>>()
         .join("、");
     format!(
-        "端口 {list} 位于 Windows 保留端口范围内（通常由 Hyper-V、WSL 或 Docker 占用），内核无法监听。\
-         请在「内核运行设置」中改用其他端口，或以管理员身份依次运行 net stop winnat 与 net start winnat 释放保留后重试。"
+        "端口 {list} 被 Windows 保留（通常由 Hyper-V、WSL 或 Docker 占用），自动释放和自动换端口都没有成功，内核无法监听。\
+         请在「内核运行设置」中手动改用其他端口，或以管理员身份依次运行 net stop winnat 与 net start winnat 后重试。"
     )
 }
 

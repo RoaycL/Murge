@@ -688,7 +688,18 @@ pub async fn dispatch(
         "profiles:delete" => {
             let _gate = runtime_update_guard().await?;
             let previous_active = active_profile_id(profiles)?;
-            let deleted = profiles.delete(&required_string(payload, 0, "profiles:delete id")?)?;
+            let id = required_string(payload, 0, "profiles:delete id")?;
+            // A 机场 feeds the running config: deleting it would leave its
+            // nodes running and the next build without the provider its
+            // groups use. Turning 用作机场 off goes through the config gate.
+            if crate::local_edits::global()
+                .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, &id))
+            {
+                return Err(IpcError::invalid_argument(
+                    "这个订阅正用作机场，请先在详情里关闭「用作机场」再删除",
+                ));
+            }
+            let deleted = profiles.delete(&id)?;
             // The deleted document cannot be restored: re-materialize the
             // strict fallback immediately so the process never keeps using
             // deleted secrets.

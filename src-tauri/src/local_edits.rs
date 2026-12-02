@@ -961,14 +961,28 @@ pub fn initialize(app_data_root: Option<PathBuf>) {
     let _ = SERVICE.set(Arc::new(LocalService::new(dir)));
 }
 
+/// Provider names the enabled local groups `use` (their own external lists
+/// get generated names, so only what the user wrote counts).
+fn local_group_uses(settings: &LocalSettings) -> Vec<String> {
+    settings
+        .groups
+        .iter()
+        .filter(|group| group.enabled)
+        .flat_map(|group| group_members(group.config.as_object().unwrap_or(&Map::new()), "use"))
+        .collect()
+}
+
 /// The document hook used by `OverrideService::apply_for_profile`.
 pub fn apply_global(document: &str, profile_id: Option<&str>) -> String {
     match global() {
         Some(service) => {
             let settings = service.settings();
             // 机场 first: local groups may `use` them too.
-            let (document, _) =
-                crate::airports::apply_global(document, &settings.airports, profile_id);
+            let (document, _) = crate::airports::apply_global(
+                document,
+                &settings.airports,
+                &local_group_uses(&settings),
+            );
             apply_to_document(&document, &settings, profile_id).0
         }
         None => document.to_string(),
@@ -1188,8 +1202,11 @@ impl LocalService {
         let mut report = ApplyReport::default();
         let mut profile = Value::Null;
         if let Some((document, profile_id, profile_name)) = active {
-            let (document, airport_warnings) =
-                crate::airports::apply_global(document, &settings.airports, profile_id);
+            let (document, airport_warnings) = crate::airports::apply_global(
+                document,
+                &settings.airports,
+                &local_group_uses(&settings),
+            );
             if let Some(mut config) = parse_yaml_to_object(&document) {
                 report = apply_to_config(&mut config, &settings, profile_id);
                 report.warnings.splice(0..0, airport_warnings);

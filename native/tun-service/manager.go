@@ -21,6 +21,8 @@ type processRuntime interface {
 	Stop(pid int) error
 	Inspect(pid int) (bool, error)
 	ReadProvider(kind string, name string) (providerContent, error)
+	// CoreOutput is the captured stdout/stderr tail of a live owned core.
+	CoreOutput(pid int) string
 }
 
 type ownershipStore interface {
@@ -88,6 +90,8 @@ func (manager *sessionManager) Handle(request serviceRequest) serviceResponse {
 		err = manager.reconcile(&response)
 	case "provider-content":
 		err = manager.providerContent(request, &response)
+	case "core-output":
+		err = manager.coreOutput(&response)
 	default:
 		err = errors.New("operation is not allowlisted")
 	}
@@ -254,6 +258,24 @@ func (manager *sessionManager) stop(request serviceRequest, response *serviceRes
 	manager.owned = nil
 	manager.forwarding.ClearDevice()
 	response.Outcome = "stopped"
+	return nil
+}
+
+// coreOutput returns the live owned core's recent stdout/stderr. mihomo keeps
+// running when its controller or a listener fails to bind and only logs the
+// reason, so a client whose controller never answers needs this to tell the
+// user why instead of a bare "controller unreachable".
+func (manager *sessionManager) coreOutput(response *serviceResponse) error {
+	if manager.owned == nil {
+		response.Outcome = "failed"
+		return errors.New("no owned mihomo process")
+	}
+	text := manager.runtime.CoreOutput(manager.owned.PID)
+	format, source := "text", "inline"
+	response.Outcome = "content"
+	response.Content = &text
+	response.ContentFormat = &format
+	response.ContentSource = &source
 	return nil
 }
 

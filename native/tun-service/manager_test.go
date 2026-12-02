@@ -121,6 +121,8 @@ func (runtime *flakyRuntime) ReadProvider(kind string, name string) (providerCon
 	return providerContent{Text: kind + ": " + name, Format: "yaml", Source: "cache"}, nil
 }
 
+func (runtime *flakyRuntime) CoreOutput(int) string { return "" }
+
 func TestInstallDelegatesToRuntimeAndReportsInstalled(t *testing.T) {
 	runtime := &flakyRuntime{}
 	manager := newSessionManager(runtime, &flakyStore{})

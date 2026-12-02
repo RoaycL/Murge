@@ -390,6 +390,9 @@ func (runtime *fakeRuntime) Install(string, int) error     { return nil }
 func (runtime *fakeRuntime) ReadProvider(kind string, name string) (providerContent, error) {
 	return providerContent{Text: kind + ": " + name, Format: "yaml", Source: "cache"}, nil
 }
+func (runtime *fakeRuntime) CoreOutput(int) string {
+	return `level=error msg="External controller listen error: bind: forbidden"`
+}
 func (runtime *fakeRuntime) Stop(int) error {
 	if runtime.stopErr != nil {
 		return runtime.stopErr
@@ -472,4 +475,29 @@ func stringsReplaceOnce(value, old, replacement string) string {
 		return value
 	}
 	return value[:index] + replacement + value[index+len(old):]
+}
+
+func TestCoreOutputReturnsTheLiveCoreLogTail(t *testing.T) {
+	data, _ := json.Marshal(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "3", Operation: "core-output", Profile: "forbidden"})
+	if _, err := decodeRequest(data); err == nil {
+		t.Fatal("core-output accepted privileged fields")
+	}
+	manager := newSessionManager(&fakeRuntime{nextPID: 42}, &memoryStore{})
+	if response := manager.Handle(serviceRequest{RequestID: "4", Operation: "core-output"}); response.Outcome != "failed" {
+		t.Fatalf("core-output without an owned core: %+v", response)
+	}
+	start, _ := decodeRequest(encodedStart(safeProfile))
+	if response := manager.Handle(start); response.Outcome != "running" {
+		t.Fatalf("start: %s", response.Outcome)
+	}
+	data, _ = json.Marshal(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "5", Operation: "core-output"})
+	request, err := decodeRequest(data)
+	if err != nil {
+		t.Fatalf("core-output rejected: %v", err)
+	}
+	response := manager.Handle(request)
+	if response.Outcome != "content" || response.Content == nil || !strings.Contains(*response.Content, "External controller listen error") ||
+		*response.ContentFormat != "text" || *response.ContentSource != "inline" || response.SessionID != nil {
+		t.Fatalf("unexpected core-output response: %+v", response)
+	}
 }

@@ -116,7 +116,7 @@ func decodeRequest(data []byte) (serviceRequest, error) {
 		if !uuidPattern.MatchString(request.SessionID) || request.Profile != "" || request.ProfileSHA256 != "" || request.ProviderKind != "" || request.ProviderName != "" {
 			return serviceRequest{}, errors.New("invalid stop request")
 		}
-	case "status", "reconcile":
+	case "status", "reconcile", "core-output":
 		if request.SessionID != "" || request.Profile != "" || request.ProfileSHA256 != "" || request.Version != "" || request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" {
 			return serviceRequest{}, errors.New("read operation contains forbidden fields")
 		}

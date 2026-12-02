@@ -45,7 +45,14 @@ pub struct PrivilegedKernelOptions {
     /// queue — and the runtime gate the quit flow drains — for the whole
     /// ready window.
     pub abort: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Moves configured listener ports that Windows reserves to usable ones
+    /// and persists them; returns the `(from, to)` moves. Blocking (it may
+    /// run `netsh`). None: a reserved port fails the start with advice.
+    pub relocate_reserved: Option<RelocateReserved>,
 }
+
+pub type RelocateReserved =
+    Arc<dyn Fn(Vec<u16>) -> Result<Vec<(u16, u16)>, IpcError> + Send + Sync>;
 
 fn start_aborted() -> IpcError {
     IpcError::internal("应用正在退出，已取消内核启动")
@@ -60,6 +67,7 @@ impl Default for PrivilegedKernelOptions {
             poll_ms: 100,
             lan_gateway: None,
             abort: Arc::new(|| false),
+            relocate_reserved: None,
         }
     }
 }
@@ -190,14 +198,55 @@ impl PrivilegedKernelGateway {
         if owns_child(&stale.outcome) {
             self.client.stop().await?;
         }
-        let profile = (self.build_profile)()?;
+        let mut profile = (self.build_profile)()?;
         let (channel, specific) = (self.version_selection)();
         let requested = match channel.as_str() {
             "specific" => specific,
             "preview" | "smart" => Some(channel.clone()),
             _ => None,
         };
-        let owned = self.start_profile(&profile, requested.as_deref()).await?;
+        // A Windows-reserved port makes mihomo run without a controller (it
+        // only logs the failed listen). The service releases reserved
+        // listener ports itself (WinNAT restart) right before it spawns the
+        // core, so the configured ports are tried first. Whatever is still
+        // reserved after that start moves to usable ports, and only when
+        // that is impossible does the start fail, now, with the reason.
+        let reserved_before = crate::port_reservation::reserved_ports(
+            crate::port_reservation::listener_ports(&profile),
+        )
+        .await;
+        let mut owned = self.start_profile(&profile, requested.as_deref()).await?;
+        if !reserved_before.is_empty() {
+            // Every listener, not only the ones reserved before: the WinNAT
+            // restart can reserve a port that was free until now.
+            let mut still = crate::port_reservation::reserved_ports(
+                crate::port_reservation::listener_ports(&profile),
+            )
+            .await;
+            if !still.is_empty() {
+                self.client.stop().await?;
+                if let Some(relocate) = self.options.relocate_reserved.clone() {
+                    let ports = still.clone();
+                    let moved = tokio::task::spawn_blocking(move || relocate(ports))
+                        .await
+                        .map_err(|error| IpcError::internal(error.to_string()))??;
+                    if !moved.is_empty() {
+                        profile = (self.build_profile)()?;
+                        still = crate::port_reservation::reserved_ports(
+                            crate::port_reservation::listener_ports(&profile),
+                        )
+                        .await;
+                    }
+                }
+                if !still.is_empty() {
+                    return Err(IpcError::code(
+                        code::KERNEL_SPAWN_FAILED,
+                        crate::port_reservation::reserved_ports_message(&still),
+                    ));
+                }
+                owned = self.start_profile(&profile, requested.as_deref()).await?;
+            }
+        }
         let observed = self.wait_until_ready_or_exited().await?;
         if let Some(requested) = requested.as_deref().filter(|value| is_release_tag(value)) {
             let effective = observed
@@ -310,10 +359,16 @@ impl PrivilegedKernelGateway {
             }
             tokio::time::sleep(Duration::from_millis(self.options.poll_ms)).await;
         }
-        Err(IpcError::code(
-            code::KERNEL_START_TIMEOUT,
-            format!("privileged mihomo did not become ready: {last_failure}"),
-        ))
+        let mut message = format!("privileged mihomo did not become ready: {last_failure}");
+        // The core is alive but silent on its controller; its own log says
+        // why (a failed listen, a stalled download, a config error).
+        if let Ok(output) = self.client.core_output().await {
+            if let Some(reason) = core_failure_summary(&output) {
+                message.push_str("\nmihomo: ");
+                message.push_str(&reason);
+            }
+        }
+        Err(IpcError::code(code::KERNEL_START_TIMEOUT, message))
     }
 
     /// Absorb the bounded SCM startup window so a login start or an
@@ -372,6 +427,50 @@ impl PrivilegedKernelGateway {
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+/// The most telling lines of mihomo's captured output: its last
+/// error/fatal/warning messages (at most three), else its last line.
+fn core_failure_summary(output: &str) -> Option<String> {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let severe: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.contains("level=error")
+                || line.contains("level=fatal")
+                || line.contains("level=warning")
+        })
+        .collect();
+    let picked: Vec<&str> = if severe.is_empty() {
+        lines.last().copied().into_iter().collect()
+    } else {
+        severe[severe.len().saturating_sub(3)..].to_vec()
+    };
+    let text = picked
+        .iter()
+        .map(|line| core_log_message(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(1200).collect())
+}
+
+/// `time=".." level=error msg="X"` → `X`; other lines unchanged.
+fn core_log_message(line: &str) -> String {
+    match line.find("msg=\"") {
+        Some(start) => {
+            let body = &line[start + 5..];
+            body.strip_suffix('"').unwrap_or(body).replace("\\\"", "\"")
+        }
+        None => line.to_string(),
     }
 }
 
@@ -601,6 +700,7 @@ mod tests {
                 poll_ms: 1,
                 lan_gateway: None,
                 abort: Arc::new(|| false),
+                relocate_reserved: None,
             },
         );
         (Arc::new(gateway), probes)
@@ -766,6 +866,68 @@ mod tests {
         );
         assert!(error.extract_message().contains("正在退出"));
         assert_eq!(gateway.get_status()["phase"], "failed");
+    }
+
+    #[test]
+    fn the_core_failure_summary_keeps_the_last_severe_lines() {
+        let output = "time=\"t\" level=info msg=\"Start initial configuration in progress\"\n\
+                      time=\"t\" level=error msg=\"External controller listen error: listen tcp 127.0.0.1:9090: bind: An attempt was made to access a socket in a way forbidden by its access permissions.\"\n\
+                      time=\"t\" level=info msg=\"Mixed(http+socks) proxy listening at: 127.0.0.1:7890\"\n";
+        assert_eq!(
+            core_failure_summary(output).unwrap(),
+            "External controller listen error: listen tcp 127.0.0.1:9090: bind: An attempt was made to access a socket in a way forbidden by its access permissions."
+        );
+        assert_eq!(
+            core_failure_summary("first\nlast line\n").unwrap(),
+            "last line"
+        );
+        assert_eq!(core_failure_summary("  \n"), None);
+    }
+
+    #[tokio::test]
+    async fn a_ready_timeout_reports_what_the_core_logged() {
+        let transport = ScriptedTransport::default();
+        transport.push(|request| Ok(reply(request, "stopped", None, None))); // stale reconcile
+        running(&transport); // start
+        for _ in 0..256 {
+            transport.push(|request| {
+                Ok(match request["operation"].as_str().unwrap() {
+                    "core-output" => {
+                        let mut value = reply(request, "content", None, None);
+                        value["content"] = json!("time=\"t\" level=error msg=\"External controller listen error: bind: forbidden\"");
+                        value["contentFormat"] = json!("text");
+                        value["contentSource"] = json!("inline");
+                        value
+                    }
+                    "stop" => reply(request, "stopped", None, None),
+                    _ => reply(request, "running", Some(SESSION), Some(321)),
+                })
+            });
+        }
+        let gateway = PrivilegedKernelGateway::new(
+            Arc::new(TunServiceClient::new(Box::new(transport))),
+            Arc::new(|| Ok("mixed-port: 7890\n".to_string())),
+            Arc::new(|| {
+                Box::pin(async {
+                    Err(IpcError::code(
+                        code::UPSTREAM_UNREACHABLE,
+                        "controller unreachable",
+                    ))
+                })
+            }),
+            Arc::new(|| true),
+            Arc::new(|| ("stable".to_string(), None)),
+            PrivilegedKernelOptions {
+                ready_timeout_ms: 60,
+                poll_ms: 10,
+                ..PrivilegedKernelOptions::default()
+            },
+        );
+        let error = gateway.start().await.unwrap_err();
+        assert_eq!(error.parts().0, code::KERNEL_START_TIMEOUT);
+        let message = error.extract_message();
+        assert!(message.contains("did not become ready: controller unreachable"));
+        assert!(message.ends_with("\nmihomo: External controller listen error: bind: forbidden"));
     }
 
     #[tokio::test]

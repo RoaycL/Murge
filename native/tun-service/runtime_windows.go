@@ -439,6 +439,13 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 		_ = os.Remove(profilePath)
 		return 0, fmt.Errorf("reclaim listener ports: %w", err)
 	}
+	// Ports Windows reserves (WinNAT excluded ranges) have no owner to
+	// terminate; release them so the core can listen on the configured ports.
+	// Anything still reserved is reported by the client, which then moves it.
+	if _, err := releaseReservedPorts(listenerPorts, windowsReservedPortAdapter{}); err != nil {
+		_ = os.Remove(profilePath)
+		return 0, err
+	}
 	if err := command.Start(); err != nil {
 		_ = os.Remove(profilePath)
 		return 0, err
@@ -608,6 +615,16 @@ func (runtime *windowsRuntime) Stop(pid int) error {
 	delete(runtime.processOutput, pid)
 	runtime.processMu.Unlock()
 	return nil
+}
+
+func (runtime *windowsRuntime) CoreOutput(pid int) string {
+	runtime.processMu.Lock()
+	output := runtime.processOutput[pid]
+	runtime.processMu.Unlock()
+	if output == nil {
+		return ""
+	}
+	return output.String()
 }
 
 func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {

@@ -683,6 +683,27 @@ impl TunServiceClient {
         }
     }
 
+    /// The live owned core's recent stdout/stderr (mihomo's own log lines).
+    /// An older service without the operation answers `failed`; callers use
+    /// this only to enrich an error, so any failure is just `Err`.
+    pub async fn core_output(&self) -> Result<String, IpcError> {
+        let mut request = Map::new();
+        request.insert("operation".into(), json!("core-output"));
+        let response = self.exchange(request, DEFAULT_TIMEOUT_MS).await?;
+        match (
+            response.outcome.as_str(),
+            response.content,
+            response.content_format.as_deref(),
+        ) {
+            ("content", Some(content), Some("text")) => Ok(content),
+            _ => Err(IpcError::internal(
+                response
+                    .validation_message
+                    .unwrap_or_else(|| "core output unavailable".to_string()),
+            )),
+        }
+    }
+
     /// Read one provider from the service-owned live mihomo home.
     pub async fn get_provider_content(&self, kind: &str, name: &str) -> Result<Value, IpcError> {
         if !matches!(kind, "proxy" | "rule")

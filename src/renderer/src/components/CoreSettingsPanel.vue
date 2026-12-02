@@ -103,7 +103,16 @@ useUnsavedChanges('core-settings', t('core.name'), dirty)
 
 watch(
   () => store.settings,
-  (value) => syncFromConfig(value),
+  (value, previous) => {
+    // A change from the main process (ports moved off a Windows-reserved
+    // range) must not discard fields the user is still editing: only fields
+    // that still show the previous saved value follow the new one.
+    if (!previous || !dirty.value) return syncFromConfig(value)
+    const editable = form as Record<string, unknown>
+    for (const key of Object.keys(value) as (keyof CoreSettings)[]) {
+      if (editable[key] === previous[key]) editable[key] = value[key]
+    }
+  },
   { deep: true }
 )
 

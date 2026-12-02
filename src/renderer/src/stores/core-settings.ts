@@ -26,8 +26,25 @@ export const useCoreSettingsStore = defineStore('core-settings', () => {
     if (followsKernel) return
     followsKernel = true
     window.desktop.kernel?.onStatus?.((next) => {
-      if (hydrated.value && (next.phase === 'running' || next.phase === 'failed')) void refresh()
+      if (hydrated.value && (next.phase === 'running' || next.phase === 'failed')) void syncPorts()
     })
+  }
+
+  /** Take over only ports the main process moved; every other field (and an
+   * unchanged model) is left alone. */
+  async function syncPorts(): Promise<void> {
+    let persisted: CoreSettings
+    try {
+      persisted = coerceCoreSettings(await window.desktop.core.get())
+    } catch {
+      return
+    }
+    const keys = ['mixedPort', 'socksPort', 'httpPort', 'controllerPort'] as const
+    const moved = keys.filter((key) => persisted[key] !== settings.value[key])
+    if (moved.length === 0) return
+    const next = { ...settings.value }
+    for (const key of moved) next[key] = persisted[key]
+    settings.value = next
   }
 
   async function refresh(): Promise<void> {

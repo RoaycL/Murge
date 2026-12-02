@@ -442,7 +442,10 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 	// Ports Windows reserves (WinNAT excluded ranges) have no owner to
 	// terminate; release them so the core can listen on the configured ports.
 	// Anything still reserved is reported by the client, which then moves it.
-	_ = releaseReservedPorts(listenerPorts, windowsReservedPortAdapter{})
+	if _, err := releaseReservedPorts(listenerPorts, windowsReservedPortAdapter{}); err != nil {
+		_ = os.Remove(profilePath)
+		return 0, err
+	}
 	if err := command.Start(); err != nil {
 		_ = os.Remove(profilePath)
 		return 0, err

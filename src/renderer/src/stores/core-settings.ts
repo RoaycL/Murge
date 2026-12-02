@@ -18,8 +18,20 @@ export const useCoreSettingsStore = defineStore('core-settings', () => {
   /** True once the persisted model was read; quick switches wait for it so a
    * toggle never saves the defaults over the user's settings. */
   const hydrated = ref(false)
+  /** The main process may rewrite the model itself (a kernel start moves
+   * ports Windows reserves). Re-read it whenever a start settles so a later
+   * save never writes the stale ports back. */
+  let followsKernel = false
+  function followKernel(): void {
+    if (followsKernel) return
+    followsKernel = true
+    window.desktop.kernel?.onStatus?.((next) => {
+      if (hydrated.value && (next.phase === 'running' || next.phase === 'failed')) void refresh()
+    })
+  }
 
   async function refresh(): Promise<void> {
+    followKernel()
     try {
       settings.value = coerceCoreSettings(await window.desktop.core.get())
       hydrated.value = true

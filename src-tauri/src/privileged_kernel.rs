@@ -217,7 +217,12 @@ impl PrivilegedKernelGateway {
         .await;
         let mut owned = self.start_profile(&profile, requested.as_deref()).await?;
         if !reserved_before.is_empty() {
-            let mut still = crate::port_reservation::reserved_ports(reserved_before).await;
+            // Every listener, not only the ones reserved before: the WinNAT
+            // restart can reserve a port that was free until now.
+            let mut still = crate::port_reservation::reserved_ports(
+                crate::port_reservation::listener_ports(&profile),
+            )
+            .await;
             if !still.is_empty() {
                 self.client.stop().await?;
                 if let Some(relocate) = self.options.relocate_reserved.clone() {

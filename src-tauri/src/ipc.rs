@@ -820,9 +820,13 @@ pub async fn dispatch(
             let meta =
                 profiles.replace_document(&id, &string_arg(payload, 1).unwrap_or_default())?;
             // The active profile, or a 机场 whose nodes the active config carries.
-            if previous_active.as_deref() == Some(id.as_str())
-                || (previous_active.is_some() && airport_in_use(&id))
-            {
+            let is_airport = previous_active.is_some()
+                && previous_active.as_deref() != Some(id.as_str())
+                && airport_in_use(&id);
+            if previous_active.as_deref() == Some(id.as_str()) || is_airport {
+                if is_airport {
+                    check_airport_consumer(profiles, &id, &previous_document).await?;
+                }
                 if let Err(error) = profile_reload_step(
                     profiles,
                     overrides,
@@ -1618,6 +1622,22 @@ fn airport_in_use(id: &str) -> bool {
         .is_some_and(|local| crate::airports::is_airport(&local.settings().airports, id))
 }
 
+/// A changed 机场 must still give the active config what its groups use,
+/// whether or not the core runs (a stopped core reloads nothing): check the
+/// active profile as the core would load it, and put the old document back
+/// when the core rejects it.
+async fn check_airport_consumer(
+    profiles: &Arc<ProfilesService>,
+    id: &str,
+    previous_document: &str,
+) -> Result<(), IpcError> {
+    if let Err(error) = profiles.check_active_semantics().await {
+        let _ = profiles.restore_document(id, previous_document);
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(crate) async fn refresh_subscription(
     id: &str,
     profiles: &Arc<ProfilesService>,
@@ -1644,10 +1664,14 @@ pub(crate) async fn refresh_subscription(
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
-    let is_airport = previous_active.is_some() && airport_in_use(id);
+    let is_airport =
+        previous_active.is_some() && previous_active.as_deref() != Some(id) && airport_in_use(id);
     if (previous_active.as_deref() == Some(id) || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {
+        if is_airport {
+            check_airport_consumer(profiles, id, &previous_document).await?;
+        }
         if let Err(error) = profile_reload_step(
             profiles,
             overrides,

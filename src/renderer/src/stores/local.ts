@@ -259,7 +259,10 @@ export const useLocalStore = defineStore('local', () => {
   /** The subscriptions used as 机场 (providers named after them). */
   const airports = computed<string[]>(() => settings.value.airports ?? [])
 
-  function setAirport(profileId: string, enabled: boolean): Promise<string | null> {
+  async function setAirport(profileId: string, enabled: boolean): Promise<string | null> {
+    // save() replaces every local setting: never build on the empty defaults.
+    if (!loaded.value) await refresh()
+    if (!loaded.value) return lastError.value ?? t('common.saveFailed')
     const next = clone()
     const list = (next.airports ?? []).filter((id) => id !== profileId)
     if (enabled) list.push(profileId)

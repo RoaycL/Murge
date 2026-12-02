@@ -65,6 +65,104 @@ pub fn ports_in_ranges(ports: &[u16], ranges: &[(u16, u16)]) -> Vec<u16> {
         .collect()
 }
 
+/// A replacement for a reserved `original` port: the nearest port above it
+/// (wrapping to 1024) that is outside every excluded range, not in `avoid`
+/// (the other configured listeners) and that `is_free` accepts.
+pub fn pick_replacement_port(
+    original: u16,
+    avoid: &[u16],
+    ranges: &[(u16, u16)],
+    is_free: impl Fn(u16) -> bool,
+) -> Option<u16> {
+    let above = (u32::from(original) + 1).max(1024)..=u32::from(u16::MAX);
+    let below = 1024..u32::from(original).max(1024);
+    above
+        .chain(below)
+        .filter_map(|port| u16::try_from(port).ok())
+        .filter(|port| {
+            !ranges
+                .iter()
+                .any(|(start, end)| start <= port && port <= end)
+        })
+        .filter(|port| !avoid.contains(port))
+        .take(4096)
+        .find(|port| is_free(*port))
+}
+
+/// Move every configured listener port that Windows reserves to a usable one.
+/// `settings` is the coerced core settings; returns the updated settings and
+/// the `(from, to)` moves, or `None` when nothing needed to move.
+pub fn relocate_reserved_ports(
+    settings: &serde_json::Value,
+    reserved: &[u16],
+) -> Option<(serde_json::Value, Vec<(u16, u16)>)> {
+    let ranges = excluded_ranges();
+    relocate_with(settings, reserved, &ranges, port_is_free)
+}
+
+const PORT_KEYS: [&str; 4] = ["mixedPort", "socksPort", "httpPort", "controllerPort"];
+
+fn relocate_with(
+    settings: &serde_json::Value,
+    reserved: &[u16],
+    ranges: &[(u16, u16)],
+    is_free: impl Fn(u16) -> bool,
+) -> Option<(serde_json::Value, Vec<(u16, u16)>)> {
+    let mut updated = settings.clone();
+    let mut taken: Vec<u16> = PORT_KEYS
+        .iter()
+        .filter_map(|key| settings[*key].as_u64())
+        .filter_map(|port| u16::try_from(port).ok())
+        .collect();
+    let mut moves = Vec::new();
+    for key in PORT_KEYS {
+        let Some(port) = settings[key]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+        else {
+            continue;
+        };
+        if !reserved.contains(&port) {
+            continue;
+        }
+        let replacement = pick_replacement_port(port, &taken, ranges, &is_free)?;
+        taken.push(replacement);
+        updated[key] = serde_json::json!(replacement);
+        moves.push((port, replacement));
+    }
+    (!moves.is_empty()).then_some((updated, moves))
+}
+
+#[cfg(windows)]
+fn excluded_ranges() -> Vec<(u16, u16)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("netsh.exe")
+        .args([
+            "interface",
+            "ipv4",
+            "show",
+            "excludedportrange",
+            "protocol=tcp",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|output| parse_excluded_ranges(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn excluded_ranges() -> Vec<(u16, u16)> {
+    Vec::new()
+}
+
+/// Bindable right now on loopback (and on all interfaces, which allow-lan
+/// listeners use).
+fn port_is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+        && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
 pub fn reserved_ports_message(ports: &[u16]) -> String {
     let list = ports
         .iter()
@@ -102,23 +200,7 @@ fn reserved_ports_blocking(ports: &[u16]) -> Vec<u16> {
     if denied.is_empty() {
         return Vec::new();
     }
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(output) = std::process::Command::new("netsh.exe")
-        .args([
-            "interface",
-            "ipv4",
-            "show",
-            "excludedportrange",
-            "protocol=tcp",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    ports_in_ranges(&denied, &parse_excluded_ranges(&text))
+    ports_in_ranges(&denied, &excluded_ranges())
 }
 
 #[cfg(not(windows))]
@@ -151,6 +233,41 @@ mod tests {
             ports_in_ranges(&[7890, 9090, 50059], &ranges),
             vec![9090, 50059]
         );
+    }
+
+    #[test]
+    fn a_replacement_skips_reserved_ranges_taken_ports_and_busy_ports() {
+        let ranges = [(9050, 9149), (9151, 9151)];
+        assert_eq!(
+            pick_replacement_port(9090, &[], &ranges, |_| true),
+            Some(9150)
+        );
+        assert_eq!(
+            pick_replacement_port(9090, &[9150], &ranges, |_| true),
+            Some(9152)
+        );
+        assert_eq!(
+            pick_replacement_port(9090, &[], &ranges, |port| port != 9150),
+            Some(9152)
+        );
+        assert_eq!(pick_replacement_port(65535, &[], &[], |_| true), Some(1024));
+    }
+
+    #[test]
+    fn relocation_moves_only_reserved_ports_and_keeps_them_distinct() {
+        let settings = serde_json::json!({
+            "mixedPort": 7890, "socksPort": 7891, "httpPort": 7892,
+            "controllerPort": 9090, "allowLan": false
+        });
+        let ranges = [(7850, 7949), (9050, 9149)];
+        let (updated, moves) = relocate_with(&settings, &[7890, 9090], &ranges, |_| true).unwrap();
+        assert_eq!(moves, vec![(7890, 7950), (9090, 9150)]);
+        assert_eq!(updated["mixedPort"], 7950);
+        assert_eq!(updated["controllerPort"], 9150);
+        assert_eq!(updated["socksPort"], 7891);
+        assert_eq!(updated["allowLan"], false);
+        assert!(relocate_with(&settings, &[], &ranges, |_| true).is_none());
+        assert!(relocate_with(&settings, &[9090], &ranges, |_| false).is_none());
     }
 
     #[test]

@@ -1025,6 +1025,39 @@ fn current_controller(handle: &tauri::AppHandle) -> (i64, String) {
     )
 }
 
+/// Hyper-V / WSL / Docker reserved a configured listener port: move it to
+/// the nearest usable port and persist that, so the core can start without
+/// the user editing ports or restarting WinNAT. The controller client and
+/// the system proxy read the ports per start, so they follow.
+fn relocate_reserved_ports(
+    handle: &tauri::AppHandle,
+    reserved: &[u16],
+) -> Result<Vec<(u16, u16)>, error::IpcError> {
+    use tauri::Manager;
+    let Some(models) = handle.try_state::<std::sync::Arc<enhancements::ModelStores>>() else {
+        return Ok(Vec::new());
+    };
+    let current = enhancements::coerce_core_settings(&models.core.get());
+    let Some((updated, moves)) = port_reservation::relocate_reserved_ports(&current, reserved)
+    else {
+        return Ok(Vec::new());
+    };
+    models
+        .core
+        .set(&updated, enhancements::coerce_core_settings)?;
+    let summary = moves
+        .iter()
+        .map(|(from, to)| format!("{from} → {to}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    file_log::app_log(
+        file_log::FileLogLevel::Warn,
+        "kernel",
+        &format!("ports reserved by Windows moved: {summary}"),
+    );
+    Ok(moves)
+}
+
 /// The privileged-service kernel gateway (when-ready.ts `privilegedKernel`):
 /// one named-pipe client shared by start/stop, liveness and the exit monitor,
 /// so ownership never splits across handles.
@@ -1048,6 +1081,7 @@ fn compose_privileged_kernel(
     });
     let readiness_handle = handle.clone();
     let gateway_handle = handle.clone();
+    let relocate_handle = handle.clone();
     let readiness: privileged_kernel::ReadinessProbe = std::sync::Arc::new(move || {
         let (controller_port, secret) = current_controller(&readiness_handle);
         Box::pin(async move {
@@ -1082,6 +1116,9 @@ fn compose_privileged_kernel(
                 })),
                 // A start must not outlive a quit (it holds the runtime gate).
                 abort: std::sync::Arc::new(lifecycle::is_quitting),
+                relocate_reserved: Some(std::sync::Arc::new(move |reserved: Vec<u16>| {
+                    relocate_reserved_ports(&relocate_handle, &reserved)
+                })),
                 ..Default::default()
             },
         ),

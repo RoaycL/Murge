@@ -45,7 +45,14 @@ pub struct PrivilegedKernelOptions {
     /// queue — and the runtime gate the quit flow drains — for the whole
     /// ready window.
     pub abort: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Moves configured listener ports that Windows reserves to usable ones
+    /// and persists them; returns the `(from, to)` moves. Blocking (it may
+    /// run `netsh`). None: a reserved port fails the start with advice.
+    pub relocate_reserved: Option<RelocateReserved>,
 }
+
+pub type RelocateReserved =
+    Arc<dyn Fn(Vec<u16>) -> Result<Vec<(u16, u16)>, IpcError> + Send + Sync>;
 
 fn start_aborted() -> IpcError {
     IpcError::internal("应用正在退出，已取消内核启动")
@@ -60,6 +67,7 @@ impl Default for PrivilegedKernelOptions {
             poll_ms: 100,
             lan_gateway: None,
             abort: Arc::new(|| false),
+            relocate_reserved: None,
         }
     }
 }
@@ -190,14 +198,30 @@ impl PrivilegedKernelGateway {
         if owns_child(&stale.outcome) {
             self.client.stop().await?;
         }
-        let profile = (self.build_profile)()?;
+        let mut profile = (self.build_profile)()?;
         // A Windows-reserved port makes mihomo run without a controller (it
-        // only logs the failed listen); fail now with the actual reason
+        // only logs the failed listen). Move the affected ports to usable
+        // ones when possible; otherwise fail now with the actual reason
         // instead of after the whole ready window.
-        let reserved = crate::port_reservation::reserved_ports(
+        let mut reserved = crate::port_reservation::reserved_ports(
             crate::port_reservation::listener_ports(&profile),
         )
         .await;
+        if !reserved.is_empty() {
+            if let Some(relocate) = self.options.relocate_reserved.clone() {
+                let ports = reserved.clone();
+                let moved = tokio::task::spawn_blocking(move || relocate(ports))
+                    .await
+                    .map_err(|error| IpcError::internal(error.to_string()))??;
+                if !moved.is_empty() {
+                    profile = (self.build_profile)()?;
+                    reserved = crate::port_reservation::reserved_ports(
+                        crate::port_reservation::listener_ports(&profile),
+                    )
+                    .await;
+                }
+            }
+        }
         if !reserved.is_empty() {
             return Err(IpcError::code(
                 code::KERNEL_SPAWN_FAILED,
@@ -664,6 +688,7 @@ mod tests {
                 poll_ms: 1,
                 lan_gateway: None,
                 abort: Arc::new(|| false),
+                relocate_reserved: None,
             },
         );
         (Arc::new(gateway), probes)

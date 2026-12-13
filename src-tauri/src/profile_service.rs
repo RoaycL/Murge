@@ -9,8 +9,6 @@
 //! URL.
 //!
 //! Staging notes (fail-closed channels, never silent):
-//! - `import-from-url` / `update-from-source` need the subscription fetcher —
-//!   the Phase 3C network slice. They error with UNSUPPORTED until then.
 //! - `get-provider-content` reads provider caches through the privileged Go
 //!   service — the Phase 3D slice.
 //! - `inspect-active-config` composes the EFFECTIVE document (overrides +
@@ -45,9 +43,18 @@ pub type SemanticValidator = std::sync::Arc<
         + Sync,
 >;
 
+/// The raw URL never travels separately from the response it belongs to.
+/// Only the download step can construct this structurally checked input.
+pub(crate) struct FetchedImport {
+    name: String,
+    url: String,
+    fetched: crate::subscription::FetchSubscriptionResult,
+}
+
 /// A validated subscription download waiting to be committed.
 pub struct FetchedSource {
     refresh_url: String,
+    previous_document: String,
     fetched: crate::subscription::FetchSubscriptionResult,
 }
 
@@ -226,45 +233,49 @@ impl ProfilesService {
         self.repository.import(&name, &document, &source, activate)
     }
 
-    /// `importFromUrl`: fetch the subscription, derive the effective name
-    /// (explicit → Content-Disposition suggestion → URL host → 远程订阅),
-    /// import WITHOUT activating, secure the raw refresh URL, then activate.
-    /// A secure-storage failure deletes the just-created profile and
-    /// rethrows, exactly like the TS composition.
-    pub async fn import_from_url(
+    /// No persistence or runtime-dependent checks while waiting on the provider.
+    pub(crate) async fn fetch_import(
         &self,
-        name: &str,
-        url: &str,
+        name: String,
+        url: String,
+    ) -> ProfileResult<FetchedImport> {
+        let fetched = crate::subscription::fetch_with_fallback(&self.fetcher, &url).await?;
+        throw_if_invalid(&validate_document(&fetched.document)?)?;
+        let name = if name.trim().is_empty() {
+            fetched
+                .suggested_name
+                .clone()
+                .or_else(|| crate::subscription::derive_fallback_subscription_name(&url))
+                .unwrap_or_else(|| "远程订阅".to_string())
+        } else {
+            name.trim().to_string()
+        };
+        Ok(FetchedImport { name, url, fetched })
+    }
+
+    /// Under the runtime queue, check against the *current* layers. Publish
+    /// metadata and secure the raw URL in one profile critical section.
+    pub(crate) async fn commit_import(
+        &self,
+        import: FetchedImport,
         activate: bool,
     ) -> ProfileResult<Value> {
-        let fetched = crate::subscription::fetch_with_fallback(&self.fetcher, url).await?;
+        let FetchedImport { name, url, fetched } = import;
         self.check_semantics(&fetched.document, None).await?;
-        let trimmed = name.trim();
-        let effective_name = if !trimmed.is_empty() {
-            trimmed.to_string()
-        } else if let Some(suggested) = &fetched.suggested_name {
-            suggested.clone()
-        } else if let Some(fallback) = crate::subscription::derive_fallback_subscription_name(url) {
-            fallback
-        } else {
-            "远程订阅".to_string()
-        };
-        let meta = self.import(&json!({
-            "name": effective_name,
-            "document": fetched.document,
-            "source": fetched.source,
-            // Secure the refresh URL before moving the active pointer. If
-            // secure storage fails, the previously active profile remains
-            // untouched.
-            "activate": false,
-        }))?;
-        let id = meta["id"].as_str().unwrap_or_default().to_string();
-        if let Err(error) = self.source_store.set(&id, url) {
-            let _ = self.repository.delete(&id);
+        let guard = self.guard();
+        let meta = self
+            .repository
+            .import(&name, &fetched.document, &fetched.source, false)?;
+        let id = meta["id"]
+            .as_str()
+            .ok_or_else(|| IpcError::internal("导入的配置缺少标识"))?;
+        if let Err(error) = self.source_store.set(id, &url) {
+            self.repository.delete(id)?;
             return Err(error);
         }
         if activate {
-            self.activate(&id)
+            drop(guard);
+            self.activate(id)
         } else {
             Ok(meta)
         }
@@ -278,13 +289,17 @@ impl ProfilesService {
     /// `update-from-source`, network half. It touches no state, so callers
     /// run it outside the runtime mode queue and then `commit_fetched`.
     pub async fn fetch_from_source(&self, id: &str) -> ProfileResult<FetchedSource> {
-        let refresh_url = self.refresh_url(id)?;
+        let (refresh_url, previous_document) = {
+            let _guard = self.guard();
+            self.refresh_input(id)?
+        }; // Never hold the profile mutex during a download or semantic check.
         let fetched = crate::subscription::fetch_with_fallback(&self.fetcher, &refresh_url).await?;
         // Validate BEFORE writing so a failed update cannot corrupt the doc.
         throw_if_invalid(&validate_document(&fetched.document)?)?;
         self.check_semantics(&fetched.document, Some(id)).await?;
         Ok(FetchedSource {
             refresh_url,
+            previous_document,
             fetched,
         })
     }
@@ -292,22 +307,34 @@ impl ProfilesService {
     /// The write half: re-resolves the source so a profile edited or
     /// re-pointed while the fetch was in flight is never overwritten with the
     /// old subscription's content.
-    pub fn commit_fetched(&self, id: &str, fetched: FetchedSource) -> ProfileResult<Value> {
-        if self.refresh_url(id)? != fetched.refresh_url {
+    pub fn commit_fetched(
+        &self,
+        id: &str,
+        fetched: FetchedSource,
+    ) -> ProfileResult<(Value, String)> {
+        // Address edits do not take the runtime queue. Compare and write under
+        // the same lock they use, and return the exact document for rollback.
+        let _guard = self.guard();
+        let (url, previous_document) = self.refresh_input(id)?;
+        if url != fetched.refresh_url || previous_document != fetched.previous_document {
             return Err(IpcError::invalid_argument(
-                "订阅地址已在更新期间变更，请重试",
+                "订阅地址或配置已在更新期间变更，请确认后重试",
             ));
         }
         // Persist/migrate the private refresh address before replacing a
         // valid existing document. A secure-storage failure must leave that
         // document intact.
         self.source_store.set(id, &fetched.refresh_url)?;
-        self.repository
-            .replace_from_source(id, &fetched.fetched.document, &fetched.fetched.source)
+        let meta = self.repository.replace_from_source(
+            id,
+            &fetched.fetched.document,
+            &fetched.fetched.source,
+        )?;
+        Ok((meta, previous_document))
     }
 
-    fn refresh_url(&self, id: &str) -> ProfileResult<String> {
-        let profile = self.repository.get(id)?;
+    fn refresh_input(&self, id: &str) -> ProfileResult<(String, String)> {
+        let mut profile = self.repository.get(id)?;
         let source = &profile["meta"]["source"];
         if source["type"] != json!("url")
             || source["url"].as_str().map(str::is_empty).unwrap_or(true)
@@ -317,14 +344,20 @@ impl ProfilesService {
             ));
         }
         let display_url = source["url"].as_str().unwrap_or_default().to_string();
-        match self.source_store.get(id)? {
-            Some(url) => Ok(url),
+        let url = match self.source_store.get(id)? {
+            Some(url) => url,
             // A NON-redacted display URL is still safe to fetch.
-            None if !is_redacted_url(&display_url) => Ok(display_url),
-            None => Err(IpcError::invalid_argument(
-                "缺少原始订阅地址，无法更新；请删除后重新添加该订阅",
-            )),
-        }
+            None if !is_redacted_url(&display_url) => display_url,
+            None => {
+                return Err(IpcError::invalid_argument(
+                    "缺少原始订阅地址，无法更新；请删除后重新添加该订阅",
+                ))
+            }
+        };
+        let Value::String(document) = profile["document"].take() else {
+            return Err(IpcError::internal("profile document is not a string"));
+        };
+        Ok((url, document))
     }
 
     pub fn activate(&self, id: &str) -> ProfileResult<Value> {
@@ -353,6 +386,18 @@ impl ProfilesService {
 
     pub fn delete(&self, id: &str) -> ProfileResult<Value> {
         let _guard = self.guard();
+        // A stale confirmation can arrive after activation. Recheck inside
+        // the same service lock that moves the pointer, before touching files
+        // or the secure source. Windows profile filenames ignore ASCII case.
+        if self
+            .repository
+            .checked_active_id()?
+            .is_some_and(|active| active.eq_ignore_ascii_case(id))
+        {
+            return Err(IpcError::invalid_argument(
+                "当前正在使用的配置不能删除，请先切换到其他配置。",
+            ));
+        }
         self.repository.delete(id)?;
         // Auxiliary per-profile secrets follow the profile in death. Proxy
         // selection cleanup rides the selection store slice (3B).
@@ -469,8 +514,7 @@ mod tests {
         json!({ "name": name, "document": document, "source": { "type": "manual" }, "activate": false })
     }
 
-    #[tokio::test]
-    async fn a_fetch_never_resurrects_a_profile_deleted_while_downloading() {
+    async fn remote_fixture() -> (TempDir, ProfilesService, String) {
         let (base, _stub) = crate::subscription::test_support::start_http_stub(
             200,
             vec![],
@@ -484,15 +528,52 @@ mod tests {
                 1024 * 1024,
             ),
         );
-        let meta = service
-            .import_from_url("remote", &base, false)
+        let fetched = service.fetch_import("remote".into(), base).await.unwrap();
+        let meta = service.commit_import(fetched, false).await.unwrap();
+        (temp, service, meta["id"].as_str().unwrap().to_owned())
+    }
+
+    #[tokio::test]
+    async fn an_import_must_pass_the_current_layers_not_the_download_time_layers() {
+        let (_temp, service, id) = remote_fixture().await;
+        let url = service.get_source_url(&id).unwrap();
+        let fetched = service
+            .fetch_import("next".into(), url.as_str().unwrap().into())
             .await
             .unwrap();
-        let id = meta["id"].as_str().unwrap();
-        let fetched = service.fetch_from_source(id).await.unwrap();
-        service.delete(id).unwrap();
-        assert!(service.commit_fetched(id, fetched).is_err());
+        service.set_semantic_validator(std::sync::Arc::new(|_, _| {
+            Box::pin(async { Err(IpcError::invalid_argument("incompatible override")) })
+        }));
+        let error = service.commit_import(fetched, false).await.unwrap_err();
+        assert!(error.parts().1.contains("incompatible override"));
+        assert_eq!(service.list().unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_never_resurrects_a_profile_deleted_while_downloading() {
+        let (_temp, service, id) = remote_fixture().await;
+        let fetched = service.fetch_from_source(&id).await.unwrap();
+        service.delete(&id).unwrap();
+        assert!(service.commit_fetched(&id, fetched).is_err());
         assert!(service.list().unwrap().as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delayed_refresh_does_not_erase_an_edit_to_the_same_subscription() {
+        let (_temp, service, id) = remote_fixture().await;
+        // The runtime queue can delay the commit after the HTTP response.
+        let fetched = service.fetch_from_source(&id).await.unwrap();
+        let edited = "proxies: []\nrules: [MATCH,REJECT]\n";
+        service.replace_document(&id, edited).unwrap();
+        assert!(service.commit_fetched(&id, fetched).is_err());
+        assert_eq!(service.get(&id).unwrap()["document"], edited);
+
+        let retry = service.fetch_from_source(&id).await.unwrap();
+        service.commit_fetched(&id, retry).unwrap();
+        assert_eq!(
+            service.get(&id).unwrap()["document"],
+            "proxies: []\nrules: [MATCH,DIRECT]\n"
+        );
     }
 
     #[test]
@@ -643,6 +724,46 @@ mod tests {
         let list = service.list().unwrap();
         assert_eq!(list.as_array().unwrap()[0]["active"], true);
         assert!(service.get_active().unwrap().is_object());
+    }
+
+    #[test]
+    fn delete_rechecks_activation_and_preserves_the_profile_and_source() {
+        let (_temp, service) = service();
+        let url = "https://example.com/source";
+        let added = service
+            .import(&json!({
+                "name": "Remote", "document": "mode: rule\n",
+                "source": { "type": "url", "url": url },
+            }))
+            .unwrap();
+        let id = added["id"].as_str().unwrap();
+        service.set_source_url(id, url).unwrap();
+        // The UI opened a confirmation while Remote was still inactive.
+        service.activate(id).unwrap();
+        let error = service.delete(id).unwrap_err();
+        assert_eq!(error.parts().0, crate::error::code::INVALID_ARGUMENT);
+        assert_eq!(service.get_active().unwrap()["document"], "mode: rule\n");
+        assert_eq!(service.get_source_url(id).unwrap(), url);
+
+        let other = service
+            .import(&import_request("Other", "port: 1\n"))
+            .unwrap();
+        service.activate(other["id"].as_str().unwrap()).unwrap();
+        assert_eq!(service.delete(id).unwrap(), Value::Null);
+        assert_eq!(service.get_active().unwrap()["meta"]["id"], other["id"]);
+        assert!(service.get(id).is_err());
+        assert_eq!(service.get_source_url(id).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn delete_stops_when_the_active_pointer_is_unreadable() {
+        let (temp, service) = service();
+        let added = service.import(&import_request("A", "port: 1\n")).unwrap();
+        let id = added["id"].as_str().unwrap();
+        std::fs::create_dir(temp.path().join(crate::profiles::ACTIVE_FILE)).unwrap();
+        let error = service.delete(id).unwrap_err();
+        assert_eq!(error.parts().0, crate::error::code::INTERNAL);
+        assert_eq!(service.get(id).unwrap()["document"], "port: 1\n");
     }
 
     #[test]

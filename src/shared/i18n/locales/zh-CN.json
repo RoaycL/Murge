@@ -1645,6 +1645,7 @@
   "tunStatus.noProfileB": "运行——会接管流量但不走任何代理。如需代理，请先导入并激活一个订阅。",
   "tunStatus.restoring": "恢复中…",
   "tunStatus.retryEnable": "重试启用",
+  "tunStatus.rolledBack": "TUN 已关闭，上一次操作已回滚：{0}",
   "tunStatus.title": "TUN 状态",
   "tunStatus.unsupported": "当前平台不支持 TUN（需要在受支持的 Windows 构建上启用），相关配置编辑仍会保存在本地。",
   "tunStatus.unverifiedHint": "TUN 已开启，但暂未通过外部连通性探测；受限网络也可能出现此提示。",

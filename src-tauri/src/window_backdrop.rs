@@ -19,7 +19,7 @@
 //! that runs before any page script, so the first paint is already right and
 //! an unsupported system never renders a see-through UI.
 
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 
 /// First Windows 11 build (21H2).
 const WINDOWS_11_BUILD: u32 = 22_000;
@@ -75,7 +75,7 @@ fn windows_build() -> Option<u32> {
 
 /// The backdrop for this machine, decided once per process.
 pub fn current() -> Backdrop {
-    static BACKDROP: OnceCell<Backdrop> = OnceCell::new();
+    static BACKDROP: OnceLock<Backdrop> = OnceLock::new();
     *BACKDROP.get_or_init(|| backdrop_for_build(windows_build()))
 }
 

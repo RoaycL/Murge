@@ -16,8 +16,9 @@
 //!   fields ignored, invalid values keep current, kernelEnabled forced true).
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -223,6 +224,8 @@ pub type SettingsGateway =
 pub struct SettingsStore {
     app_data_root: Option<PathBuf>,
     state: Mutex<MemoryState>,
+    /// Order UI saves and their async effects, never runtime/disable requests.
+    pub(crate) preference_queue: tokio::sync::Mutex<()>,
     listeners: crate::events::EventHub,
 }
 
@@ -236,6 +239,7 @@ impl SettingsStore {
         SettingsStore {
             app_data_root,
             state: Mutex::new(MemoryState { cached: None }),
+            preference_queue: tokio::sync::Mutex::new(()),
             listeners: crate::events::EventHub::new(),
         }
     }
@@ -303,10 +307,30 @@ impl SettingsStore {
         }
     }
 
-    /// Patch merge identical to the TS service: only known fields, invalid
-    /// values keep current, `kernelEnabled` forced true, atomic 2-space write.
+    /// Renderer preferences are committed only after the file is replaced.
+    /// In development the store has no file, so publishing is the commit.
+    pub fn try_set(&self, patch: &AppSettingsPatch) -> io::Result<(AppSettings, AppSettings)> {
+        let (state, before, next) = self.prepare(patch);
+        self.write_to_disk(&next, true)?;
+        Ok((before, self.publish(state, next)))
+    }
+
+    /// Runtime intents are best effort: a full disk must not prevent emergency
+    /// disable or rollback. Never use this path to acknowledge a UI preference.
     pub fn set(&self, patch: &AppSettingsPatch) -> AppSettings {
-        let mut state = self.state.lock().expect("settings mutex poisoned");
+        let (state, _, next) = self.prepare(patch);
+        if let Err(error) = self.write_to_disk(&next, false) {
+            crate::diag!("[app-settings] runtime intent not persisted: {error}");
+        }
+        self.publish(state, next)
+    }
+
+    // Keep a single lock across merge, write and publication.
+    fn prepare(
+        &self,
+        patch: &AppSettingsPatch,
+    ) -> (MutexGuard<'_, MemoryState>, AppSettings, AppSettings) {
+        let state = self.state.lock().expect("settings mutex poisoned");
         let current = state
             .cached
             .clone()
@@ -329,13 +353,13 @@ impl SettingsStore {
             tun_desired: boolean("tunDesired", current.tun_desired),
             kernel_enabled: true,
             kernel_channel: is_valid_channel(patch.get("kernelChannel"))
-                .unwrap_or(current.kernel_channel),
+                .unwrap_or_else(|| current.kernel_channel.clone()),
             kernel_specific_version: string(
                 "kernelSpecificVersion",
                 &current.kernel_specific_version,
             ),
             delay_test_url_scope: is_valid_scope(patch.get("delayTestUrlScope"))
-                .unwrap_or(current.delay_test_url_scope),
+                .unwrap_or_else(|| current.delay_test_url_scope.clone()),
             // The TS set() stores the raw string; URL validation happens on
             // the next read (parseDelayTestUrl), exactly mirrored here.
             delay_test_url: string("delayTestUrl", &current.delay_test_url),
@@ -345,14 +369,18 @@ impl SettingsStore {
             sub_store_enabled: boolean("subStoreEnabled", current.sub_store_enabled),
             sub_store_use_proxy: boolean("subStoreUseProxy", current.sub_store_use_proxy),
             lan_gateway: boolean("lanGateway", current.lan_gateway),
-            language: is_valid_language(patch.get("language")).unwrap_or(current.language),
+            language: is_valid_language(patch.get("language"))
+                .unwrap_or_else(|| current.language.clone()),
             profile_editor: string("profileEditor", &current.profile_editor)
                 .trim()
                 .to_string(),
             tray_hidden_sections: parse_tray_sections(patch.get("trayHiddenSections"))
-                .unwrap_or(current.tray_hidden_sections),
+                .unwrap_or_else(|| current.tray_hidden_sections.clone()),
         };
-        self.write_to_disk(&next);
+        (state, current, next)
+    }
+
+    fn publish(&self, mut state: MutexGuard<'_, MemoryState>, next: AppSettings) -> AppSettings {
         state.cached = Some(next.clone());
         drop(state);
         // The TS appSettings.onChange fan-out (outside the store lock so a
@@ -368,28 +396,31 @@ impl SettingsStore {
         self.listeners.subscribe(listener)
     }
 
-    fn write_to_disk(&self, settings: &AppSettings) {
-        let Some(path) = self.file_path() else { return };
+    fn write_to_disk(&self, settings: &AppSettings, sync: bool) -> io::Result<()> {
+        let Some(path) = self.file_path() else {
+            return Ok(());
+        };
         if let Some(parent) = path.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                crate::diag!("[app-settings] unable to create app-data directory: {error}");
-                return;
-            }
+            fs::create_dir_all(parent)?;
         }
         let tmp = path.with_file_name(format!(".{}.{}.tmp", APP_SETTINGS_FILE, Uuid::new_v4()));
-        let mut body = serde_json::to_string_pretty(settings).expect("settings serialize");
-        body.push('\n');
-        if let Err(error) = fs::write(&tmp, body) {
-            crate::diag!("[app-settings] unable to write settings: {error}");
-            return;
-        }
-        if let Err(error) = fs::rename(&tmp, &path) {
-            crate::diag!("[app-settings] unable to finalize settings write: {error}");
-        }
+        let mut body = serde_json::to_vec_pretty(settings)?;
+        body.push(b'\n');
+        let mut file = fs::File::create_new(&tmp)?;
+        let result = file.write_all(&body).and_then(|_| {
+            if sync {
+                file.sync_all()?;
+            }
+            Ok(())
+        });
+        drop(file);
+        result
+            .and_then(|_| fs::rename(&tmp, path))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(tmp);
+            })
     }
 }
-
-// Tiny helpers above keep the patch merge readable; nothing else.
 
 #[cfg(test)]
 mod tests {
@@ -398,6 +429,54 @@ mod tests {
 
     fn store_in(temp: &TempDir) -> SettingsStore {
         SettingsStore::new(Some(temp.path().to_path_buf()))
+    }
+
+    #[test]
+    fn failed_replace_never_publishes_or_leaks_into_a_later_save() {
+        use std::sync::{mpsc, Arc};
+        let temp = TempDir::new().unwrap();
+        let store = store_in(&temp);
+        let before = store.get();
+        let (tx, rx) = mpsc::channel();
+        store.subscribe(Arc::new(move |event| tx.send(event.clone()).unwrap()));
+
+        // A directory cannot be atomically replaced by a regular file, even
+        // when the test runs with elevated filesystem permissions.
+        let target = temp.path().join(APP_SETTINGS_FILE);
+        fs::create_dir(&target).unwrap();
+        let patch = AppSettingsPatch(serde_json::json!({"closeToTray": false}));
+        assert!(store.try_set(&patch).is_err());
+        assert_eq!(store.get(), before);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+
+        fs::remove_dir(target).unwrap();
+        let edit = AppSettingsPatch(serde_json::json!({"language": "en"}));
+        let (previous, saved) = store.try_set(&edit).unwrap();
+        assert_eq!(previous, before);
+        assert_eq!(saved.language, "en");
+        assert_eq!(saved.close_to_tray, before.close_to_tray);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+        assert_eq!(store_in(&temp).get(), saved);
+    }
+
+    #[test]
+    fn blocked_storage_rejects_preferences_but_not_runtime_disable() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("data");
+        let store = SettingsStore::new(Some(root.clone()));
+        let before = store.get();
+        fs::write(root, "not a directory").unwrap();
+        let edit = AppSettingsPatch(serde_json::json!({"language": "en"}));
+        assert!(store.try_set(&edit).is_err());
+        assert_eq!(store.get(), before);
+        store.set(&AppSettingsPatch(serde_json::json!({"tunDesired": true})));
+        assert!(store.get().tun_desired);
+        store.set(&AppSettingsPatch(serde_json::json!({"tunDesired": false})));
+        assert!(!store.get().tun_desired);
     }
 
     #[test]
@@ -543,9 +622,11 @@ mod tests {
     #[test]
     fn dev_store_is_memory_only() {
         let store = SettingsStore::new(None);
-        let next = store.set(&AppSettingsPatch(
-            serde_json::json!({ "closeToTray": false }),
-        ));
+        let (_, next) = store
+            .try_set(&AppSettingsPatch(
+                serde_json::json!({ "closeToTray": false }),
+            ))
+            .unwrap();
         assert!(!next.close_to_tray);
         assert!(!store.get().close_to_tray);
     }

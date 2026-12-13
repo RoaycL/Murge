@@ -1645,6 +1645,7 @@
   "tunStatus.noProfileB": " and take over traffic without using any proxy. Import and activate a subscription first if you need a proxy.",
   "tunStatus.restoring": "Restoring…",
   "tunStatus.retryEnable": "Retry",
+  "tunStatus.rolledBack": "TUN is off. The previous operation was rolled back: {0}",
   "tunStatus.title": "TUN status",
   "tunStatus.unsupported": "TUN is not supported on this platform (it needs a supported Windows build). Configuration edits are still saved locally.",
   "tunStatus.unverifiedHint": "TUN is on but has not yet passed the external connectivity probe. Restricted networks can also show this.",

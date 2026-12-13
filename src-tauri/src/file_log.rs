@@ -11,16 +11,16 @@
 //!   marker (`[LOG] Earlier entries were removed…`) instead of growing;
 //! - files older than the 7-day retention window are removed on the first
 //!   initialize after startup;
-//! - a failed directory creation memoizes ONCE (the TS caches the rejected
-//!   initialization promise) — writes stay silent no-ops afterwards.
+//! - failed writes are counted in memory, without logging back to a broken
+//!   sink; a later write can recover without restarting the application.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::redact::redact_log_text;
 
@@ -150,16 +150,26 @@ impl FileLogLevel {
 /// Epoch milliseconds — the injectable clock (the TS `options.now`).
 type NowFn = Box<dyn Fn() -> i64 + Send + Sync>;
 
-/// One ordered queue entry. The line is fully rendered at ENQUEUE time (the
-/// TS renders + redacts synchronously inside `write()`), so the consumer
-/// performs ordered disk IO only. `seq` lets `flush()` await the write
-/// COMPLETION (the TS promise-queue contract), not merely dequeue order.
+/// Fixed diagnostic fields only. Never serialize an I/O error, file path or log line.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogWriteFailure {
+    failed_writes: u64,
+    last_at: String,
+    stream: &'static str,
+    stage: &'static str,
+    os_code: Option<i32>,
+}
+
 enum Request {
     Write {
-        seq: u64,
-        path: PathBuf,
+        kind: FileLogKind,
+        at: i64,
         data: Vec<u8>,
     },
+    // Same FIFO as writes: producer scheduling cannot reorder a sequence number
+    // relative to its send. An abandoned receiver does not stall later barriers.
+    Flush(oneshot::Sender<Option<LogWriteFailure>>),
 }
 
 struct FileLogState {
@@ -170,13 +180,8 @@ struct FileLogState {
 /// is fire-and-forget like the TS `void logs.writeX(...)` call sites.
 pub struct FileLogService {
     directory: PathBuf,
-    max_file_bytes: u64,
-    retention_days: i64,
     now: NowFn,
     tx: mpsc::UnboundedSender<Request>,
-    next_seq: AtomicU64,
-    /// The consumer's write-completion watermark (the highest processed seq).
-    progress: watch::Receiver<u64>,
 }
 
 impl FileLogService {
@@ -196,21 +201,15 @@ impl FileLogService {
         now: NowFn,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (progress_tx, progress_rx) = watch::channel(0u64);
-        let service = Arc::new(FileLogService {
-            directory,
+        // Do not hold an Arc to the sender in the consumer: the channel should
+        // drain and close when the last user of the service goes away.
+        tauri::async_runtime::spawn(consumer_loop(
+            directory.clone(),
             max_file_bytes,
             retention_days,
-            now,
-            tx,
-            next_seq: AtomicU64::new(0),
-            progress: progress_rx,
-        });
-        let loop_service = service.clone();
-        tauri::async_runtime::spawn(async move {
-            consumer_loop(loop_service, progress_tx, rx).await;
-        });
-        service
+            rx,
+        ));
+        Arc::new(FileLogService { directory, now, tx })
     }
 
     /// `[ISO] [LEVEL] [module] message` — the console-bridge + bootstrap line.
@@ -262,37 +261,22 @@ impl FileLogService {
         );
     }
 
-    /// Resolve when every write enqueued BEFORE this call reached the disk
-    /// (the TS `await Promise.all([...state.queue])` — completion, not
-    /// dequeue order). The shutdown slice (`application shutdown completed`
-    /// + flush) consumes it on the exit path.
-    #[allow(dead_code)]
-    pub async fn flush(&self) {
-        let target = self.next_seq.load(Ordering::SeqCst);
-        let mut progress = self.progress.clone();
-        // A bounded guard: a dead consumer must not hang the exit path.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            while *progress.borrow_and_update() < target {
-                if progress.changed().await.is_err() {
-                    return; // Consumer gone — nothing more will complete.
-                }
-            }
-        })
-        .await;
+    /// Wait for all earlier sends to be processed, not for fsync. The returned
+    /// failure summary covers this process's lifetime, even after recovery.
+    pub async fn flush(&self) -> Result<Option<LogWriteFailure>, &'static str> {
+        let (reply, done) = oneshot::channel();
+        self.tx
+            .send(Request::Flush(reply))
+            .map_err(|_| "log-writer-closed")?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), done)
+            .await
+            .map_err(|_| "log-flush-timeout")?
+            .map_err(|_| "log-writer-closed")
     }
 
     #[allow(dead_code)] // tests + the diagnostics slice consume the daily path
     pub fn path_for(&self, kind: FileLogKind) -> PathBuf {
-        self.path_for_at(kind, (self.now)())
-    }
-
-    /// The daily path for a LOCAL calendar date (the TS `dateStamp`).
-    fn path_for_at(&self, kind: FileLogKind, millis: i64) -> PathBuf {
-        self.directory.join(format!(
-            "{}-{}.log",
-            kind.prefix(),
-            local_date_stamp(millis)
-        ))
+        daily_path(&self.directory, kind, (self.now)())
     }
 
     fn iso_now(&self) -> String {
@@ -311,9 +295,11 @@ impl FileLogService {
         // a char boundary by construction.
         let truncated: String = raw.chars().take(LINE_CAP).collect();
         let data = redact_log_text(&truncated).into_bytes();
-        let path = self.path_for_at(kind, (self.now)());
-        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
-        let _ = self.tx.send(Request::Write { seq, path, data });
+        let _ = self.tx.send(Request::Write {
+            kind,
+            at: (self.now)(),
+            data,
+        });
     }
 }
 
@@ -376,43 +362,65 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 async fn consumer_loop(
-    service: Arc<FileLogService>,
-    progress: watch::Sender<u64>,
+    directory: PathBuf,
+    max_file_bytes: u64,
+    retention_days: i64,
     mut rx: mpsc::UnboundedReceiver<Request>,
 ) {
     let mut states: HashMap<PathBuf, FileLogState> = HashMap::new();
-    // The TS memoizes the FIRST initialize() promise — a failed mkdir stays
-    // failed forever and every write after it is silently dropped.
-    let initialized: Arc<tokio::sync::OnceCell<bool>> = Arc::new(tokio::sync::OnceCell::new());
+    let mut initialized = false;
+    let mut failure: Option<LogWriteFailure> = None;
     while let Some(request) = rx.recv().await {
         match request {
-            Request::Write { seq, path, data } => {
-                let ok = initialized
-                    .get_or_init(|| async {
-                        if tokio::fs::create_dir_all(&service.directory).await.is_err() {
-                            return false;
-                        }
-                        cleanup_expired(
-                            &service.directory,
-                            service.retention_days,
-                            (service.now)(),
-                        )
-                        .await;
-                        true
-                    })
-                    .await;
-                if !*ok {
-                    continue;
+            Request::Flush(reply) => {
+                let _ = reply.send(failure.clone());
+            }
+            Request::Write { kind, at, data } => {
+                let result = async {
+                    if !initialized {
+                        tokio::fs::create_dir_all(&directory)
+                            .await
+                            .map_err(|e| ("directory", e))?;
+                        cleanup_expired(&directory, retention_days, at).await;
+                        initialized = true;
+                    }
+                    let path = daily_path(&directory, kind, at);
+                    let state = states
+                        .entry(path.clone())
+                        .or_insert(FileLogState { size: None });
+                    append_limited(&path, &data, max_file_bytes, state)
+                        .await
+                        .map_err(|e| ("write", e))
                 }
-                let state = states
-                    .entry(path.clone())
-                    .or_insert(FileLogState { size: None });
-                append_limited(&path, &data, service.max_file_bytes, state).await;
-                // Acknowledge the COMPLETED write (the flush watermark).
-                let _ = progress.send(seq + 1);
+                .await;
+                if let Err((stage, error)) = result {
+                    // A directory may disappear, or a failed append may have
+                    // partially written. Re-probe before the next record.
+                    if error.kind() == io::ErrorKind::NotFound {
+                        initialized = false;
+                    }
+                    states.clear();
+                    failure = Some(LogWriteFailure {
+                        failed_writes: failure
+                            .as_ref()
+                            .map_or(1, |f| f.failed_writes.saturating_add(1)),
+                        last_at: iso_utc(at),
+                        stream: kind.prefix(),
+                        stage,
+                        os_code: error.raw_os_error(),
+                    });
+                }
             }
         }
     }
+}
+
+fn daily_path(directory: &Path, kind: FileLogKind, millis: i64) -> PathBuf {
+    directory.join(format!(
+        "{}-{}.log",
+        kind.prefix(),
+        local_date_stamp(millis)
+    ))
 }
 
 async fn cleanup_expired(directory: &Path, retention_days: i64, now_millis: i64) {
@@ -447,73 +455,54 @@ fn parse_log_file_stamp(name: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400_000)
 }
 
-async fn append_limited(path: &Path, data: &[u8], max_file_bytes: u64, state: &mut FileLogState) {
+async fn append_limited(
+    path: &Path,
+    data: &[u8],
+    max_file_bytes: u64,
+    state: &mut FileLogState,
+) -> io::Result<()> {
     if data.is_empty() {
-        return;
+        return Ok(());
     }
     if data.len() as u64 >= max_file_bytes {
         // A single line at/over the cap: keep only its tail.
         let start = data.len() - max_file_bytes as usize;
-        let _ = tokio::fs::write(path, &data[start..]).await;
+        tokio::fs::write(path, &data[start..]).await?;
         state.size = Some(max_file_bytes);
-        return;
+        return Ok(());
     }
-    if state.size.is_none() {
-        state.size = Some(
-            tokio::fs::metadata(path)
-                .await
-                .map(|meta| meta.len())
-                .unwrap_or(0),
-        );
-    }
-    let size = state.size.unwrap_or(0);
-    if size + data.len() as u64 <= max_file_bytes {
+    let size = match state.size {
+        Some(size) => size,
+        None => match tokio::fs::metadata(path).await {
+            Ok(meta) => meta.len(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        },
+    };
+    if size.saturating_add(data.len() as u64) <= max_file_bytes {
         use tokio::io::AsyncWriteExt;
-        // Transient open/write failures must not silently drop an ordered
-        // line: a bounded retry, then give up — matching the TS
-        // swallow-but-never-throw contract. The SHUTDOWN is the parity
-        // load-bearing part: tokio's fs File buffers writes internally, and
-        // only `shutdown()` drains them to the OS — the flush watermark must
-        // advance when the bytes are actually durable (the TS
-        // `await appendFile(...)`), never while they sit in a buffer.
+        // Only retry opening. A write or flush error can follow a partial
+        // append; replaying the entire record would duplicate evidence.
         let mut attempt = 0;
-        loop {
+        let mut file = loop {
             match tokio::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
                 .await
             {
-                Ok(mut file) => match file.write_all(data).await {
-                    Ok(()) => match file.shutdown().await {
-                        Ok(()) => {
-                            state.size = Some(size + data.len() as u64);
-                            break;
-                        }
-                        Err(_) if attempt < 3 => {
-                            attempt += 1;
-                            state.size = Some(0);
-                            tokio::time::sleep(std::time::Duration::from_millis(5 * attempt)).await;
-                        }
-                        Err(_) => break,
-                    },
-                    // A failed write may have left an EMPTY file behind —
-                    // repair through the size reset + retry.
-                    Err(_) if attempt < 3 => {
-                        attempt += 1;
-                        state.size = Some(0);
-                        tokio::time::sleep(std::time::Duration::from_millis(5 * attempt)).await;
-                    }
-                    Err(_) => break,
-                },
+                Ok(file) => break file,
                 Err(_) if attempt < 3 => {
                     attempt += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(5 * attempt)).await;
                 }
-                Err(_) => break,
+                Err(e) => return Err(e),
             }
-        }
-        return;
+        };
+        file.write_all(data).await?;
+        file.flush().await?;
+        state.size = Some(size + data.len() as u64);
+        return Ok(());
     }
     // Over the cap: retain the newest 50% budget around the incoming line and
     // prepend the truncation marker (the TS `readTail` + concat contract).
@@ -521,7 +510,7 @@ async fn append_limited(path: &Path, data: &[u8], max_file_bytes: u64, state: &m
     let keep_bytes = retain_budget
         .saturating_sub(TRUNCATE_MARKER.len() as u64)
         .saturating_sub(data.len() as u64);
-    let mut replacement = read_tail(path, keep_bytes).await;
+    let mut replacement = read_tail(path, keep_bytes).await?;
     replacement.extend_from_slice(TRUNCATE_MARKER);
     replacement.extend_from_slice(data);
     if replacement.len() as u64 > max_file_bytes {
@@ -529,34 +518,23 @@ async fn append_limited(path: &Path, data: &[u8], max_file_bytes: u64, state: &m
         replacement = replacement[start..].to_vec();
     }
     let replaced_len = replacement.len() as u64;
-    let _ = tokio::fs::write(path, &replacement).await;
+    tokio::fs::write(path, &replacement).await?;
     state.size = Some(replaced_len);
+    Ok(())
 }
 
-async fn read_tail(path: &Path, bytes: u64) -> Vec<u8> {
+async fn read_tail(path: &Path, bytes: u64) -> io::Result<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     if bytes == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(mut file) = tokio::fs::File::open(path).await else {
-        return Vec::new();
-    };
-    let Ok(size) = file.metadata().await.map(|meta| meta.len()) else {
-        return Vec::new();
-    };
+    let mut file = tokio::fs::File::open(path).await?;
+    let size = file.metadata().await?.len();
     let read_size = size.min(bytes);
-    if file
-        .seek(std::io::SeekFrom::Start(size - read_size))
-        .await
-        .is_err()
-    {
-        return Vec::new();
-    }
+    file.seek(io::SeekFrom::Start(size - read_size)).await?;
     let mut buffer = vec![0u8; read_size as usize];
-    match file.read_exact(&mut buffer).await {
-        Ok(_) => buffer,
-        Err(_) => Vec::new(),
-    }
+    file.read_exact(&mut buffer).await?;
+    Ok(buffer)
 }
 
 #[cfg(test)]
@@ -595,24 +573,6 @@ mod tests {
         (temp, service)
     }
 
-    /// Eventual-content read. The journal instrumentation proved `write_all`
-    /// completes (Ok) while the OS can reflect the bytes with a small delay
-    /// on this containerized host, so the tests assert the durable CONTENT
-    /// (what the TS promise-queue contract guarantees) with a bounded wait,
-    /// not read-your-write latency.
-    async fn read_eventually(path: &Path, needle: &str) -> String {
-        let mut contents = String::new();
-        for _ in 0..200 {
-            contents = String::from_utf8(tokio::fs::read(path).await.unwrap_or_default())
-                .unwrap_or_default();
-            if contents.contains(needle) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        contents
-    }
-
     #[tokio::test]
     async fn app_core_substore_lines_follow_the_ts_format() {
         let (_temp, service) = service_in("format");
@@ -630,15 +590,15 @@ mod tests {
         service.write_core(&json!({ "level": "error", "message": "no type" }));
         service.write_substore("stderr", "boom\n");
         service.write_substore("stdout", "ready");
-        service.flush().await;
+        assert!(service.flush().await.unwrap().is_none());
 
         let app_path = service.path_for(FileLogKind::App);
-        let app = read_eventually(&app_path, "version=1.2.3").await;
+        let app = std::fs::read_to_string(app_path).unwrap();
         assert_eq!(
             app,
             "[2024-01-01T00:00:00.000Z] [INFO] [startup] version=1.2.3 platform=linux arch=x64\n"
         );
-        let core = read_eventually(&service.path_for(FileLogKind::Core), "no type").await;
+        let core = std::fs::read_to_string(service.path_for(FileLogKind::Core)).unwrap();
         // The TS `trimEnd()` keeps LEADING whitespace — parity holds.
         assert_eq!(
             core,
@@ -646,7 +606,7 @@ mod tests {
              [2023-06-05T04:05:06.789Z] [WARNING] from the message field\n\
              [2024-01-01T00:00:00.000Z] [ERROR] no type\n"
         );
-        let substore = read_eventually(&service.path_for(FileLogKind::Substore), "ready").await;
+        let substore = std::fs::read_to_string(service.path_for(FileLogKind::Substore)).unwrap();
         assert_eq!(
             substore,
             "[2024-01-01T00:00:00.000Z] [ERROR] boom\n[2024-01-01T00:00:00.000Z] [INFO] ready\n"
@@ -662,9 +622,8 @@ mod tests {
             &format!("dial Bearer abc123 secret={secret}"),
             "app",
         );
-        service.flush().await;
-        let contents =
-            read_eventually(&service.path_for(FileLogKind::App), "Bearer [REDACTED]").await;
+        assert!(service.flush().await.unwrap().is_none());
+        let contents = std::fs::read_to_string(service.path_for(FileLogKind::App)).unwrap();
         assert!(contents.contains("Bearer [REDACTED]"), "{contents}");
         assert!(contents.contains("[REDACTED]"), "{contents}");
         assert!(!contents.contains(&secret), "{contents}");
@@ -675,11 +634,9 @@ mod tests {
         let (_temp, service) = service_in("cap");
         let payload = "x".repeat(200_000);
         service.write_core(&json!({ "type": "info", "payload": payload }));
-        service.flush().await;
+        assert!(service.flush().await.unwrap().is_none());
         let path = service.path_for(FileLogKind::Core);
-        // Eventual content: the capped line settles once the consumer's
-        // write completes (the flush watermark only bounds dequeue order).
-        let contents = read_eventually(&path, "").await;
+        let contents = std::fs::read_to_string(path).unwrap();
         // The `raw.slice(0, 64 * 1024)` cap covers the whole rendered line
         // (stamp + level prefix included), so the trailing newline is cut.
         assert_eq!(contents.len(), LINE_CAP);
@@ -703,7 +660,7 @@ mod tests {
                 "app",
             );
         }
-        service.flush().await;
+        assert!(service.flush().await.unwrap().is_none());
         let path = service.path_for(FileLogKind::App);
         let contents = tokio::fs::read(&path).await.unwrap();
         assert!(contents.len() as u64 <= 200, "{}", contents.len());
@@ -718,8 +675,8 @@ mod tests {
         assert!(text.contains("line-0000000007"), "{text}");
         // A following append updates the cached size instead of re-reading.
         service.write_app(FileLogLevel::Info, "after", "app");
-        service.flush().await;
-        let text = read_eventually(&path, "after").await;
+        assert!(service.flush().await.unwrap().is_none());
+        let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains("after"), "{text}");
     }
 
@@ -739,28 +696,20 @@ mod tests {
             fixed_clock(),
         );
         service.write_app(FileLogLevel::Info, "trigger initialize", "app");
-        service.flush().await;
-        // Eventual deletion: the cleanup ran inside initialize; give the
-        // directory listing the same bounded settle window as the writes.
-        for _ in 0..200 {
-            if !directory.join("app-2023-12-24.log").exists() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        assert!(service.flush().await.unwrap().is_none());
         assert!(!directory.join("app-2023-12-24.log").exists());
         assert!(directory.join("app-2024-01-01.log").exists());
         assert!(directory.join("app-2023-12-24.log.bak").exists());
     }
 
     #[tokio::test]
-    async fn flush_orders_concurrent_writes_by_call_order() {
+    async fn flush_preserves_single_producer_order() {
         let (_temp, service) = service_in("order");
         for index in 0..50 {
             service.write_app(FileLogLevel::Info, &format!("entry-{index}"), "app");
         }
-        service.flush().await;
-        let contents = read_eventually(&service.path_for(FileLogKind::App), "entry-49").await;
+        assert!(service.flush().await.unwrap().is_none());
+        let contents = std::fs::read_to_string(service.path_for(FileLogKind::App)).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 50);
         for (index, line) in lines.iter().enumerate() {
@@ -768,12 +717,61 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn parallel_flushes_observe_all_completed_producers() {
+        let (_temp, service) = service_in("parallel");
+        let mut producers = Vec::new();
+        let start = Arc::new(tokio::sync::Barrier::new(4));
+        for worker in 0..4 {
+            let service = service.clone();
+            let start = start.clone();
+            producers.push(tokio::spawn(async move {
+                start.wait().await;
+                for line in 0..8 {
+                    service.write_app(FileLogLevel::Info, &format!("w{worker}:{line}"), "test");
+                }
+                assert!(service.flush().await.unwrap().is_none());
+            }));
+        }
+        for producer in producers {
+            producer.await.unwrap();
+        }
+        let text = std::fs::read_to_string(service.path_for(FileLogKind::App)).unwrap();
+        assert_eq!(text.lines().count(), 32);
+        for worker in 0..4 {
+            let actual: Vec<_> = text
+                .lines()
+                .filter_map(|line| line.split_once(&format!("w{worker}:")).map(|(_, n)| n))
+                .collect();
+            assert_eq!(actual, ["0", "1", "2", "3", "4", "5", "6", "7"]);
+        }
+        assert_eq!(
+            Arc::strong_count(&service),
+            1,
+            "the consumer can't keep its own sender alive"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_append_is_not_acknowledged_as_written() {
+        let (_temp, service) = service_in("append");
+        let path = service.path_for(FileLogKind::App);
+        std::fs::create_dir(&path).unwrap();
+        service.write_app(FileLogLevel::Error, "not appended", "app");
+        let failure = service.flush().await.unwrap().unwrap();
+        assert_eq!(failure.stage, "write");
+        assert_eq!(failure.failed_writes, 1);
+        std::fs::remove_dir(&path).unwrap();
+        service.write_app(FileLogLevel::Info, "now appended", "app");
+        assert_eq!(service.flush().await.unwrap().unwrap().failed_writes, 1);
+        assert!(std::fs::read_to_string(path)
+            .unwrap()
+            .contains("now appended"));
+    }
+
     #[tokio::test]
     async fn burst_writes_land_every_line() {
-        // The flake shape: single write -> flush -> read, repeated hard,
-        // mirroring what the parallel suite does to the service. Each round
-        // asserts the EVENTUAL durable content (the TS promise-queue
-        // contract), not read-your-write latency.
+        // A completed barrier must make the line visible without polling.
         for round in 0..300 {
             let temp = tempfile::TempDir::new().unwrap();
             let service = FileLogService::with_options(
@@ -788,9 +786,9 @@ mod tests {
                 &format!("round-{round} dial Bearer abc123 secret={secret}"),
                 "app",
             );
-            service.flush().await;
+            assert!(service.flush().await.unwrap().is_none());
             let path = service.path_for(FileLogKind::App);
-            let contents = read_eventually(&path, "Bearer [REDACTED]").await;
+            let contents = std::fs::read_to_string(path).unwrap();
             assert!(
                 contents.contains("Bearer [REDACTED]"),
                 "round {round}: lost the line: {contents:?}"
@@ -839,20 +837,9 @@ mod stress {
                     "app",
                 );
             }
-            service.flush().await;
+            assert!(service.flush().await.unwrap().is_none());
             let path = service.path_for(FileLogKind::App);
-            let mut contents = String::from_utf8(tokio::fs::read(&path).await.unwrap_or_default())
-                .unwrap_or_default();
-            // Bounded retry: a still-in-flight append is legitimate; a
-            // PERMANENTLY missing line after 2s is the bug.
-            for _ in 0..40 {
-                if contents.lines().count() >= 200 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                contents = String::from_utf8(tokio::fs::read(&path).await.unwrap_or_default())
-                    .unwrap_or_default();
-            }
+            let contents = std::fs::read_to_string(path).unwrap();
             let lines = contents.lines().count();
             assert_eq!(
                 lines,

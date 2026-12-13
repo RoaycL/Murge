@@ -166,86 +166,120 @@ export function redactOverrideContent(text: string): string {
 /**
  * Compute a line-level diff between two strings, windowing context so unchanged
  * runs are collapsed. Useful for showing what an override set actually changes
- * without dumping the whole (possibly large) profile.
+ * without dumping the whole (possibly large) profile. Uses linear space;
+ * ordered edits take linear time, arbitrary reorders remain quadratic worst case.
  */
 export function diffLines(before: string, after: string, context = 3): DiffSegment[] {
+  if (context < 0 || (!Number.isSafeInteger(context) && context !== Infinity)) {
+    throw new RangeError('diffLines: context must be a non-negative integer or Infinity')
+  }
   const a = before.split('\n')
   const b = after.split('\n')
-  const na = a.length
-  const nb = b.length
-
-  // LCS length table (bottom-up).
-  const dp: number[][] = Array.from({ length: na + 1 }, () => new Array<number>(nb + 1).fill(0))
-  for (let i = na - 1; i >= 0; i--) {
-    for (let j = nb - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-
-  // Reconstruct the raw edit script.
-  const raw: DiffSegment[] = []
-  let i = 0
-  let j = 0
-  while (i < na && j < nb) {
-    if (a[i] === b[j]) {
-      raw.push({ type: 'context', text: a[i] })
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      raw.push({ type: 'removed', text: a[i] })
-      i++
-    } else {
-      raw.push({ type: 'added', text: b[j] })
-      j++
-    }
-  }
-  while (i < na) raw.push({ type: 'removed', text: a[i++] })
-  while (j < nb) raw.push({ type: 'added', text: b[j++] })
-
-  return windowDiff(raw, context)
-}
-
-/**
- * Collapse long unchanged runs into a short context window around each change.
- * Leading context before a change keeps the lines closest to the change (with
- * an ellipsis at the head of the collapsed run); a trailing run keeps the lines
- * closest to the preceding change (with an ellipsis at its tail).
- */
-function windowDiff(segments: DiffSegment[], context: number): DiffSegment[] {
   const out: DiffSegment[] = []
-  const n = segments.length
-  let index = 0
-  while (index < n) {
-    if (segments[index].type !== 'context') {
-      out.push(segments[index])
-      index++
-      continue
-    }
-    const runStart = index
-    let runEnd = index
-    while (runEnd < n && segments[runEnd].type === 'context') runEnd++
-    const run = segments.slice(runStart, runEnd)
-    const hasChangeAfter = runEnd < n // there is a non-context segment next
-    const collapsed = run.length - context
-    if (hasChangeAfter) {
-      // Leading context: keep the lines closest to the change (run tail).
-      if (collapsed > 0) {
-        out.push({ type: 'context', text: '…' })
-        for (let k = runStart + collapsed; k < runEnd; k++) out.push(segments[k])
-      } else {
-        for (let k = runStart; k < runEnd; k++) out.push(segments[k])
-      }
-    } else {
-      // Trailing run: keep the lines closest to the change (run head).
-      if (collapsed > 0) {
-        for (let k = runStart; k < runStart + context; k++) out.push(segments[k])
-        out.push({ type: 'context', text: '…' })
-      } else {
-        for (let k = runStart; k < runEnd; k++) out.push(segments[k])
-      }
-      break
-    }
-    index = runEnd
+
+  // Unchanged runs can cross a recursive boundary. Emit just the tail before
+  // each change (or the head after the last change), never the full run.
+  let unchanged = 0
+  function flush(end: number, trailing = false): void {
+    if (unchanged < end - context && !trailing) out.push({ type: 'context', text: '…' })
+    const from = trailing ? unchanged : Math.max(unchanged, end - context)
+    const to = trailing ? Math.min(end, unchanged + context) : end
+    for (let i = from; i < to; i++) out.push({ type: 'context', text: a[i] })
+    if (unchanged < end - context && trailing) out.push({ type: 'context', text: '…' })
   }
+
+  // Intern once to avoid comparing long YAML strings in the inner loop.
+  const ids = new Map<string, number>()
+  const right = b.map((line) => {
+    const id = ids.get(line) ?? ids.size + 1
+    ids.set(line, id)
+    return id
+  })
+  const left = a.map((line) => ids.get(line) ?? 0)
+
+  // Typical overrides add rules or replace values without reordering the
+  // remaining lines. If both documents contain the exact same sequence of
+  // shared lines (including duplicates), *all* of those lines must match.
+  const present = new Set(left)
+  let cursor = 0
+  function nextShared(): number | undefined {
+    while (cursor < right.length) {
+      const id = right[cursor++]
+      if (present.has(id)) return id
+    }
+  }
+  const aligned = left.every((id) => id === 0 || id === nextShared()) && nextShared() === undefined
+
+  const cost = new Uint32Array(aligned ? 0 : b.length + 2)
+  const crossing = new Uint32Array(cost.length)
+
+  // Find the first column reached on the middle row by the optimal edit path.
+  // Keep only one row, carrying the chosen crossing along with each cost. A
+  // band of width k is exact once the path costs <= k: leaving it costs more.
+  function split(i0: number, i1: number, mid: number, j0: number, j1: number): number {
+    for (let k = Math.max(2, Math.abs(i1 - i0 - (j1 - j0))); ; k *= 2) {
+      for (let i = i1; i >= i0; i--) {
+        const center = j0 + i - i0
+        const lo = Math.max(j0, center - k)
+        const hi = Math.min(j1, center + k)
+        let diagonal = cost[hi + 1]
+        let diagonalCrossing = crossing[hi + 1]
+        for (let j = hi; j >= lo; j--) {
+          const down = cost[j]
+          const downCrossing = crossing[j]
+          if (i === i1) cost[j] = j1 - j
+          else if (j === j1) cost[j] = i1 - i
+          else if (left[i] === right[j]) {
+            cost[j] = diagonal
+            crossing[j] = diagonalCrossing
+          } else if (j > center - k && (j === hi || down <= cost[j + 1])) {
+            cost[j] = down + 1 // Prefer removal on ties, as in the old LCS.
+          } else {
+            cost[j] = cost[j + 1] + 1
+            crossing[j] = crossing[j + 1]
+          }
+          if (i === mid) crossing[j] = j
+          diagonal = down
+          diagonalCrossing = downCrossing
+        }
+      }
+      if (cost[j0] <= k || k >= Math.max(i1 - i0, j1 - j0)) return crossing[j0]
+    }
+  }
+
+  function diff(i: number, end: number, j: number, stop: number): void {
+    while (i < end || j < stop) {
+      if (i < end && j < stop && left[i] === right[j]) {
+        i++
+        j++
+        continue
+      }
+      let addUntil = j
+      if (i === end) addUntil = stop
+      else if (j < stop && left[i] !== 0) {
+        if (aligned) addUntil = j + 1
+        else if (end - i === 1) {
+          // Single remaining source line: insert up to its first match.
+          let match = j
+          while (match < stop && right[match] !== left[i]) match++
+          if (match < stop) addUntil = match
+        } else {
+          const mid = i + Math.floor((end - i) / 2)
+          const cut = split(i, end, mid, j, stop)
+          diff(i, mid, j, cut)
+          diff(mid, end, cut, stop)
+          return
+        }
+      }
+
+      flush(i)
+      if (addUntil === j) out.push({ type: 'removed', text: a[i++] })
+      else while (j < addUntil) out.push({ type: 'added', text: b[j++] })
+      unchanged = i
+    }
+  }
+
+  diff(0, a.length, 0, b.length)
+  flush(a.length, true)
   return out
 }

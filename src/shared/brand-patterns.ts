@@ -3,7 +3,7 @@
  *
  * These are the single source of truth for the format of each brand string.
  * They are mirrored byte-for-byte in `docs/schemas/brand.schema.json` and used
- * by the runtime Zod schema in `src/shared/schemas/brand.ts`. A unit test
+ * by the test-side Zod schema in `src/shared/schemas/brand.ts`. A unit test
  * (`tests/brand-sync.test.ts`) asserts the JSON Schema patterns equal these
  * constants so the three validation surfaces cannot drift.
  *

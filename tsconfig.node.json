@@ -17,7 +17,6 @@
   "include": [
     "vite.renderer.config.ts",
     "vitest.config.ts",
-    "src/bridge/**/*.ts",
     "src/shared/**/*.ts"
   ]
 }

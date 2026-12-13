@@ -16,87 +16,94 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn classify(line: &str) -> &'static str {
-    if line.contains("controller secret mismatch") || line.contains("PROTOCOL_ERROR:UNAUTHORIZED") {
-        "controller-auth"
-    } else if line.contains("UPSTREAM_UNREACHABLE") || line.contains("controller unreachable") {
-        "controller-unreachable"
-    } else if [
-        "KERNEL_START",
-        "KERNEL_SPAWN",
-        "[kernel]",
-        "[startup-restore] kernel",
-    ]
-    .iter()
-    .any(|s| line.contains(s))
-    {
-        "kernel-start"
-    } else if regex::Regex::new(r"(?i)\[tun\]|TUN_|TUN mode")
-        .unwrap()
-        .is_match(line)
-    {
-        "tun"
-    } else if line.contains("[system-proxy]") || line.contains("SYSTEM_PROXY") {
-        "system-proxy"
-    } else if regex::Regex::new(r"(?i)\[profiles\]|subscription|provider")
-        .unwrap()
-        .is_match(line)
-    {
-        "subscription"
-    } else if regex::Regex::new(r"(?i)\[updates\]|Cannot download|ERR_CONNECTION_ABORTED")
-        .unwrap()
-        .is_match(line)
-    {
-        "update"
-    } else {
-        "other"
+// Preserve first-rule priority even if a later rule matches earlier in the
+// line. Build one classifier per export, not several regexes per warning.
+fn error_classifier() -> impl Fn(&str) -> &'static str {
+    const RULES: [(&str, &str); 7] = [
+        (
+            "controller-auth",
+            "controller secret mismatch|PROTOCOL_ERROR:UNAUTHORIZED",
+        ),
+        (
+            "controller-unreachable",
+            "UPSTREAM_UNREACHABLE|controller unreachable",
+        ),
+        (
+            "kernel-start",
+            r"KERNEL_START|KERNEL_SPAWN|\[kernel\]|\[startup-restore\] kernel",
+        ),
+        ("tun", r"(?i)\[tun\]|TUN_|TUN mode"),
+        ("system-proxy", r"\[system-proxy\]|SYSTEM_PROXY"),
+        ("subscription", r"(?i)\[profiles\]|subscription|provider"),
+        (
+            "update",
+            r"(?i)\[updates\]|Cannot download|ERR_CONNECTION_ABORTED",
+        ),
+    ];
+    let set = regex::RegexSet::new(RULES.map(|(_, pattern)| pattern)).unwrap();
+    move |line| {
+        set.matches(line)
+            .iter()
+            .next()
+            .map_or("other", |i| RULES[i].0)
     }
 }
 
-fn recent_errors(root: &Path) -> Result<Value, ()> {
+/// True means at least one daily log could not be read. Preserve the rest.
+fn recent_errors(root: &Path) -> (Value, bool) {
     let pattern = regex::Regex::new(r"^app-\d{4}-\d{2}-\d{2}\.log$").unwrap();
-    let mut names: Vec<_> = std::fs::read_dir(root)
-        .map(|dir| {
-            dir.filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| pattern.is_match(n))
-                .collect()
-        })
-        .unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (json!([]), true);
+    };
+    let mut incomplete = false;
+    let mut names = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            incomplete = true;
+            continue;
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if pattern.is_match(&name) {
+            names.push(name);
+        }
+    }
     names.sort();
     names.reverse();
     names.truncate(2);
     let warning = regex::Regex::new(r"\[(?:ERROR|WARN|WARNING)\]").unwrap();
-    let timestamp = regex::Regex::new(r"^\[([^\]]+)\]").unwrap();
+    let classify = error_classifier();
     let mut categories: Vec<(&str, (usize, Option<String>))> = Vec::new();
     for name in names {
         let path = root.join(name);
         let Ok(info) = std::fs::symlink_metadata(&path) else {
+            incomplete = true;
             continue;
         };
         if info.file_type().is_symlink() || !info.is_file() {
             continue;
         }
-        let Ok(mut file) = std::fs::File::open(&path) else {
-            continue;
-        };
-        let offset = info.len().saturating_sub(256 * 1024);
-        file.seek(SeekFrom::Start(offset)).map_err(|_| ())?;
         let mut bytes = Vec::new();
-        file.take(256 * 1024)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ())?;
+        let read = std::fs::File::open(&path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(info.len().saturating_sub(256 * 1024)))?;
+            file.take(256 * 1024).read_to_end(&mut bytes)
+        });
+        if read.is_err() {
+            incomplete = true;
+            continue;
+        }
         for line in String::from_utf8_lossy(&bytes).lines() {
             if !warning.is_match(line) {
                 continue;
             }
-            // Classify before masking so keyword categories retain Electron's
-            // priority. Only the aggregate and normalized timestamp survive.
+            // Only a fixed category and a parsed, re-encoded timestamp can
+            // leave this function. Never copy the message or a raw capture.
             let category = classify(line);
-            let redacted = crate::redact::redact_log_text(line);
-            let at = timestamp
-                .captures(&redacted)
-                .and_then(|c| chrono::DateTime::parse_from_rfc3339(&c[1]).ok())
+            let at = line
+                .strip_prefix('[')
+                .and_then(|line| line.split_once(']'))
+                .and_then(|(stamp, _)| chrono::DateTime::parse_from_rfc3339(stamp).ok())
                 .map(|d| {
                     d.to_utc()
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -115,7 +122,38 @@ fn recent_errors(root: &Path) -> Result<Value, ()> {
             }
         }
     }
-    Ok(Value::Array(categories.into_iter().map(|(category,(count,last_at))|json!({"category":category,"count":count,"lastAt":last_at})).collect()))
+    let counts = categories.into_iter().map(|(category, (count, last_at))| {
+        json!({"category": category, "count": count, "lastAt": last_at})
+    }).collect();
+    (Value::Array(counts), incomplete)
+}
+
+async fn collect_logs(
+    service: Option<&crate::file_log::FileLogService>,
+    dir: Option<std::path::PathBuf>,
+    warnings: &mut Vec<&'static str>,
+) -> (Value, Option<crate::file_log::LogWriteFailure>) {
+    let mut failure = None;
+    if let Some(service) = service {
+        match service.flush().await {
+            Ok(None) => {}
+            Ok(Some(last)) => {
+                warnings.push("log-write-failed");
+                failure = Some(last);
+            }
+            Err(reason) => warnings.push(reason),
+        }
+    }
+    let (errors, incomplete) = match dir {
+        Some(path) => tokio::task::spawn_blocking(move || recent_errors(&path))
+            .await
+            .unwrap_or_else(|_| (json!([]), true)),
+        None => (json!([]), true),
+    };
+    if incomplete {
+        warnings.push("app-log-summary-unavailable");
+    }
+    (errors, failure)
 }
 
 fn unavailable_host(ports: &Value) -> Value {
@@ -289,16 +327,21 @@ pub async fn collect(
         &kernel["pid"],
     )
     .await;
-    let errors = paths
-        .app_data_root
-        .as_ref()
-        .map(|root| recent_errors(&root.join("logs")))
-        .unwrap_or(Ok(json!([])));
-    let warnings = if errors.is_err() {
-        vec!["app-log-summary-unavailable"]
-    } else {
-        vec![]
-    };
+    let mut warnings = Vec::new();
+    if host["coreService"] == "unavailable"
+        || host["startupTask"]["state"] == "unavailable"
+        || host["systemProxyRegistry"]["target"] == "unavailable"
+    {
+        warnings.push("host-inspection-unavailable");
+    }
+    let dir = crate::file_log::log_directory()
+        .or_else(|| paths.app_data_root.as_ref().map(|root| root.join("logs")));
+    let (errors, failure) = collect_logs(
+        crate::file_log::installed_service().as_deref(),
+        dir,
+        &mut warnings,
+    )
+    .await;
     json!({"schemaVersion":1,"generatedAt":now(),"app":{"version":env!("CARGO_PKG_VERSION"),
         "platform":if cfg!(windows){"win32"}else if cfg!(target_os="macos"){"darwin"}else{"linux"},
         "arch":if cfg!(target_arch="x86_64"){"x64"}else if cfg!(target_arch="aarch64"){"arm64"}else{std::env::consts::ARCH}},
@@ -306,7 +349,7 @@ pub async fn collect(
         "runtime":{"kernel":{"phase":kernel["phase"],"pid":kernel["pid"]},
         "systemProxy":{"desired":settings.system_proxy_desired,"phase":proxy["phase"],"port":proxy["port"]},
         "tun":{"desired":settings.tun_desired,"phase":tun["phase"]}},"host":host,
-        "recentErrors":errors.unwrap_or(json!([])),"collectionWarnings":warnings,
+        "recentErrors":errors,"collectionWarnings":warnings,"logWriteFailure":failure,
         "privacy":"No raw logs, configuration, subscription URLs, controller secrets, domains or destinations are included."})
 }
 
@@ -317,7 +360,8 @@ mod tests {
     fn error_summary_preserves_categories_and_never_exposes_raw_log_data() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("app-2026-09-29.log"),"[2026-09-29T01:00:00.000Z] [ERROR] controller secret mismatch https://secret.example/?token=private\n[2026-09-29T01:01:00.000Z] [WARN] [tun] private.example 192.168.1.10").unwrap();
-        let result = recent_errors(root.path()).unwrap();
+        let (result, incomplete) = recent_errors(root.path());
+        assert!(!incomplete);
         let text = result.to_string();
         assert_eq!(result[0]["category"], "controller-auth");
         assert_eq!(result[0]["lastAt"], "2026-09-29T01:00:00.000Z");
@@ -326,7 +370,71 @@ mod tests {
         assert!(!text.contains("192.168"));
     }
     #[test]
+    fn summary_never_exports_malformed_timestamps_or_free_text() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("app-2026-09-29.log"),
+            "[password=private] [WARN] [updates] token=private\n\
+             [2026-09-29T08:00:00.000+08:00] [WARN] [tun] provider private\n\
+             [2026-09-28T02:00:00Z] [ERROR] [tun] private",
+        )
+        .unwrap();
+        let (result, incomplete) = recent_errors(root.path());
+        assert!(!incomplete);
+        assert_eq!(
+            result,
+            json!([
+                {"category":"update", "count":1, "lastAt":null},
+                {"category":"tun", "count":2, "lastAt":"2026-09-29T00:00:00.000Z"}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_lost_logs_without_secrets_and_recovers_on_the_next_write() {
+        use crate::file_log::{FileLogLevel, FileLogService};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("private-location");
+        std::fs::write(&dir, b"temporary conflict").unwrap();
+        let service = FileLogService::new(dir.clone());
+        service.write_app(FileLogLevel::Warn, "secret-message", "private-module");
+        let mut warnings = vec![];
+        let (errors, failure) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            collect_logs(Some(&service), Some(dir.clone()), &mut warnings),
+        )
+        .await
+        .expect("failed directory creation must not strand the flush");
+        assert_eq!(
+            warnings,
+            ["log-write-failed", "app-log-summary-unavailable"]
+        );
+        assert_eq!(errors, json!([]));
+        let snapshot = json!(failure);
+        assert_eq!(snapshot["failedWrites"], 1);
+        assert_eq!(snapshot["stage"], "directory");
+        assert_eq!(snapshot["stream"], "app");
+        assert!(!snapshot.to_string().contains("private"));
+        assert!(!snapshot.to_string().contains("secret"));
+
+        std::fs::remove_file(&dir).unwrap();
+        service.write_app(FileLogLevel::Warn, "controller unreachable", "kernel");
+        warnings.clear();
+        let (errors, failure) = collect_logs(Some(&service), Some(dir), &mut warnings).await;
+        assert_eq!(warnings, ["log-write-failed"]);
+        assert_eq!(json!(failure), snapshot); // process history, not a new failure
+        assert_eq!(errors[0]["category"], "controller-unreachable");
+        assert_eq!(errors[0]["count"], 1);
+    }
+
+    #[test]
     fn classification_priority_matches_electron() {
+        let classify = error_classifier();
+        assert_eq!(
+            classify("[updates] PROVIDER [TuN] controller unreachable"),
+            "controller-unreachable"
+        );
+        assert_eq!(classify("[system-proxy] TUN_mode"), "tun");
         assert_eq!(
             classify("PROTOCOL_ERROR:UNAUTHORIZED TUN_"),
             "controller-auth"

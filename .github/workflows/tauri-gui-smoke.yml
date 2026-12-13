@@ -65,9 +65,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - run: npm ci --include=dev
-      - run: npm run tauri:bridge
-      - name: Check generated bridge is unchanged
-        run: git diff --exit-code -- src/renderer/src/platform/generated/desktop-api.ts
+      - name: Check desktop IPC bridge contracts
+        run: npm run tauri:bridge
       # Run source branding checks before restoring Rust-generated JSON files.
       - run: npm run build
       - uses: Swatinem/rust-cache@v2

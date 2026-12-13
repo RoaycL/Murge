@@ -41,6 +41,19 @@ describe('EntityTrafficTracker', () => {
     expect(stats.rate).toEqual({ up: 0, down: 0 })
   })
 
+  it('keeps a partially overlapping 24 h bucket until the whole minute has expired', () => {
+    const tracker = new EntityTrafficTracker(t0)
+    const row = conn('a', 0, 500)
+    tracker.observe([row], t0 + 50_000)
+    const tomorrow = t0 + 24 * 60 * MIN
+    const lastDay = (now: number) =>
+      tracker.stats('process', processKeyOf(row), now)?.windows.find((window) => window.key === '24h')?.down
+    tracker.observe([], tomorrow + 20_000)
+    expect(lastDay(tomorrow + 20_000)).toBe(500)
+    tracker.observe([], tomorrow + MIN)
+    expect(lastDay(tomorrow + MIN)).toBe(0)
+  })
+
   it('forgets buckets older than 24 hours and bounds the entity count', () => {
     const tracker = new EntityTrafficTracker(t0)
     tracker.observe([conn('a', 0, 100)], t0)

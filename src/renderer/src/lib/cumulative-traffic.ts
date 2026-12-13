@@ -1,4 +1,5 @@
 import type { MihomoConnection } from '@shared/mihomo-api'
+import { ConnectionCounters } from './connection-counters'
 
 /**
  * Since-start traffic totals for the Activity page.
@@ -34,12 +35,8 @@ export interface CumulativeKeys {
 /** Keeps long sessions bounded: the smallest rows are dropped first. */
 const MAX_KEYS_PER_DIMENSION = 2000
 
-function bytes(value: number): number {
-  return Number.isFinite(value) && value > 0 ? value : 0
-}
-
 export class CumulativeTraffic {
-  private readonly seen = new Map<string, { up: number; down: number }>()
+  private readonly counters = new ConnectionCounters()
   private readonly buckets: Record<TrafficDimension, Map<string, CumulativeBucket>> = {
     process: new Map(),
     host: new Map(),
@@ -53,28 +50,18 @@ export class CumulativeTraffic {
   constructor(private readonly keys: CumulativeKeys) {}
 
   observe(connections: MihomoConnection[]): void {
-    const active = new Set<string>()
-    for (const connection of connections) {
-      active.add(connection.id)
-      const up = bytes(connection.upload)
-      const down = bytes(connection.download)
-      const previous = this.seen.get(connection.id)
-      if (!previous) this.requests += 1
-      this.seen.set(connection.id, { up, down })
-      // A counter that went backwards means a reused id; count it from zero.
-      const delta = previous
-        ? (up >= previous.up ? up - previous.up : up) + (down >= previous.down ? down - previous.down : down)
-        : up + down
+    this.counters.observe(connections, (connection, up, down, isNew) => {
+      if (isNew) this.requests += 1
+      const delta = up + down
       // A brand-new idle connection still lists its process/host (at 0 B).
-      if (delta <= 0 && previous) continue
+      if (delta <= 0 && !isNew) return
       const proxied = this.keys.isProxy(connection)
       if (proxied) this.proxy += delta
       else this.direct += delta
       this.add('process', this.keys.process(connection), delta, proxied, this.keys.iconPath(connection))
       this.add('host', this.keys.host(connection), delta, proxied)
       this.add('policy', this.keys.policy(connection), delta, proxied)
-    }
-    for (const id of this.seen.keys()) if (!active.has(id)) this.seen.delete(id)
+    })
   }
 
   rows(dimension: TrafficDimension): ReadonlyMap<string, CumulativeBucket> {

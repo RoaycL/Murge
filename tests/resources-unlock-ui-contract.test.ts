@@ -29,7 +29,7 @@ describe('network drawer + resources UI contract', () => {
   it('exposes the unlock IPC surface end to end (shared map → bridge surface → DesktopApi)', async () => {
     const [shared, preload] = await Promise.all([
       read('src/shared/ipc.ts'),
-      read('src/bridge/desktop-surface.ts')
+      read('src/renderer/src/platform/desktop-api.ts')
     ])
     expect(shared).toMatch(/unlockTestAll: 'network:unlock-test-all'/)
     expect(shared).toMatch(/unlockTestOne: 'network:unlock-test-one'/)
@@ -70,7 +70,7 @@ describe('network drawer + resources UI contract', () => {
   it('wires the provider catalog IPC through the bridge surface and the store', async () => {
     const [shared, preload, store] = await Promise.all([
       read('src/shared/ipc.ts'),
-      read('src/bridge/desktop-surface.ts'),
+      read('src/renderer/src/platform/desktop-api.ts'),
       read('src/renderer/src/stores/providers.ts')
     ])
     expect(shared).toMatch(/profilesGetActiveProviderCatalog: 'profiles:get-active-provider-catalog'/)
@@ -88,7 +88,7 @@ describe('network drawer + resources UI contract', () => {
       read('src/renderer/src/views/ResourcesView.vue'),
       read('src/renderer/src/components/ProviderContentModal.vue'),
       read('src/shared/ipc.ts'),
-      read('src/bridge/desktop-surface.ts')
+      read('src/renderer/src/platform/desktop-api.ts')
     ])
     expect(view).toMatch(/查看代理集合内容/)
     expect(view).toMatch(/查看规则集合内容/)

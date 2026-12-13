@@ -19,9 +19,8 @@ mod script_live;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -231,7 +230,7 @@ pub struct MitmService {
     missing_scripts: Mutex<Vec<String>>,
 }
 
-static SERVICE: OnceCell<Arc<MitmService>> = OnceCell::new();
+static SERVICE: OnceLock<Arc<MitmService>> = OnceLock::new();
 
 /// The process-wide service (None in unit tests and before setup).
 pub fn global() -> Option<Arc<MitmService>> {

@@ -1,6 +1,7 @@
 import { t } from '@shared/i18n'
 import type { MihomoConnection } from '@shared/mihomo-api'
 import { deviceKeyOf, processKeyOf } from './connection-groups'
+import { ConnectionCounters } from './connection-counters'
 
 /**
  * Per-process / per-device / per-node traffic history derived from the live
@@ -64,6 +65,10 @@ const WINDOW_SPECS: Array<{ key: string; label: string; ms: number | 'today' | '
   { key: '24h', get label() { return t('entityTraffic.last24h') }, ms: 24 * 60 * 60_000 }
 ]
 
+function minuteStart(time: number): number {
+  return Math.floor(time / ENTITY_TRAFFIC_BUCKET_MS) * ENTITY_TRAFFIC_BUCKET_MS
+}
+
 function localMidnight(now: number): number {
   const date = new Date(now)
   date.setHours(0, 0, 0, 0)
@@ -78,8 +83,7 @@ function hostOf(connection: MihomoConnection): string {
 
 export class EntityTrafficTracker {
   private readonly records: Record<EntityKind, Map<string, EntityRecord>> = { process: new Map(), device: new Map(), node: new Map() }
-  private previousBytes = new Map<string, TrafficPair>()
-  private seenIds = new Set<string>()
+  private readonly counters = new ConnectionCounters()
   private lastObservedAt: number | null = null
   readonly startedAt: number
 
@@ -95,18 +99,8 @@ export class EntityTrafficTracker {
   observe(connections: readonly MihomoConnection[], now = Date.now()): void {
     const elapsed = this.lastObservedAt == null ? 0 : Math.max(0, now - this.lastObservedAt)
     const deltas: Record<EntityKind, Map<string, TrafficPair>> = { process: new Map(), device: new Map(), node: new Map() }
-    const nextBytes = new Map<string, TrafficPair>()
-    const nextSeen = new Set<string>()
 
-    for (const connection of connections) {
-      const upload = Number.isFinite(connection.upload) ? Math.max(0, connection.upload) : 0
-      const download = Number.isFinite(connection.download) ? Math.max(0, connection.download) : 0
-      nextBytes.set(connection.id, { up: upload, down: download })
-      nextSeen.add(connection.id)
-      const previous = this.previousBytes.get(connection.id)
-      const up = previous ? Math.max(0, upload - previous.up) : upload
-      const down = previous ? Math.max(0, download - previous.down) : download
-      const isNew = !this.seenIds.has(connection.id)
+    this.counters.observe(connections, (connection, up, down, isNew) => {
       const host = hostOf(connection)
       const entities: Array<readonly [EntityKind, string]> = [['process', processKeyOf(connection)], ['device', deviceKeyOf(connection)]]
       if (connection.chains[0]) entities.push(['node', connection.chains[0]])
@@ -123,7 +117,7 @@ export class EntityTrafficTracker {
           deltas[kind].set(key, delta)
         }
       }
-    }
+    })
 
     // Rates: bytes moved since the last snapshot over the elapsed time. The very
     // first snapshot has no interval, so it reports zero instead of a spike.
@@ -138,9 +132,6 @@ export class EntityTrafficTracker {
       this.prune(kind, now)
     }
 
-    this.previousBytes = nextBytes
-    // Remember closed IDs only as long as the controller might still report them.
-    this.seenIds = nextSeen
     this.lastObservedAt = now
   }
 
@@ -187,7 +178,7 @@ export class EntityTrafficTracker {
   private addBytes(record: EntityRecord, now: number, up: number, down: number): void {
     record.total.up += up
     record.total.down += down
-    const start = now - (now % ENTITY_TRAFFIC_BUCKET_MS)
+    const start = minuteStart(now)
     const last = record.buckets[record.buckets.length - 1]
     if (last && last.start === start) {
       last.up += up
@@ -213,7 +204,7 @@ export class EntityTrafficTracker {
 
   private sumSince(record: EntityRecord, since: number): TrafficPair {
     const sum = { up: 0, down: 0 }
-    const firstBucket = since - (since % ENTITY_TRAFFIC_BUCKET_MS)
+    const firstBucket = minuteStart(since)
     for (let index = record.buckets.length - 1; index >= 0; index -= 1) {
       const bucket = record.buckets[index]!
       if (bucket.start < firstBucket) break
@@ -224,7 +215,8 @@ export class EntityTrafficTracker {
   }
 
   private prune(kind: EntityKind, now: number): void {
-    const cutoff = now - ENTITY_TRAFFIC_RETENTION_MS
+    // sumSince includes the minute straddling the cutoff. Do not prune it early.
+    const cutoff = minuteStart(now - ENTITY_TRAFFIC_RETENTION_MS)
     const records = this.records[kind]
     for (const record of records.values()) {
       let drop = 0

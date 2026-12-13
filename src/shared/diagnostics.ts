@@ -35,6 +35,9 @@ export type DiagnosticCollectionWarning =
   | 'tun-config-unavailable'
   | 'host-inspection-unavailable'
   | 'app-log-summary-unavailable'
+  | 'log-write-failed'
+  | 'log-flush-timeout'
+  | 'log-writer-closed'
 
 export interface DiagnosticReport {
   schemaVersion: 1
@@ -55,6 +58,14 @@ export interface DiagnosticReport {
   }
   recentErrors: Array<{ category: DiagnosticErrorCategory; count: number; lastAt: string | null }>
   collectionWarnings: DiagnosticCollectionWarning[]
+  /** Process-lifetime count, with the last failed record's metadata only. */
+  logWriteFailure?: {
+    failedWrites: number
+    lastAt: string
+    stream: 'app' | 'core' | 'substore'
+    stage: 'directory' | 'write'
+    osCode: number | null
+  } | null
   privacy: 'No raw logs, configuration, subscription URLs, controller secrets, domains or destinations are included.'
 }
 

@@ -16,9 +16,8 @@
 //! `include-all-proxies`, which also picks up local nodes.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use once_cell::sync::OnceCell;
 use serde_json::{json, Map, Value};
 
 use crate::override_apply::{parse_yaml_to_object, stringify_yaml};
@@ -35,7 +34,7 @@ pub struct ProfileDocument {
 /// Reads a stored profile by id. Registered once at startup.
 pub type ProfileReader = Arc<dyn Fn(&str) -> Option<ProfileDocument> + Send + Sync>;
 
-static READER: OnceCell<ProfileReader> = OnceCell::new();
+static READER: OnceLock<ProfileReader> = OnceLock::new();
 
 pub fn initialize(reader: ProfileReader) {
     let _ = READER.set(reader);

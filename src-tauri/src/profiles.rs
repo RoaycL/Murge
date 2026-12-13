@@ -150,13 +150,23 @@ impl ProfileRepository {
     }
 
     fn read_active(&self) -> Option<String> {
-        let raw = fs::read_to_string(self.active_path()).ok()?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
+        self.checked_active_id().ok().flatten()
+    }
+
+    /// Destructive operations must distinguish an absent pointer from an
+    /// unreadable one. Never infer the active ID from a best-effort list.
+    pub(crate) fn checked_active_id(&self) -> ProfileResult<Option<String>> {
+        let raw = match fs::read_to_string(self.active_path()) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(IpcError::internal(format!("无法确认当前配置：{error}"))),
+        };
+        let id = raw.trim();
+        if id.is_empty() {
+            return Ok(None);
         }
+        sanitize_id(id)?;
+        Ok(Some(id.to_owned()))
     }
 
     /// Atomic 0o600 write with fsync: crash leaves either the old or the new
@@ -367,8 +377,13 @@ impl ProfileRepository {
 
     pub fn delete(&self, id: &str) -> ProfileResult<()> {
         let active_id = self.read_active();
-        let _ = fs::remove_file(self.doc_path(id)?);
-        let _ = fs::remove_file(self.meta_path(id)?);
+        for path in [self.doc_path(id)?, self.meta_path(id)?] {
+            if let Err(error) = fs::remove_file(path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(IpcError::internal(format!("删除本地配置文件失败：{error}")));
+                }
+            }
+        }
         // Deleting the active profile clears the pointer so the app never
         // references a missing profile.
         if active_id.as_deref() == Some(id) {
@@ -808,6 +823,17 @@ mod tests {
         repo.delete(&id).unwrap();
         assert_eq!(repo.get_active().unwrap(), None);
         assert!(repo.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_does_not_report_success_when_removal_fails() {
+        let temp = TempDir::new().unwrap();
+        let repo = repo_in(&temp);
+        let doc = repo.doc_path("blocked").unwrap();
+        fs::create_dir(&doc).unwrap();
+        let error = repo.delete("blocked").unwrap_err();
+        assert_eq!(error.parts().0, crate::error::code::INTERNAL);
+        assert!(doc.is_dir());
     }
 
     #[test]

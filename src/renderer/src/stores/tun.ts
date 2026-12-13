@@ -20,43 +20,49 @@ export const useTunStore = defineStore('tun', () => {
   const actionError = ref('')
   let unsub: (() => void) | null = null
 
+  // A host exit resets updatedAt to null. Order requests by local revisions,
+  // not wall time: events invalidate pending pulls, and a settled event also
+  // supersedes the response to a command still on its way back from IPC.
+  let pull = 0
+  let settled = 0
+
   async function refresh(): Promise<void> {
+    const request = ++pull
     try {
-      status.value = await window.desktop.tun.getStatus()
+      const next = await window.desktop.tun.getStatus()
+      if (request !== pull) return
+      status.value = next
+      actionError.value = ''
     } catch (error) {
-      actionError.value = toProtocolError(error).message
+      if (request === pull) actionError.value = toProtocolError(error).message
     }
   }
 
-  async function enable(): Promise<void> {
+  async function transition(action: 'enable' | 'disable'): Promise<void> {
     if (busy.value) return
     busy.value = true
     actionError.value = ''
+    ++pull
+    const before = settled
     try {
-      status.value = await window.desktop.tun.enable()
+      const next = await window.desktop.tun[action]()
+      if (before === settled) status.value = next
     } catch (error) {
       actionError.value = toProtocolError(error).message
     } finally {
+      ++pull
       busy.value = false
     }
   }
 
-  async function disable(): Promise<void> {
-    if (busy.value) return
-    busy.value = true
-    actionError.value = ''
-    try {
-      status.value = await window.desktop.tun.disable()
-    } catch (error) {
-      actionError.value = toProtocolError(error).message
-    } finally {
-      busy.value = false
-    }
-  }
+  const enable = () => transition('enable')
+  const disable = () => transition('disable')
 
   function connect(): void {
     if (unsub) return
     unsub = window.desktop.tun.onStatus((next) => {
+      ++pull
+      if (next.phase !== 'starting' && next.phase !== 'restoring') ++settled
       status.value = next
       actionError.value = ''
     })
@@ -64,6 +70,8 @@ export const useTunStore = defineStore('tun', () => {
   }
 
   function disconnect(): void {
+    ++pull
+    ++settled
     unsub?.()
     unsub = null
   }

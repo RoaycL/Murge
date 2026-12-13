@@ -207,6 +207,79 @@ describe('connections store', () => {
     ]
   }
 
+  function delayNextRead(): (value: MihomoConnectionsSnapshot) => void {
+    let finish!: (value: MihomoConnectionsSnapshot) => void
+    mihomo.getConnections.mockReturnValueOnce(new Promise<MihomoConnectionsSnapshot>((resolve) => { finish = resolve }))
+    return finish
+  }
+
+  it('never counts a delayed bootstrap as a close and reopen after the first push', async () => {
+    const store = useConnectionsStore()
+    const finish = delayNextRead()
+    store.connect()
+    emitConnections(store, snapshot)
+    finish({ ...snapshot, connections: [] })
+    await Promise.resolve()
+    emitConnections(store, snapshot)
+    expect(store.summary).toMatchObject({ requestCount: 3, directBytes: 165, proxyBytes: 220 })
+    store.disconnect()
+  })
+
+  it('does not close a newly opened row when a previous DELETE read-back arrives late', async () => {
+    const store = useConnectionsStore()
+    mihomo.getConnections.mockResolvedValueOnce(snapshot)
+    store.connect()
+    await Promise.resolve()
+    const finish = delayNextRead()
+    const closing = store.close('c1')
+    await Promise.resolve()
+    expect(mihomo.getConnections).toHaveBeenCalledTimes(2)
+    const remaining = snapshot.connections.slice(1)
+    const newcomer = { ...snapshot.connections[0], id: 'new' }
+    emitConnections(store, { ...snapshot, connections: [...remaining, newcomer] })
+    finish({ ...snapshot, connections: remaining })
+    expect(await closing).toBe(true)
+    expect(store.closedConnections.map((c) => c.id)).toEqual(['c1'])
+    expect(store.visibleConnections.map((c) => c.id)).toContain('new')
+    store.disconnect()
+  })
+
+  it('stops a pending batch on teardown instead of deleting rows in the next session', async () => {
+    vi.useFakeTimers()
+    const store = useConnectionsStore()
+    mihomo.getConnections.mockResolvedValue(snapshot)
+    store.connect()
+    await Promise.resolve()
+    const finish = delayNextRead()
+    const closing = store.closeMany(['c1', 'c2'])
+    await Promise.resolve()
+    store.disconnect()
+    finish({ ...snapshot, connections: [] })
+    expect(await closing).toEqual({ closed: 0, failed: 2 })
+    expect(mihomo.closeConnection.mock.calls).toEqual([['c1']])
+    expect(store.status).toBe('loading')
+    expect(store.actionError).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('counts high-water growth once per direction and restarts both counters on a new start', () => {
+    const store = useConnectionsStore()
+    mihomo.getConnections.mockResolvedValue(snapshot)
+    store.connect()
+    const push = (upload: number, download: number, start = '2026-01-01T00:00:00Z') =>
+      emitConnections(store, { ...snapshot, connections: [{ ...snapshot.connections[0], upload, download, start }] })
+    push(100, 10)
+    push(50, 20)
+    push(150, 40)
+    expect(store.summary).toMatchObject({ requestCount: 1, directBytes: 190 })
+    expect(store.entityTotals('device').get('10.0.0.1')).toMatchObject({ up: 150, down: 40 })
+    push(200, 50, '2026-01-01T00:01:00Z')
+    expect(store.summary).toMatchObject({ requestCount: 2, directBytes: 440 })
+    expect(store.entityStats('device', '10.0.0.1')?.totalConnections).toBe(2)
+    expect(store.entityTotals('device').get('10.0.0.1')).toMatchObject({ up: 350, down: 90 })
+    store.disconnect()
+  })
+
   it('defaults to newest connections first even when an older connection has more traffic', () => {
     const store = useConnectionsStore()
     const dated = {

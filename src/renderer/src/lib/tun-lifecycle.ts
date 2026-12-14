@@ -45,6 +45,7 @@ export function tunLifecycleGating(status: TunStatus, busy: boolean): TunLifecyc
     canDisable,
     showConflict: phase === 'conflict' && (status.conflictDetail != null || status.errorMessage != null),
     showError: (
+      phase === 'configured' ||
       phase === 'failed' ||
       phase === 'restore-failed' ||
       (phase === 'active' && status.errorMessage === TUN_DATA_PLANE_UNCONFIRMED)
@@ -56,6 +57,9 @@ export function tunLifecycleGating(status: TunStatus, busy: boolean): TunLifecyc
 
 /** The richest user-facing detail: a conflict detail wins over a plain error. */
 export function tunLifecycleDetail(status: TunStatus): string | null {
+  if (status.phase === 'configured' && status.errorMessage && !status.conflictDetail) {
+    return t('tunStatus.rolledBack', [status.errorMessage])
+  }
   if (status.errorMessage === TUN_DATA_PLANE_UNCONFIRMED) {
     return t('tunStatus.unverifiedHint')
   }

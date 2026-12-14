@@ -213,7 +213,7 @@ async fn flush_logs(app: &tauri::AppHandle) {
             "application shutdown completed",
             "shutdown",
         );
-        file_logs.flush().await;
+        let _ = file_logs.flush().await; // Best effort on exit, unlike diagnostics.
     }
 }
 

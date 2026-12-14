@@ -264,3 +264,62 @@ func TestStartStillRefusesWhileStoreRemainsBroken(t *testing.T) {
 func (manager *sessionManager) startedOwned() bool {
 	return manager.owned != nil
 }
+
+func TestSimultaneousStartsOwnExactlyOneChild(t *testing.T) {
+	const callers = 24
+	runtime := &flakyRuntime{}
+	store := &flakyStore{}
+	manager := newSessionManager(runtime, store)
+	ready := make(chan struct{}, callers)
+	start := make(chan struct{})
+	results := make(chan serviceResponse, callers)
+	for i := range callers {
+		go func() {
+			ready <- struct{}{}
+			<-start
+			results <- manager.Handle(serviceRequest{
+				Operation: "start",
+				SessionID: fmt.Sprintf("session-%d", i),
+				Profile:   safeProfile,
+			})
+		}()
+	}
+	for range callers {
+		<-ready
+	}
+	close(start)
+
+	var running *serviceResponse
+	responses := make([]serviceResponse, 0, callers)
+	timeout := time.After(5 * time.Second)
+	for range callers {
+		select {
+		case response := <-results:
+			responses = append(responses, response)
+			if response.Outcome == "running" {
+				if running != nil {
+					t.Fatalf("second start reported success: %+v", response)
+				}
+				running = &response
+			}
+		case <-timeout:
+			t.Fatal("concurrent starts did not all return")
+		}
+	}
+	if running == nil || running.PID == nil || running.SessionID == nil ||
+		runtime.started != 1 || store.writes != 1 || store.record == nil ||
+		store.record.PID != *running.PID || store.record.SessionID != *running.SessionID {
+		t.Fatalf("expected one child and matching ownership, got response=%+v starts=%d writes=%d record=%+v",
+			running, runtime.started, store.writes, store.record)
+	}
+	for _, response := range responses {
+		if response.Outcome == "running" {
+			continue
+		}
+		if response.Outcome != "conflict" || response.ErrorCode == nil ||
+			response.PID == nil || *response.PID != *running.PID ||
+			response.SessionID == nil || *response.SessionID != *running.SessionID {
+			t.Fatalf("losing start must identify the owned child and report a conflict: %+v", response)
+		}
+	}
+}

@@ -23,9 +23,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -950,7 +949,7 @@ pub struct LocalService {
     settings: Mutex<LocalSettings>,
 }
 
-static SERVICE: OnceCell<Arc<LocalService>> = OnceCell::new();
+static SERVICE: OnceLock<Arc<LocalService>> = OnceLock::new();
 
 pub fn global() -> Option<Arc<LocalService>> {
     SERVICE.get().cloned()

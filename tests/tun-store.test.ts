@@ -1,3 +1,4 @@
+import { deferred } from './helpers/deferred'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { TunStatus } from '../src/shared/tun'
@@ -26,6 +27,51 @@ describe('TUN lifecycle store', () => {
     expect(getStatus).toHaveBeenCalledOnce()
     expect(store.status.phase).toBe('configured')
     expect(store.actionError).toBe('')
+  })
+
+  it('does not regress to a slow startup snapshot after a status event', async () => {
+    const snapshot = deferred<TunStatus>()
+    getStatus.mockReturnValue(snapshot.promise)
+    onStatus.mockReturnValue(() => {})
+    const store = useTunStore()
+    store.connect()
+    onStatus.mock.calls[0][0](active)
+    snapshot.resolve(configured)
+    await snapshot.promise
+    expect(store.status.phase).toBe('active')
+    store.disconnect()
+  })
+
+  it('ignores a delayed pull error once a toggle committed', async () => {
+    const snapshot = deferred<TunStatus>()
+    getStatus.mockReturnValue(snapshot.promise)
+    enable.mockResolvedValue(active)
+    const store = useTunStore()
+    const pull = store.refresh()
+    await store.enable()
+    snapshot.reject(new Error('old timeout'))
+    await pull
+    expect(store.status.phase).toBe('active')
+    expect(store.actionError).toBe('')
+  })
+
+  it('cannot restore a dead host from a delayed enable response', async () => {
+    const answer = deferred<TunStatus>()
+    enable.mockReturnValue(answer.promise)
+    getStatus.mockResolvedValue(configured)
+    onStatus.mockReturnValue(() => {})
+    const store = useTunStore()
+    store.connect()
+    const update = onStatus.mock.calls[0][0]
+    const toggle = store.enable()
+    update({ ...configured, phase: 'starting' })
+    update(active)
+    update({ ...configured, updatedAt: null }) // the core exited
+    answer.resolve(active)
+    await toggle
+    expect(store.status.phase).toBe('configured')
+    expect(store.busy).toBe(false)
+    store.disconnect()
   })
 
   it('records an action error when enable rejects', async () => {

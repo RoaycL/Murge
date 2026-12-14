@@ -4,7 +4,7 @@ import { APP_ID_PATTERN, EXECUTABLE_NAME_PATTERN, PROTOCOL_SCHEME_PATTERN } from
 import { ProtocolError, ProtocolErrorCode } from '../protocol-errors'
 
 /**
- * Runtime schema for `brand.config.json`.
+ * Test-side reference schema for `brand.config.json`.
  *
  * Unknown keys are rejected (`.strict()`), matching the JSON Schema's
  * `additionalProperties: false`. The `$schema` annotation is declared as an

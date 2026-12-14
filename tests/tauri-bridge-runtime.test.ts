@@ -1,18 +1,18 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { readFile } from 'node:fs/promises'
+import { IPC } from '@shared/ipc'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { detectShell } from '../src/renderer/src/platform/desktop-contract'
-import { createDesktopApi } from '../src/renderer/src/platform/generated/desktop-api'
+import { createDesktopApi } from '../src/renderer/src/platform/desktop-api'
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn().mockResolvedValue(null) }))
+const { invoke, listen } = vi.hoisted(() => ({
+  invoke: vi.fn().mockResolvedValue(null),
+  listen: vi.fn().mockResolvedValue(() => {})
+}))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
+vi.mock('@tauri-apps/api/event', () => ({ listen }))
 
 describe('Tauri bridge runtime behavior', () => {
-  beforeEach(() => invoke.mockClear())
+  beforeEach(() => vi.clearAllMocks())
 
   it('recognizes the first Tauri launch before the desktop bridge is installed', () => {
     expect(detectShell({ __TAURI_INTERNALS__: {} })).toEqual({ kind: 'tauri', hasDesktopBridge: false })
@@ -55,36 +55,86 @@ describe('Tauri bridge runtime behavior', () => {
     ])
   })
 
-  it('preserves positional values for every generated invoke method', async () => {
-    let count = 0
+  it('dispatches every channel once with positional arguments or an event listener', async () => {
     for (const [namespace, methods] of Object.entries(createDesktopApi())) {
       for (const [name, method] of Object.entries(methods)) {
-        if (name.startsWith('on')) continue
+        if (name.startsWith('on')) {
+          const stop = (method as (listener: () => void) => () => void)(vi.fn())
+          stop()
+          continue
+        }
         const callable = method as (...args: unknown[]) => Promise<unknown>
         const args = Array.from({ length: callable.length }, (_, index) => ({ namespace, name, index }))
         await callable(...args)
         expect(invoke.mock.lastCall?.[0]).toBe('desktop_ipc')
         expect(invoke.mock.lastCall?.[1].payload, `${namespace}.${name}`).toEqual(args)
-        count++
       }
     }
-    expect(count).toBe(162)
+    const channels = Object.values(IPC)
+    expect(new Set(channels).size).toBe(173)
+    expect(invoke).toHaveBeenCalledTimes(162)
+    expect(listen).toHaveBeenCalledTimes(11)
+    expect(invoke.mock.calls.map(([, { channel }]) => channel).sort())
+      .toEqual(channels.filter((c) => !c.endsWith('-event')).sort())
+    expect(listen.mock.calls.map(([channel]) => channel).sort())
+      .toEqual(channels.filter((c) => c.endsWith('-event')).sort())
   })
 
-  it('generates the identical bridge from Windows CRLF source files', async () => {
-    const root = resolve(import.meta.dirname, '..')
-    const temporary = await mkdtemp(resolve(tmpdir(), 'murge-bridge-crlf-'))
-    const generated = 'src/renderer/src/platform/generated/desktop-api.ts'
-    try {
-      for (const path of ['scripts/generate-tauri-bridge.mjs', 'src/bridge/desktop-surface.ts', 'src/shared/ipc.ts']) {
-        const content = await readFile(resolve(root, path), 'utf8')
-        await mkdir(dirname(resolve(temporary, path)), { recursive: true })
-        await writeFile(resolve(temporary, path), content.replace(/\r?\n/g, '\r\n'))
-      }
-      await promisify(execFile)(process.execPath, ['scripts/generate-tauri-bridge.mjs'], { cwd: temporary })
-      expect(await readFile(resolve(temporary, generated), 'utf8')).toBe(await readFile(resolve(root, generated), 'utf8'))
-    } finally {
-      await rm(temporary, { recursive: true, force: true })
+  it('preserves explicit nulls, native error codes and unknown failures', async () => {
+    const api = createDesktopApi()
+    await api.mitm.setHostnames(['example.com'])
+    expect(invoke).toHaveBeenCalledWith('desktop_ipc', {
+      channel: 'mitm:set-hostnames', payload: [['example.com'], null]
+    })
+    invoke.mockRejectedValueOnce('PROTOCOL_ERROR:INVALID_ARGUMENT::bad port')
+    await expect(api.app.getInfo()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'bad port' })
+    const failure = new Error('unavailable')
+    invoke.mockRejectedValueOnce(failure)
+    await expect(api.app.getInfo()).rejects.toBe(failure)
+  })
+
+  it.each([true, false])('disposes a listener exactly once (early: %s) and ignores late events', async (early) => {
+    const stop = vi.fn()
+    const callback = vi.fn()
+    listen.mockResolvedValueOnce(stop)
+    const dispose = createDesktopApi().app.onNavigate(callback)
+    const receive = listen.mock.lastCall![1]
+    if (!early) {
+      await Promise.resolve()
+      receive({ payload: '/home' })
+      expect(callback).toHaveBeenCalledWith('/home')
     }
+    dispose()
+    dispose()
+    receive({ payload: '/stale' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(callback).not.toHaveBeenCalledWith('/stale')
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports asynchronous registration and teardown failures without exposing payloads', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const failure = new Error('private data')
+      listen.mockRejectedValueOnce(failure).mockResolvedValueOnce(vi.fn().mockRejectedValue(failure))
+      const api = createDesktopApi()
+      api.app.onNavigate(vi.fn())()
+      api.app.onNavigate(vi.fn())()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(log.mock.calls).toEqual([
+        ['[desktop] failed to subscribe to app:navigate-event'],
+        ['[desktop] failed to unsubscribe from app:navigate-event']
+      ])
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('installs the bridge before Vue mounts in the Tauri shell', async () => {
+    const main = await readFile(new URL('../src/renderer/src/main.ts', import.meta.url), 'utf8')
+    expect(main).toContain('detectShell()')
+    expect(main).toMatch(
+      /if \(shell\.kind === 'tauri'\)[\s\S]*window\.desktop = createDesktopApi\(\)[\s\S]*mount\('#app'\)/
+    )
   })
 })

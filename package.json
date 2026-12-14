@@ -21,7 +21,7 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "tauri:bridge": "node scripts/generate-tauri-bridge.mjs",
+    "tauri:bridge": "vitest run tests/tauri-bridge-runtime.test.ts",
     "package:tauri": "npm run kernel:prepare && npm run tun-service:build && node scripts/tauri-package.mjs --all"
   },
   "engines": {
@@ -33,8 +33,7 @@
     "pinia": "^3.0.0",
     "vue": "^3.5.0",
     "vue-router": "^4.5.0",
-    "yaml": "^2.9.0",
-    "zod": "^3.25.76"
+    "yaml": "^2.9.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",
@@ -44,7 +43,8 @@
     "vite": "^7.0.0",
     "vitest": "^3.0.0",
     "vue-tsc": "^3.0.0",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "zod": "^3.25.76"
   },
   "allowScripts": {
     "esbuild@0.25.12": true,

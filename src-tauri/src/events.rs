@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite;
 
 use crate::error::{code, IpcError};
 use crate::mihomo::{
@@ -167,14 +168,15 @@ impl Default for StreamOptions {
     }
 }
 
-/// Exponential backoff with jitter, clamped to the configured maximum — the
-/// exact TS formula.
+/// Exponential backoff: cap the base delay before applying jitter.
 pub fn backoff_delay(attempt: i64, options: &StreamOptions) -> u64 {
-    let base = (options.max_backoff_ms).min(
-        options
-            .backoff_ms
-            .saturating_mul(2u64.pow(attempt.max(0) as u32)),
-    );
+    // Clamp before narrowing: production streams can retry indefinitely.
+    let exponent = attempt.clamp(0, u64::BITS as i64) as u32;
+    let multiplier = 2u64.saturating_pow(exponent);
+    let base = options
+        .backoff_ms
+        .saturating_mul(multiplier)
+        .min(options.max_backoff_ms);
     let factor = if options.jitter <= 0.0 {
         1.0
     } else {
@@ -649,6 +651,18 @@ mod tests {
         assert_eq!(backoff_delay(4, &options), 4000);
         assert_eq!(backoff_delay(5, &options), 5000, "clamped to the maximum");
         assert_eq!(backoff_delay(50, &options), 5000);
+    }
+
+    #[test]
+    fn indefinite_retries_never_wrap_to_an_immediate_reconnect() {
+        let options = StreamOptions {
+            jitter: 0.0,
+            ..StreamOptions::default()
+        };
+        assert_eq!(backoff_delay(-1, &options), options.backoff_ms);
+        for attempt in [63, 64, 65, i64::from(u32::MAX) + 1, i64::MAX] {
+            assert_eq!(backoff_delay(attempt, &options), options.max_backoff_ms);
+        }
     }
 
     #[test]

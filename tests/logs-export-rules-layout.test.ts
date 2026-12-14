@@ -16,8 +16,7 @@ describe('log / diagnostic export goes through the native save dialog', () => {
 
   it('wires logs.saveText end to end and reports failures', () => {
     expect(read('src/shared/ipc.ts')).toContain("logsSaveText: 'logs:save-text'")
-    expect(read('src/bridge/desktop-surface.ts')).toContain('saveText: (fileName, contents) => invoke(IPC.logsSaveText, fileName, contents)')
-    expect(read('src/renderer/src/platform/generated/desktop-api.ts')).toContain('"logs:save-text"')
+    expect(read('src/renderer/src/platform/desktop-api.ts')).toContain('saveText: (fileName, contents) => invoke(IPC.logsSaveText, fileName, contents)')
     expect(read('src-tauri/src/ipc.rs')).toContain('"logs:save-text" =>')
     const view = read('src/renderer/src/views/LogsView.vue')
     expect(view).toContain("toast.error('日志导出失败'")

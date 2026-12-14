@@ -150,9 +150,8 @@ jobs:
       - run: npm ci --include=dev
       - run: npm run license:check
       - run: npm run brand:check
-      - run: npm run tauri:bridge
-      - name: Check generated bridge is unchanged
-        run: git diff --exit-code -- src/renderer/src/platform/generated/desktop-api.ts
+      - name: Check desktop IPC bridge contracts
+        run: npm run tauri:bridge
       # Already passed in CI on this commit unless the version job says otherwise.
       - name: Typecheck and unit tests (CI result not available)
         if: needs.version.outputs.ci_verified != 'true'

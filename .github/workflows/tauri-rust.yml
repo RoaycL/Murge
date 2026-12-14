@@ -75,9 +75,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: npm ci --include=dev
-      - run: npm run tauri:bridge
-      - name: Check generated bridge is unchanged
-        run: git diff --exit-code -- src/renderer/src/platform/generated/desktop-api.ts
+      - name: Check desktop IPC bridge contracts
+        run: npm run tauri:bridge
       - name: Prepare the pinned kernel
         # Unauthenticated GitHub API calls from shared runners hit HTTP 403.
         env:

@@ -21,7 +21,7 @@ import type {
 import { ProtocolError, ProtocolErrorCode } from '../protocol-errors'
 
 /**
- * Runtime validation and normalization for mihomo controller payloads.
+ * Test-side reference for mihomo payload validation and normalization.
  *
  * Every schema uses `.passthrough()` on object shapes that upstream could
  * extend with new fields, so forward-compatible additions do not break parsing.

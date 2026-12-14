@@ -242,7 +242,10 @@ pub fn transition_tun_status(
         supported: next != "unsupported",
         phase: next.to_string(),
         error_message: error_message.map(str::to_string).or_else(|| {
-            if next == "failed" || next == "restore-failed" {
+            // Restoring network settings is not the same as having enabled
+            // TUN. Retain a failed enable's cause until the next transition.
+            // A normal disable enters restoring with no error.
+            if next == "failed" || next == "restore-failed" || intent == "restored" {
                 status.error_message.clone()
             } else {
                 None
@@ -559,8 +562,9 @@ impl TunCoordinator {
             if readiness.await.is_ok() {
                 return;
             }
-            // The generation fence: a disable/re-enable cycle invalidates
-            // late probe results.
+            // The check, status write and notification must not straddle a
+            // disable/re-enable. Only join the queue AFTER the network wait.
+            let _guard = inner.queue.lock().await;
             if generation != inner.readiness_generation.load(Ordering::SeqCst) {
                 return;
             }
@@ -1010,6 +1014,7 @@ mod tests {
         // Disable returns to configured and clears the active port.
         let status = coordinator.disable().await;
         assert_eq!(status.phase, "configured");
+        assert_eq!(status.error_message, None);
         assert_eq!(coordinator.get_active_mixed_port(), None);
     }
 
@@ -1028,6 +1033,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status.phase, "configured");
+        assert_eq!(
+            status.error_message.as_deref(),
+            Some("adapter create failed")
+        );
         // Conflict outcome latches with the service detail.
         let adapter = Arc::new(FakeAdapter::new(
             TunEnableResult::Conflict {
@@ -1125,6 +1134,33 @@ mod tests {
         assert_eq!(status.phase, "configured");
         assert_eq!(status.error_message, None);
         assert_eq!(status.conflict_detail, None);
+    }
+
+    #[tokio::test]
+    async fn readiness_warning_cannot_overtake_a_queued_mode_change() {
+        let coordinator = TunCoordinator::new(active_adapter(), true);
+        coordinator
+            .enable(&json!({ "schemaVersion": 2, "device": "M", "stack": "mixed" }))
+            .await
+            .unwrap();
+        let inner = &coordinator.inner;
+        // Simulate an in-flight mode change. A probe may finish here but may
+        // not emit until its generation has been checked inside the queue.
+        let transition = inner.queue.lock().await;
+        let generation = inner.readiness_generation.load(Ordering::SeqCst);
+        let (started, probe) = tokio::sync::oneshot::channel();
+        coordinator.observe_readiness(
+            Box::pin(async move {
+                started.send(()).unwrap();
+                Err("late timeout".to_owned())
+            }),
+            generation,
+        );
+        probe.await.unwrap();
+        inner.readiness_generation.fetch_add(1, Ordering::SeqCst);
+        drop(transition);
+        let _drained = inner.queue.lock().await;
+        assert_eq!(coordinator.get_status().error_message, None);
     }
 
     #[tokio::test]

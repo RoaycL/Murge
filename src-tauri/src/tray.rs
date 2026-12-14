@@ -565,15 +565,16 @@ impl TrayController {
     }
 
     async fn select_proxy(&self, group: &str, member: &str) {
-        let active = self.deps.profiles.get_active().ok();
-        let profile_id = active
-            .as_ref()
-            .and_then(|profile| profile["meta"]["id"].as_str())
-            .map(str::to_string);
-        // ProxySelectionGateway parity: attribution -> PUT -> durable record
-        // inside the profile mutation boundary.
+        // Read attribution under the same gate as profile activation and PUT.
         let Ok(_gate) = crate::lifecycle::runtime_update_guard().await else {
             return;
+        };
+        let profile_id = match self.deps.profiles.get_active() {
+            Ok(active) => active["meta"]["id"].as_str().map(str::to_owned),
+            Err(_) => {
+                crate::diag!("[tray] proxy selection skipped: unable to read active profile");
+                return;
+            }
         };
         if let Ok(client) = client_for(&self.deps.models) {
             let _ = self

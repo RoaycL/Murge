@@ -22,12 +22,9 @@ import { ProtocolError, ProtocolErrorCode } from '../protocol-errors'
 import { logLevelSchema } from './log-level'
 
 /**
- * Runtime validation for every renderer-to-main IPC argument.
- *
- * These schemas run in the trusted main process before a service method is
- * called, so malformed renderer input can never reach a service. Unknown keys
- * are rejected (`.strict()`) because the renderer is our own surface and we do
- * not want to silently forward arbitrary fields into the controller.
+ * Reference contracts exercised by the TypeScript tests. The Tauri runtime
+ * validates untrusted input in Rust, not here. Add tests for the Rust handler
+ * whenever the wire contract changes.
  */
 
 function invalid(message: string): ProtocolError {

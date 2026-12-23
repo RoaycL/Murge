@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 import { useKernelStore } from '../stores/kernel'
 import { useSystemProxyStore } from '../stores/system-proxy'
 import { useTunStore } from '../stores/tun'
+import { tunLifecycleDetail, tunLifecycleGating } from '../lib/tun-lifecycle'
 import { useSnifferEnhancementStore } from '../stores/sniffer-enhancement'
 import { useDnsEnhancementStore } from '../stores/dns-enhancement'
 import { TUN_DATA_PLANE_UNCONFIRMED, TUN_UI_COPY } from '@shared/tun'
@@ -95,9 +96,9 @@ async function toggleSystemProxy(): Promise<void> {
 // disabled. The backend coordinator owns the single-kernel mode switch (the
 // unified ports are rebound rather than going dead); the system proxy is allowed
 // alongside TUN, so the UI simply reflects the authoritative phase.
-const tunActive = computed(() => tun.status.phase === 'active')
-const tunBusy = computed(() => tun.busy || tun.status.phase === 'starting' || tun.status.phase === 'restoring')
-const tunSwitchDisabled = computed(() => tunBusy.value || !tun.status.supported)
+const tunGate = computed(() => tunLifecycleGating(tun.status, tun.busy))
+const tunActive = computed(() => tunGate.value.active)
+const tunSwitchDisabled = computed(() => tunGate.value.busyPhase || !tun.status.supported)
 const tunPhaseLabel = computed(() => {
   if (!tun.status.supported) return t('overview.tunUnsupported')
   if (tun.status.phase === 'active' && tun.status.errorMessage === TUN_DATA_PLANE_UNCONFIRMED) {
@@ -227,13 +228,15 @@ function openSettings(key: SettingKey): void {
               <h3>{{ t('common.tunMode') }}</h3>
               <p>{{ t('overview.tunHint') }}</p>
             </div>
-            <button type="button" class="switch" :class="{ on: tunActive }" :aria-checked="tunActive" :disabled="tunSwitchDisabled" :aria-label="t('overview.toggleTun')" @click.stop="toggleTun" />
+            <button v-if="tun.status.phase === 'conflict' || tun.status.phase === 'restore-failed'" type="button" class="secondary-button" :disabled="!tunGate.canDisable" @click.stop="tun.disable()">{{ t('tunStatus.disableTun') }}</button>
+            <button v-else type="button" class="switch" :class="{ on: tunActive }" :aria-checked="tunActive" :disabled="tunSwitchDisabled" :aria-label="t('overview.toggleTun')" @click.stop="toggleTun" />
           </div>
           <div class="setting-body">
             <span class="setting-status"><i :class="{ active: tunActive }" />{{ tunPhaseLabel }}</span>
             <button type="button" class="setting-nav" :aria-label="t('overview.openTun')" @click="openSettings('tun')"><AppIcon name="next" :size="14" /></button>
           </div>
           <p v-if="tun.actionError" class="inline-error" role="alert">{{ tun.actionError }}</p>
+          <p v-else-if="tunGate.showError || tunGate.showConflict" class="inline-error" role="alert">{{ tunLifecycleDetail(tun.status) }}</p>
         </SurfaceCard>
       </div>
     </section>

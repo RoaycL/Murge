@@ -61,6 +61,10 @@ export const useConnectionsStore = defineStore('connections', () => {
   let errorUnsub: (() => void) | null = null
   let watchdog: ReturnType<typeof setTimeout> | null = null
   let connectionGeneration = 0
+  // The controller does not sequence snapshots. Order GETs at dispatch, pushes
+  // at receipt, so a delayed response cannot supersede a later observation.
+  let issued = 0
+  let applied = 0
   // Per-process/per-device history is plain (non-reactive) state; the version
   // counter is what makes the drawers re-read it after each snapshot.
   const entityTraffic = new EntityTrafficTracker()
@@ -188,7 +192,9 @@ export const useConnectionsStore = defineStore('connections', () => {
       closedConnections.value.find((connection) => connection.id === selectedId.value) ?? null
   })
 
-  function accept(snap: MihomoConnectionsSnapshot): void {
+  function accept(snap: MihomoConnectionsSnapshot, order: number): void {
+    if (order < applied) return
+    applied = order
     const previous = snapshot.value?.connections ?? []
     const activeIds = new Set(snap.connections.map((connection) => connection.id))
     const closedAt = new Date().toISOString()
@@ -246,22 +252,26 @@ export const useConnectionsStore = defineStore('connections', () => {
 
   async function close(id: string): Promise<boolean> {
     if (closingIds.value.includes(id)) return false
+    const generation = connectionGeneration
     closingIds.value = [...closingIds.value, id]
     actionError.value = null
     try {
       await window.desktop.mihomo.closeConnection(id)
+      if (generation !== connectionGeneration) return false
+      const order = ++issued
       const confirmed = await window.desktop.mihomo.getConnections()
-      accept(confirmed)
+      if (generation !== connectionGeneration) return false
+      accept(confirmed, order)
       if (confirmed.connections.some((connection) => connection.id === id)) {
         actionError.value = t('connStore.closeUnconfirmed')
         return false
       }
       return true
     } catch (error) {
-      actionError.value = toProtocolError(error).message
+      if (generation === connectionGeneration) actionError.value = toProtocolError(error).message
       return false
     } finally {
-      closingIds.value = closingIds.value.filter((value) => value !== id)
+      if (generation === connectionGeneration) closingIds.value = closingIds.value.filter((value) => value !== id)
     }
   }
 
@@ -271,24 +281,29 @@ export const useConnectionsStore = defineStore('connections', () => {
    * racing several controller confirmations against one another.
    */
   async function closeMany(ids: string[]): Promise<{ closed: number; failed: number }> {
-    if (closingMany.value) return { closed: 0, failed: ids.length }
+    const unique = new Set(ids)
+    if (closingMany.value) return { closed: 0, failed: unique.size }
+    const generation = connectionGeneration
     closingMany.value = true
     let closed = 0
     let failed = 0
     try {
-      for (const id of [...new Set(ids)]) {
-        if (await close(id)) closed += 1
+      for (const id of unique) {
+        const confirmed = await close(id)
+        if (generation !== connectionGeneration) return { closed, failed: unique.size - closed }
+        if (confirmed) closed += 1
         else failed += 1
       }
       if (failed > 0) actionError.value = t('connStore.closeFailedCount', [failed])
       return { closed, failed }
     } finally {
-      closingMany.value = false
+      if (generation === connectionGeneration) closingMany.value = false
     }
   }
 
   function onError(error: MihomoStreamError): void {
     if (error.source !== 'connections') return
+    applied = ++issued
     if (watchdog) {
       clearTimeout(watchdog)
       watchdog = null
@@ -299,17 +314,25 @@ export const useConnectionsStore = defineStore('connections', () => {
 
   function connect(): void {
     if (connectionsUnsub) return
-    const generation = ++connectionGeneration
-    connectionsUnsub = window.desktop.mihomo.onConnections(accept)
-    errorUnsub = window.desktop.mihomo.onStreamError(onError)
-    void window.desktop.mihomo.getConnections().then((snapshot) => {
-      if (generation === connectionGeneration && connectionsUnsub) accept(snapshot)
+    const generation = connectionGeneration
+    connectionsUnsub = window.desktop.mihomo.onConnections((snap) => {
+      if (generation === connectionGeneration) accept(snap, ++issued)
+    })
+    errorUnsub = window.desktop.mihomo.onStreamError((error) => {
+      if (generation === connectionGeneration) onError(error)
+    })
+    const order = ++issued
+    void window.desktop.mihomo.getConnections().then((snap) => {
+      if (generation === connectionGeneration) accept(snap, order)
     }).catch(() => undefined)
     armWatchdog()
   }
 
   function disconnect(): void {
     connectionGeneration += 1
+    closingIds.value = []
+    closingMany.value = false
+    actionError.value = null
     connectionsUnsub?.()
     errorUnsub?.()
     connectionsUnsub = null

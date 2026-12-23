@@ -1,3 +1,4 @@
+import { deferred } from './helpers/deferred'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProfilesStore } from '../src/renderer/src/stores/profiles'
@@ -77,6 +78,38 @@ describe('profiles store', () => {
     await store.load()
     expect(store.status).toBe('error')
     expect(store.lastError).toContain('boom')
+    expect(store.profiles).toEqual([])
+  })
+
+  it('keeps the latest activation when earlier list responses arrive out of order', async () => {
+    const store = useProfilesStore()
+    const pending = Array.from({ length: 32 }, () => deferred<ProfileMeta[]>())
+    for (const request of pending) list.mockReturnValueOnce(request.promise)
+    const reads = pending.map(() => store.load())
+    list.mockResolvedValue([{ ...INACTIVE_META, active: true }])
+    await store.activate('p2')
+    for (const [i, request] of pending.reverse().entries()) {
+      if (i % 2) request.reject(new Error('old timeout'))
+      else request.resolve([ACTIVE_META])
+    }
+    await Promise.all(reads)
+    expect(store.currentId).toBe('p2')
+    expect(store.active?.id).toBe('p2')
+    expect(store.status).toBe('ready')
+    expect(store.lastError).toBeNull()
+  })
+
+  it('does not leave a phantom active profile after a read failure or clear', async () => {
+    const store = useProfilesStore()
+    await store.load()
+    list.mockRejectedValueOnce(new Error('read failed'))
+    await store.load()
+    expect(store.status).toBe('error')
+    expect(store.currentId).toBeNull()
+    const pending = store.load()
+    store.clear()
+    await pending
+    expect(store.status).toBe('idle')
     expect(store.profiles).toEqual([])
   })
 

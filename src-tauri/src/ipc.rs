@@ -249,10 +249,7 @@ pub async fn dispatch(
             }
         }
         "logs:export-bundle" => {
-            // Flush pending writes so the bundle includes the latest lines.
-            if let Some(service) = crate::file_log::installed_service() {
-                service.flush().await;
-            }
+            // collect() flushes for both export paths and records any gaps.
             let report =
                 crate::diagnostics::collect(_paths, settings, models, kernel, system_proxy, tun)
                     .await;
@@ -505,22 +502,31 @@ pub async fn dispatch(
         "app-settings:get" => Ok(serde_json::to_value(settings.get()).expect("settings serialize")),
         "app-settings:set" => {
             // The bridge sends positional args; the patch is args[0].
-            let patch_value = arg(payload, 0).cloned().unwrap_or(Value::Null);
-            let patch: AppSettingsPatch = serde_json::from_value(patch_value).map_err(|_| {
-                IpcError::invalid_argument("app-settings:set payload must be a JSON object")
-            })?;
-            let silent_launch_before = settings.get().silent_launch;
-            let auto_check_update_before = settings.get().auto_check_update;
-            let include_beta_before = settings.get().update_include_beta;
-            let applied = settings.set(&patch);
+            let Some(patch) = arg(payload, 0).filter(|v| v.is_object()) else {
+                return Err(IpcError::invalid_argument(
+                    "app-settings:set payload must be a JSON object",
+                ));
+            };
+            // Keep asynchronous side effects in commit order without taking
+            // the mode-transition gate or holding the store lock over await.
+            let _ordered = settings.preference_queue.lock().await;
+            let (before, applied) =
+                settings
+                    .try_set(&AppSettingsPatch(patch.clone()))
+                    .map_err(|error| {
+                        crate::diag!("[app-settings] save failed: {error}");
+                        IpcError::internal(
+                            "应用设置未保存，请检查应用数据目录的写入权限和可用空间后重试。",
+                        )
+                    })?;
             // The tray menu, tooltip and notifications follow the language.
             crate::i18n::apply_setting(&applied.language);
-            if applied.auto_check_update != auto_check_update_before {
+            if applied.auto_check_update != before.auto_check_update {
                 updates.apply_polling(applied.auto_check_update);
             }
             // "包括 Beta 版本" moved: drop the other feed's offer and check
             // the new one at once.
-            if applied.update_include_beta != include_beta_before {
+            if applied.update_include_beta != before.update_include_beta {
                 updates
                     .set_channel(crate::updates::update_channel(applied.update_include_beta))
                     .await;
@@ -528,7 +534,7 @@ pub async fn dispatch(
             // The persisted silent-launch preference moved: the login item's
             // registered arguments must follow (the TS appSettings.onChange
             // hook), best-effort.
-            if applied.silent_launch != silent_launch_before {
+            if applied.silent_launch != before.silent_launch {
                 startup.refresh_registration().await;
             }
             // The Sub-Store mirrors track every settings change; an actual
@@ -609,7 +615,7 @@ pub async fn dispatch(
             Ok(meta)
         }
         "profiles:import-from-url" => {
-            let _gate = runtime_update_guard().await?;
+            let gate = runtime_update_guard().await?;
             // Positional args: [name?, url, activate?] — the bridge forwards
             // the renderer's arg list; schema validation mirrors
             // shared/schemas/profiles.ts (parseOptionalImportName +
@@ -619,24 +625,32 @@ pub async fn dispatch(
             let url =
                 crate::subscription::parse_subscription_url(string_arg(payload, 1).as_deref())?;
             let activate = crate::subscription::parse_optional_boolean(payload.get(2), "activate")?;
+            // Only explicit activation must retain FIFO order through reload
+            // and rollback. An ordinary import may download independently,
+            // then re-enter the queue (including the shutdown check) to write.
+            let download = profiles.fetch_import(name, url);
+            if !activate {
+                drop(gate);
+                let fetched = download.await?;
+                let _gate = runtime_update_guard().await?;
+                return profiles.commit_import(fetched, false).await;
+            }
             let previous_active = active_profile_id(profiles)?;
-            let meta = profiles.import_from_url(&name, &url, activate).await?;
-            if activate {
-                if let Err(error) = profile_reload_step(
-                    profiles,
-                    overrides,
-                    models,
-                    kernel,
-                    system_proxy,
-                    mihomo,
-                    &previous_active,
-                    None,
-                )
-                .await
-                {
-                    restore_active(profiles, &previous_active);
-                    return Err(error);
-                }
+            let meta = profiles.commit_import(download.await?, true).await?;
+            if let Err(error) = profile_reload_step(
+                profiles,
+                overrides,
+                models,
+                kernel,
+                system_proxy,
+                mihomo,
+                &previous_active,
+                None,
+            )
+            .await
+            {
+                restore_active(profiles, &previous_active);
+                return Err(error);
             }
             Ok(meta)
         }
@@ -687,7 +701,6 @@ pub async fn dispatch(
         }
         "profiles:delete" => {
             let _gate = runtime_update_guard().await?;
-            let previous_active = active_profile_id(profiles)?;
             let id = required_string(payload, 0, "profiles:delete id")?;
             // A 机场 feeds the running config: deleting it would leave its
             // nodes running and the next build without the provider its
@@ -699,30 +712,7 @@ pub async fn dispatch(
                     "这个订阅正用作机场，请先在详情里关闭「用作机场」再删除",
                 ));
             }
-            let deleted = profiles.delete(&id)?;
-            // The deleted document cannot be restored: re-materialize the
-            // strict fallback immediately so the process never keeps using
-            // deleted secrets.
-            if previous_active.as_deref() == deleted["meta"]["id"].as_str() {
-                let result = profile_reload_step(
-                    profiles,
-                    overrides,
-                    models,
-                    kernel,
-                    system_proxy,
-                    mihomo,
-                    &None,
-                    None,
-                )
-                .await;
-                if result.is_err() {
-                    // The deleted document cannot be restored: only the
-                    // pointer can be re-pointed (at nothing).
-                    restore_active(profiles, &None);
-                }
-                result?;
-            }
-            Ok(deleted)
+            profiles.delete(&id)
         }
         "profiles:rename" => {
             let id = required_string(payload, 0, "profiles:rename id")?;
@@ -1655,11 +1645,7 @@ pub(crate) async fn refresh_subscription(
     let fetched = profiles.fetch_from_source(id).await?;
     let _gate = runtime_update_guard().await?;
     let previous_active = active_profile_id(profiles)?;
-    let previous_document = profiles.get(id)?["document"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let meta = profiles.commit_fetched(id, fetched)?;
+    let (meta, previous_document) = profiles.commit_fetched(id, fetched)?;
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
@@ -1928,6 +1914,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_dispatch_rejects_invalid_input_and_failed_persistence() {
+        let mut f = fixtures();
+        let root = f._temp.path().join("blocked-settings");
+        std::fs::write(&root, "not a directory").unwrap();
+        f.settings = SettingsStore::new(Some(root));
+        let before = f.settings.get();
+        let invalid = call_dispatch(&f, "app-settings:set", serde_json::json!([null]))
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.parts().0, crate::error::code::INVALID_ARGUMENT);
+        let patch = serde_json::json!([{"closeToTray": false}]);
+        let error = call_dispatch(&f, "app-settings:set", patch)
+            .await
+            .unwrap_err();
+        assert_eq!(error.parts().0, crate::error::code::INTERNAL);
+        assert_eq!(f.settings.get(), before);
+    }
+
+    #[tokio::test]
     async fn settings_round_trip_through_the_dispatch() {
         let f = fixtures();
         let before = dispatch(
@@ -2068,6 +2073,75 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(meta["active"], true);
+    }
+
+    #[tokio::test]
+    async fn a_slow_inactive_import_leaves_the_runtime_queue_free_and_keeps_its_source() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::time::{timeout, Duration};
+
+        // Only the preferred route answers, and only after another runtime
+        // operation has moved the active pointer while the response is pending.
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/sub?token=private-fixture",
+            origin.local_addr().unwrap()
+        );
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = format!("http://{}", proxy.local_addr().unwrap());
+        let mut f = fixtures();
+        Arc::get_mut(&mut f.profiles).unwrap().set_fetcher(
+            crate::subscription::SubscriptionFetcher::for_testing(Arc::new(|_| vec![]), 5000, 4096)
+                .with_proxy(Arc::new(move || {
+                    let route = route.clone();
+                    Box::pin(async move { Some(route) })
+                })),
+        );
+        let import = call_dispatch(
+            &f,
+            "profiles:import-from-url",
+            serde_json::json!(["", url, false]),
+        );
+        let respond = async {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(request.contains(&url));
+            let _gate = runtime_update_guard().await.unwrap();
+            assert_eq!(f.profiles.list().unwrap(), serde_json::json!([]));
+            let chosen = f
+                .profiles
+                .import(&serde_json::json!({
+                    "name": "chosen", "document": "port: 7890\n", "activate": true
+                }))
+                .unwrap();
+            let body = "proxies: []\nrules: [MATCH,DIRECT]\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=remote.yaml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            chosen
+        };
+        let (meta, chosen) = timeout(Duration::from_secs(4), async {
+            tokio::join!(import, respond)
+        })
+        .await
+        .expect("the HTTP request must not own the runtime mutex");
+        let meta = meta.unwrap();
+        assert_eq!(meta["name"], "remote");
+        assert_eq!(meta["active"], false);
+        assert_eq!(f.profiles.get_active().unwrap()["meta"]["id"], chosen["id"]);
+        assert!(!meta.to_string().contains("private-fixture"));
+        assert_eq!(
+            f.profiles
+                .get_source_url(meta["id"].as_str().unwrap())
+                .unwrap(),
+            url
+        );
     }
 
     #[tokio::test]

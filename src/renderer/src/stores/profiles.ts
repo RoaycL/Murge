@@ -14,23 +14,27 @@ export type ProfilesStatus = 'idle' | 'loading' | 'ready' | 'error'
 export const useProfilesStore = defineStore('profiles', () => {
   const profiles = ref<ProfileMeta[]>([])
   const detail = ref<Profile | null>(null)
-  const currentId = ref<string | null>(null)
+  let listRequest = 0
   const status = ref<ProfilesStatus>('idle')
   const lastError = ref<string | null>(null)
 
   const active = computed<ProfileMeta | null>(() => profiles.value.find((meta) => meta.active) ?? null)
+  const currentId = computed(() => active.value?.id ?? null)
   const ordered = computed<ProfileMeta[]>(() =>
     [...profiles.value].sort((a, b) => a.createdAt - b.createdAt)
   )
 
   async function load(): Promise<void> {
+    const request = ++listRequest
     status.value = 'loading'
     lastError.value = null
     try {
-      profiles.value = await window.desktop.profiles.list()
-      currentId.value = profiles.value.find((meta) => meta.active)?.id ?? null
+      const items = await window.desktop.profiles.list()
+      if (request !== listRequest) return
+      profiles.value = items
       status.value = 'ready'
     } catch (error) {
+      if (request !== listRequest) return
       lastError.value = toProtocolError(error).message
       profiles.value = []
       status.value = 'error'
@@ -119,7 +123,7 @@ export const useProfilesStore = defineStore('profiles', () => {
   function clear(): void {
     profiles.value = []
     detail.value = null
-    currentId.value = null
+    ++listRequest
     status.value = 'idle'
     lastError.value = null
   }

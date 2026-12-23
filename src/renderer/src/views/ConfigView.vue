@@ -436,7 +436,7 @@ const selectedProfile = computed(() => profilesStore.profiles.find((entry) => en
           <button v-else type="button" role="menuitem" @click="closeMenu(); openProfileFile(meta.id)">{{ t('profiles.openFile') }}</button>
           <button type="button" role="menuitem" :disabled="localStore.busy || !localStore.loaded" @click="closeMenu(); toggleAirport(meta.id)">{{ isAirport(meta.id) ? t('profiles.airportMenuOff') : t('profiles.airport') }}</button>
           <button type="button" role="menuitem" @click="openRename(meta.id)">{{ t('profiles.rename') }}</button>
-          <button type="button" role="menuitem" class="danger" @click="pendingDeleteId = meta.id; closeMenu()">{{ t('common.delete') }}</button>
+          <button type="button" role="menuitem" class="danger" :disabled="meta.active" @click="pendingDeleteId = meta.id; closeMenu()">{{ t('common.delete') }}</button>
         </template>
       </template>
     </div>

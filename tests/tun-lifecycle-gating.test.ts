@@ -53,8 +53,15 @@ describe('TUN lifecycle gating', () => {
 
   it('surfaces the richest user-facing detail', () => {
     expect(tunLifecycleDetail(status({ conflictDetail: 'route modified', errorMessage: 'x' }))).toBe('route modified')
-    expect(tunLifecycleDetail(status({ errorMessage: 'enable failed' }))).toBe('enable failed')
+    expect(tunLifecycleDetail(status({ phase: 'failed', errorMessage: 'enable failed' }))).toBe('enable failed')
     expect(tunLifecycleDetail(status({ conflictDetail: null, errorMessage: null }))).toBeNull()
+  })
+
+  it('distinguishes a rolled-back enable from a routine switch-off', () => {
+    const rolledBack = status({ phase: 'configured', errorMessage: 'TUN_HOT_SWITCH_ROLLBACK_UNCONFIRMED' })
+    expect(tunLifecycleGating(rolledBack, false).showError).toBe(true)
+    expect(tunLifecycleDetail(rolledBack)).toBe('TUN 已关闭，上一次操作已回滚：TUN_HOT_SWITCH_ROLLBACK_UNCONFIRMED')
+    expect(tunLifecycleGating(status({ phase: 'configured' }), false).showError).toBe(false)
   })
 
   it('shows a safe warning while TUN remains active when public readiness is unconfirmed', () => {

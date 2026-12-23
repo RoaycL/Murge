@@ -15,16 +15,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// The pinned manifest, embedded at build time (single source of truth).
 #[allow(dead_code)] // re-exported for diagnostics/tests
 pub const MIHOMO_ASSETS_JSON: &str = include_str!("../../resources/mihomo-assets.json");
 
-static MANIFEST: once_cell::sync::Lazy<Value> = once_cell::sync::Lazy::new(|| {
-    serde_json::from_str(MIHOMO_ASSETS_JSON).expect("mihomo-assets.json parses")
-});
+static MANIFEST: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(MIHOMO_ASSETS_JSON).expect("mihomo-assets.json parses"));
 
 /// The pinned bundled mihomo build (resources/mihomo-assets.json `version`).
 pub fn mihomo_version() -> String {

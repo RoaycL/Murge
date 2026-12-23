@@ -4,11 +4,8 @@ import { ProtocolError, ProtocolErrorCode } from '../protocol-errors'
 import { logLevelSchema } from './log-level'
 
 /**
- * Runtime validation for every renderer-to-main profile IPC argument.
- *
- * These schemas run in the trusted main process. Unknown keys are rejected
- * (`.strict()`) and secret material is never accepted as a distinct key — a
- * renderer cannot smuggle credentials in as a separate field (see `parseImportRequest`).
+ * Test-side reference for profile IPC arguments. The Rust handlers enforce
+ * the live Tauri contract; these schemas do not guard the IPC boundary.
  */
 
 function invalid(message: string): ProtocolError {

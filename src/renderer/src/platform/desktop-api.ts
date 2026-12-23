@@ -74,6 +74,11 @@ export function createDesktopApi(): DesktopApi {
       stop: () => invoke(IPC.kernelStop),
       onStatus: (listener) => listen(IPC.kernelStatusEvent, listener)
     },
+    coreRecovery: {
+      getInstallFailure: () => invoke(IPC.coreRecoveryGetInstallFailure),
+      retry: () => invoke(IPC.coreRecoveryRetry),
+      repair: () => invoke(IPC.coreRecoveryRepair)
+    },
     kernelManager: {
       getState: () => invoke(IPC.kernelManagerGetState),
       setEnabled: (enabled) => invoke(IPC.kernelManagerSetEnabled, enabled),

@@ -184,6 +184,7 @@ impl PrivilegedKernelGateway {
                 let mut failed = stopped_status();
                 failed["phase"] = json!("failed");
                 failed["lastError"] = json!(error.extract_message());
+                failed["repairable"] = json!(crate::core_recovery::is_service_fault(&error));
                 self.set_status(failed);
                 Err(error)
             }
@@ -338,7 +339,14 @@ impl PrivilegedKernelGateway {
             // A service reporting the child exited does not clear the client's
             // session; without this the recovery start is refused locally.
             self.client.forget_owned_session();
-            self.mark_failed("Privileged mihomo exited unexpectedly");
+            let detail = response
+                .validation_message
+                .as_deref()
+                .and_then(core_failure_summary);
+            self.mark_failed(&match detail {
+                Some(detail) => format!("内核意外退出\nmihomo: {detail}"),
+                None => "内核意外退出".to_string(),
+            });
             return Ok(false);
         }
         Ok(live)
@@ -434,7 +442,7 @@ impl PrivilegedKernelGateway {
             }
             tokio::time::sleep(Duration::from_millis(self.options.poll_ms)).await;
         }
-        let mut message = format!("privileged mihomo did not become ready: {last_failure}");
+        let mut message = format!("内核在限定时间内没有就绪：{last_failure}");
         // The core is alive but silent on its controller; its own log says
         // why (a failed listen, a stalled download, a config error).
         if let Ok(output) = self.client.core_output().await {
@@ -670,6 +678,8 @@ fn is_release_tag(value: &str) -> bool {
 /// user acts or the window passes.
 pub const CRASH_LOOP_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub const MAX_AUTO_RESTARTS: usize = 3;
+/// The `on_error` step of a paused automatic restart.
+pub const CRASH_LOOP_STEP: &str = "crash loop";
 /// Consecutive ticks with an unreachable service AND a dead controller before
 /// the core is declared lost: an SCM service restart takes several seconds.
 pub const UNREACHABLE_TICKS: usize = 3;
@@ -764,7 +774,7 @@ impl PrivilegedExitMonitor {
                 self.unreachable_streak.store(0, Ordering::SeqCst);
                 self.deps
                     .kernel
-                    .declare_lost("Privileged service stopped and its mihomo core is gone")
+                    .declare_lost("核心服务已停止，内核随之退出")
                     .await
             }
             Err(error) => {
@@ -793,7 +803,7 @@ impl PrivilegedExitMonitor {
             (self.deps.cancel_intent_recovery)();
             (self.deps.on_error)(
                 "core exited repeatedly; automatic restart paused",
-                "crash loop",
+                CRASH_LOOP_STEP,
             );
             return;
         }
@@ -1161,8 +1171,11 @@ mod tests {
         });
         let (gateway, _) = gateway(transport, 0, "stable");
         let message = gateway.start().await.unwrap_err().extract_message();
-        assert!(message.contains("重新运行安装包"), "{message}");
+        assert!(message.contains("修复核心服务"), "{message}");
         assert!(message.contains("digest mismatch"), "{message}");
+        let status = gateway.get_status();
+        assert_eq!(status["phase"], "failed");
+        assert_eq!(status["repairable"], true);
     }
 
     #[tokio::test]
@@ -1207,7 +1220,7 @@ mod tests {
         let error = gateway.start().await.unwrap_err();
         assert_eq!(error.parts().0, code::KERNEL_START_TIMEOUT);
         let message = error.extract_message();
-        assert!(message.contains("did not become ready: controller unreachable"));
+        assert!(message.contains("内核在限定时间内没有就绪：controller unreachable"));
         assert!(message.ends_with("\nmihomo: External controller listen error: bind: forbidden"));
     }
 

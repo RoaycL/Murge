@@ -195,7 +195,22 @@ pub fn elevation_launcher(inner: &str) -> String {
 
 #[cfg(windows)]
 async fn run_elevated(inner: &str) -> Result<(), String> {
-    let launcher = crate::updates::encode_powershell(&elevation_launcher(inner));
+    match run_powershell(&elevation_launcher(inner)).await? {
+        Some(0) => Ok(()),
+        Some(1223) => Err("已取消管理员授权，未更改 Windows 转发设置".into()),
+        Some(3) => Err("未找到可转发的网卡，请先开启 TUN 模式".into()),
+        code => Err(format!(
+            "设置 Windows 转发失败（退出码 {}）",
+            code.map(|value| value.to_string())
+                .unwrap_or_else(|| "未知".into())
+        )),
+    }
+}
+
+/// Run an unelevated launcher script hidden and return its exit code.
+#[cfg(windows)]
+pub(crate) async fn run_powershell(script: &str) -> Result<Option<i32>, String> {
+    let launcher = crate::updates::encode_powershell(script);
     let status = tokio::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -212,16 +227,12 @@ async fn run_elevated(inner: &str) -> Result<(), String> {
         .status()
         .await
         .map_err(|error| format!("无法启动 PowerShell：{error}"))?;
-    match status.code() {
-        Some(0) => Ok(()),
-        Some(1223) => Err("已取消管理员授权，未更改 Windows 转发设置".into()),
-        Some(3) => Err("未找到可转发的网卡，请先开启 TUN 模式".into()),
-        code => Err(format!(
-            "设置 Windows 转发失败（退出码 {}）",
-            code.map(|value| value.to_string())
-                .unwrap_or_else(|| "未知".into())
-        )),
-    }
+    Ok(status.code())
+}
+
+#[cfg(not(windows))]
+pub(crate) async fn run_powershell(_script: &str) -> Result<Option<i32>, String> {
+    Err("仅 Windows 支持 PowerShell".into())
 }
 
 #[cfg(not(windows))]

@@ -17,6 +17,7 @@ mod backup;
 mod bandwidth;
 mod brand;
 mod client_hardening;
+mod core_recovery;
 mod crash;
 mod diagnostics;
 mod enhancements;
@@ -1186,6 +1187,8 @@ fn start_privileged_monitor(
     let tun_handle = handle.clone();
     let proxy_handle = handle.clone();
     let settings_handle = handle.clone();
+    let notice_handle = handle.clone();
+    let notice_kernel = kernel.clone();
     let deps = privileged_kernel::ExitMonitorDeps {
         kernel: kernel.clone(),
         handle_host_exit: std::sync::Arc::new(move || {
@@ -1261,8 +1264,16 @@ fn start_privileged_monitor(
             })
         }),
         is_suspended: std::sync::Arc::new(lifecycle::is_quitting),
-        on_error: std::sync::Arc::new(|message, step| {
-            crate::diag!("[kernel] privileged core exit {step}: {message}")
+        on_error: std::sync::Arc::new(move |message, step| {
+            crate::diag!("[kernel] privileged core exit {step}: {message}");
+            // Automatic restarts are over; only the user can go on.
+            if step == privileged_kernel::CRASH_LOOP_STEP {
+                let reason = notice_kernel.get_status()["lastError"]
+                    .as_str()
+                    .unwrap_or(message)
+                    .to_string();
+                core_recovery::notify_failure(&notice_handle, &reason);
+            }
         }),
         now_ms: std::sync::Arc::new(|| usage::epoch_millis_now().max(0) as u64),
     };

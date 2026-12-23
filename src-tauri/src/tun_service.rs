@@ -332,12 +332,12 @@ fn open_failure(os_error: Option<i32>) -> &'static str {
         // ERROR_FILE_NOT_FOUND: nobody serves the pipe.
         Some(2) => {
             "核心服务没有运行。它可能刚刚启动失败，或被安全软件、系统优化工具禁用；\
-             请重启电脑，仍未恢复时以管理员身份重新运行安装包修复"
+             请点击“修复核心服务”，仍未恢复时重启电脑再试"
         }
         // ERROR_ACCESS_DENIED: the pipe only admits the installing account.
         Some(5) => {
-            "核心服务拒绝了当前 Windows 账户。服务只允许安装时的账户使用，\
-             请在当前账户下重新运行安装包"
+            "核心服务拒绝了当前 Windows 账户。服务只允许安装时的账户使用；\
+             点击“修复核心服务”可改为当前账户使用"
         }
         _ => "TUN service is unavailable",
     }
@@ -470,7 +470,7 @@ fn reason(response: &TunServiceResponse) -> String {
             "内核文件无法使用，可能被安全软件隔离或拦截。请将本应用加入信任列表后重试"
         }
         Some(CLIENT_REJECTED) => {
-            "核心服务与当前程序不匹配（程序文件被替换或更新未完成）。请重新运行安装包修复"
+            "核心服务与当前程序不匹配（程序文件被替换或更新未完成）。请点击“修复核心服务”"
         }
         Some("REQUEST_REJECTED") => "核心服务拒绝了这份配置",
         Some("OWNERSHIP_CONFLICT") => "核心服务无法确认上次运行的内核是否已退出。请重启电脑后重试",
@@ -678,7 +678,7 @@ impl TunServiceClient {
             return Err(fail(code::TUN_SERVICE_CONFLICT, reason(&response)));
         }
         if response.error_code.as_deref() == Some(CLIENT_REJECTED) {
-            return Err(fail(code::KERNEL_SPAWN_FAILED, reason(&response)));
+            return Err(fail(code::TUN_SERVICE_CONFLICT, reason(&response)));
         }
         match (
             response.outcome.as_str(),

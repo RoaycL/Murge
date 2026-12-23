@@ -60,7 +60,8 @@ func runInstallerCommand(operation string, bootstrapDirectory string) error {
 		if err != nil {
 			return err
 		}
-		return installOrUpgradeService(template, bootstrapDirectory, serviceHome, stateDirectory, allowedSID)
+		return recordInstallResult(bootstrapDirectory,
+			installOrUpgradeService(template, bootstrapDirectory, serviceHome, stateDirectory, allowedSID))
 	case "--session-user-sid":
 		allowedSID, err := installingUserSID(token)
 		if err != nil {
@@ -117,46 +118,9 @@ func loadServiceTemplate(path string) (serviceTemplate, error) {
 }
 
 func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, serviceHome, stateDirectory, allowedSID string) error {
-	manager, err := mgr.Connect()
-	if err != nil {
-		return fmt.Errorf("connect service manager: %w", err)
-	}
-	defer manager.Disconnect()
-	existing, openErr := manager.OpenService(template.ServiceName)
-	if openErr == nil {
-		if err := stopServiceAndWait(existing, 30*time.Second); err != nil {
-			existing.Close()
-			return fmt.Errorf("stop existing service: %w", err)
-		}
-		existing.Close()
-		if ownershipRemains(stateDirectory) {
-			return errors.New("owned mihomo process remains after service stop")
-		}
-	} else if !errors.Is(openErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return fmt.Errorf("open existing service: %w", openErr)
-	}
-	// Claim and harden every product-owned component from the namespace root
-	// downward. Securing only service/state would leave a writable ancestor able
-	// to redirect or replace privileged files after the reparse-point check.
-	for _, directory := range protectedServiceDirectories(serviceHome, stateDirectory) {
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			return fmt.Errorf("create protected directory %s: %w", directory, err)
-		}
-		if err := secureStateDirectory(directory); err != nil {
-			return fmt.Errorf("secure protected directory %s: %w", directory, err)
-		}
-	}
-	// The persistent service core resolves GEOIP/GEOSITE databases under its
-	// protected state directory. Seed installer-verified copies before the first
-	// core start so bootstrap never depends on DNS/network availability.
-	if err := seedGeodata(filepath.Join(bootstrapDirectory, "..", "geodata"), stateDirectory); err != nil {
-		return err
-	}
+	// Everything that can be checked without touching the installed service is
+	// checked first: a damaged package must not stop a working one.
 	sourceExe := filepath.Join(bootstrapDirectory, "tun-service.exe")
-	serviceExe := filepath.Join(serviceHome, "tun-service.exe")
-	if err := copyFileAtomic(sourceExe, serviceExe); err != nil {
-		return fmt.Errorf("install service executable: %w", err)
-	}
 	archivePath := filepath.Clean(filepath.Join(bootstrapDirectory, "..", "bin", template.ArchiveFilename))
 	if digest, err := hashFile(archivePath); err != nil || digest != template.ArchiveSHA256 {
 		return errors.New("installer-bundled mihomo archive failed verification")
@@ -166,19 +130,75 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 	if err != nil {
 		return fmt.Errorf("hash installed GUI: %w", err)
 	}
-	config := serviceConfig{
+	configBytes, err := json.Marshal(serviceConfig{
 		ServiceName: template.ServiceName, PipeName: template.PipeName, AllowedSID: allowedSID,
 		ArchivePath: archivePath, ArchiveSHA256: template.ArchiveSHA256,
 		ArchiveInnerName: template.ArchiveInnerName, StateDirectory: stateDirectory, TrustDirectory: serviceHome,
 		AllowedClientPath: clientPath, AllowedClientSHA256: clientDigest,
-	}
-	configBytes, err := json.Marshal(config)
+	})
 	if err != nil {
 		return err
 	}
-	if err := writePrivateFile(filepath.Join(serviceHome, "service-config.json"), configBytes); err != nil {
-		return fmt.Errorf("write service config: %w", err)
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect service manager: %w", err)
 	}
+	defer manager.Disconnect()
+	serviceExe := filepath.Join(serviceHome, "tun-service.exe")
+	return replaceService(serviceReplacement{
+		Executable: serviceExe,
+		Stop: func() (bool, error) {
+			existing, err := manager.OpenService(template.ServiceName)
+			if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+				return false, nil
+			}
+			if err != nil {
+				return false, fmt.Errorf("open existing service: %w", err)
+			}
+			defer existing.Close()
+			if err := stopServiceAndWait(existing, 30*time.Second); err != nil {
+				return true, fmt.Errorf("stop existing service: %w", err)
+			}
+			if ownershipRemains(stateDirectory) {
+				return true, errors.New("owned mihomo process remains after service stop")
+			}
+			return true, nil
+		},
+		Prepare: func() error {
+			// Claim and harden every product-owned component from the namespace
+			// root downward. Securing only service/state would leave a writable
+			// ancestor able to redirect or replace privileged files after the
+			// reparse-point check.
+			for _, directory := range protectedServiceDirectories(serviceHome, stateDirectory) {
+				if err := os.MkdirAll(directory, 0700); err != nil {
+					return fmt.Errorf("create protected directory %s: %w", directory, err)
+				}
+				if err := secureStateDirectory(directory); err != nil {
+					return fmt.Errorf("secure protected directory %s: %w", directory, err)
+				}
+			}
+			// The new trust goes in before the new executable: the GUI on disk
+			// is already the new one, so a kept old service needs it as well.
+			if err := writePrivateFile(filepath.Join(serviceHome, "service-config.json"), configBytes); err != nil {
+				return fmt.Errorf("write service config: %w", err)
+			}
+			// The persistent service core resolves GEOIP/GEOSITE databases under
+			// its protected state directory. Seed installer-verified copies
+			// before the first core start so bootstrap never depends on
+			// DNS/network availability.
+			return seedGeodata(filepath.Join(bootstrapDirectory, "..", "geodata"), stateDirectory)
+		},
+		Install: func() error {
+			if err := copyFileAtomic(sourceExe, serviceExe); err != nil {
+				return fmt.Errorf("install service executable: %w", err)
+			}
+			return nil
+		},
+		Start: func() error { return registerAndStartService(manager, template, serviceExe) },
+	})
+}
+
+func registerAndStartService(manager *mgr.Mgr, template serviceTemplate, serviceExe string) error {
 	serviceConfig := privilegedServiceConfig(template)
 	service, err := manager.OpenService(template.ServiceName)
 	if err == nil {
@@ -205,7 +225,8 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 	// ends as SERVICE_STOPPED with an exit code, which Windows does not count
 	// as a crash: without this flag it would stay stopped until a reboot.
 	_ = service.SetRecoveryActionsOnNonCrashFailures(true)
-	if err := service.Start(); err != nil {
+	// A recovery action of an earlier failed attempt may have started it.
+	if err := service.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		return fmt.Errorf("start service: %w", err)
 	}
 	if err := waitForServiceRunning(service, 30*time.Second); err != nil {
@@ -391,14 +412,10 @@ func copyFileAtomic(source, destination string) error {
 	// stopped merely because the old executable still has a transient image lock.
 	var replaceErr error
 	for attempt := 0; attempt < maxAtomicReplaceAttempts; attempt++ {
-		removeErr := os.Remove(destination)
-		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			replaceErr = removeErr
-		} else {
-			replaceErr = os.Rename(temporary, destination)
-			if replaceErr == nil {
-				return nil
-			}
+		// Rename replaces an existing file, which therefore stays usable when
+		// the replacement never succeeds.
+		if replaceErr = os.Rename(temporary, destination); replaceErr == nil {
+			return nil
 		}
 		if attempt+1 < maxAtomicReplaceAttempts {
 			time.Sleep(atomicReplaceRetryInterval)

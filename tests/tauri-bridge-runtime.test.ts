@@ -71,8 +71,8 @@ describe('Tauri bridge runtime behavior', () => {
       }
     }
     const channels = Object.values(IPC)
-    expect(new Set(channels).size).toBe(173)
-    expect(invoke).toHaveBeenCalledTimes(162)
+    expect(new Set(channels).size).toBe(176)
+    expect(invoke).toHaveBeenCalledTimes(165)
     expect(listen).toHaveBeenCalledTimes(11)
     expect(invoke.mock.calls.map(([, { channel }]) => channel).sort())
       .toEqual(channels.filter((c) => !c.endsWith('-event')).sort())

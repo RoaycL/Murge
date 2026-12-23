@@ -197,6 +197,10 @@ impl PrivilegedKernelGateway {
         let stale = self.retry_service(|| self.client.reconcile()).await?;
         if owns_child(&stale.outcome) {
             self.client.stop().await?;
+        } else {
+            // The service just said it owns no core, so a session remembered
+            // from an earlier one must not refuse this start locally.
+            self.client.forget_owned_session();
         }
         let mut profile = (self.build_profile)()?;
         let (channel, specific) = (self.version_selection)();
@@ -215,7 +219,9 @@ impl PrivilegedKernelGateway {
             crate::port_reservation::listener_ports(&profile),
         )
         .await;
-        let mut owned = self.start_profile(&profile, requested.as_deref()).await?;
+        let mut owned = self
+            .start_moving_ports(&mut profile, requested.as_deref())
+            .await?;
         if !reserved_before.is_empty() {
             // Every listener, not only the ones reserved before: the WinNAT
             // restart can reserve a port that was free until now.
@@ -244,7 +250,9 @@ impl PrivilegedKernelGateway {
                         crate::port_reservation::reserved_ports_message(&still),
                     ));
                 }
-                owned = self.start_profile(&profile, requested.as_deref()).await?;
+                owned = self
+                    .start_moving_ports(&mut profile, requested.as_deref())
+                    .await?;
             }
         }
         // A port another program holds (one the service could not see or
@@ -256,31 +264,15 @@ impl PrivilegedKernelGateway {
             WaitOutcome::Ready(version) => version,
             WaitOutcome::BindConflict(ports) => {
                 self.client.stop().await?;
-                let moved = match self.options.relocate_reserved.clone() {
-                    Some(relocate) => {
-                        let conflicting = ports.clone();
-                        tokio::task::spawn_blocking(move || relocate(conflicting))
-                            .await
-                            .map_err(|error| IpcError::internal(error.to_string()))??
-                    }
-                    None => Vec::new(),
-                };
-                if moved.is_empty() {
-                    return Err(IpcError::code(
-                        code::KERNEL_SPAWN_FAILED,
-                        crate::port_reservation::ports_in_use_message(&ports),
-                    ));
-                }
-                profile = (self.build_profile)()?;
-                owned = self.start_profile(&profile, requested.as_deref()).await?;
+                self.move_ports(&mut profile, &ports).await?;
+                owned = self
+                    .start_moving_ports(&mut profile, requested.as_deref())
+                    .await?;
                 match self.wait_until_ready_or_exited().await? {
                     WaitOutcome::Ready(version) => version,
                     WaitOutcome::BindConflict(ports) => {
                         self.client.stop().await?;
-                        return Err(IpcError::code(
-                            code::KERNEL_SPAWN_FAILED,
-                            crate::port_reservation::ports_in_use_message(&ports),
-                        ));
+                        return Err(ports_in_use(&ports));
                     }
                 }
             }
@@ -377,6 +369,7 @@ impl PrivilegedKernelGateway {
         let mut last_failure = "controller did not respond".to_string();
         // None until the first look: a 401 checks right away.
         let mut last_output_check: Option<Instant> = None;
+        let mut service_lost: Option<Instant> = None;
         while Instant::now() < deadline {
             if (self.options.abort)() {
                 return Err(start_aborted());
@@ -409,7 +402,25 @@ impl PrivilegedKernelGateway {
                     }
                 }
             }
-            let response = self.client.reconcile().await?;
+            let response = match self.client.reconcile().await {
+                Ok(response) => {
+                    service_lost = None;
+                    response
+                }
+                // One missed answer (a busy host, a service being scanned)
+                // says nothing about the core that is starting.
+                Err(error)
+                    if matches!(
+                        error.parts().0,
+                        code::UPSTREAM_UNREACHABLE | code::UPSTREAM_TIMEOUT
+                    ) && service_lost.get_or_insert_with(Instant::now).elapsed()
+                        < Duration::from_millis(self.options.service_retry_ms) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(self.options.poll_ms)).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if matches!(response.outcome.as_str(), "failed" | "stopped") {
                 return Err(IpcError::code(
                     code::KERNEL_SPAWN_FAILED,
@@ -469,6 +480,48 @@ impl PrivilegedKernelGateway {
         }
     }
 
+    /// Move `ports` to free ones and rebuild the profile on them.
+    async fn move_ports(&self, profile: &mut String, ports: &[u16]) -> Result<(), IpcError> {
+        let moved = match self.options.relocate_reserved.clone() {
+            Some(relocate) => {
+                let conflicting = ports.to_vec();
+                tokio::task::spawn_blocking(move || relocate(conflicting))
+                    .await
+                    .map_err(|error| IpcError::internal(error.to_string()))??
+            }
+            None => Vec::new(),
+        };
+        if moved.is_empty() {
+            return Err(ports_in_use(ports));
+        }
+        *profile = (self.build_profile)()?;
+        Ok(())
+    }
+
+    /// Start the core; when the service cannot free a listener port (its owner
+    /// is protected or respawned by a supervisor), move it and start once more.
+    async fn start_moving_ports(
+        &self,
+        profile: &mut String,
+        version: Option<&str>,
+    ) -> Result<TunOwnedSession, IpcError> {
+        let error = match self.start_profile(profile, version).await {
+            Ok(owned) => return Ok(owned),
+            Err(error) => error,
+        };
+        let ports = blocked_ports(&error);
+        if ports.is_empty() {
+            return Err(error);
+        }
+        self.move_ports(profile, &ports).await?;
+        match self.start_profile(profile, version).await {
+            Err(error) if !blocked_ports(&error).is_empty() => {
+                Err(ports_in_use(&blocked_ports(&error)))
+            }
+            result => result,
+        }
+    }
+
     /// Recover the ambiguous "service started the child but the reply was
     /// lost" case by reconciling ownership before retrying: a blind second
     /// start would turn a successful first start into a conflict.
@@ -512,6 +565,31 @@ enum WaitOutcome {
     Ready(Option<String>),
     /// mihomo is running but could not listen on these ports.
     BindConflict(Vec<u16>),
+}
+
+fn ports_in_use(ports: &[u16]) -> IpcError {
+    IpcError::code(
+        code::KERNEL_SPAWN_FAILED,
+        crate::port_reservation::ports_in_use_message(ports),
+    )
+}
+
+/// The ports of the service's `listener ports 7890,9090 remain owned by ...`
+/// refusal; empty for every other error.
+fn blocked_ports(error: &IpcError) -> Vec<u16> {
+    let (error_code, message) = error.parts();
+    if error_code != crate::tun_service::LISTENER_PORTS_IN_USE {
+        return Vec::new();
+    }
+    message
+        .strip_prefix("listener ports ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .map(|list| {
+            list.split(',')
+                .filter_map(|port| port.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `listen tcp 127.0.0.1:9090: bind: ...` lines of mihomo's output → ports.
@@ -985,6 +1063,106 @@ mod tests {
             "last line"
         );
         assert_eq!(core_failure_summary("  \n"), None);
+    }
+
+    /// Moves whatever it is given and rebuilds the profile on 7950.
+    fn moving_gateway(transport: ScriptedTransport, movable: bool) -> PrivilegedKernelGateway {
+        let moved = Arc::new(Mutex::new(false));
+        let built = moved.clone();
+        PrivilegedKernelGateway::new(
+            Arc::new(TunServiceClient::new(Box::new(transport))),
+            Arc::new(move || {
+                let port = if *built.lock().unwrap() { 7950 } else { 7890 };
+                Ok(format!("mixed-port: {port}\n"))
+            }),
+            Arc::new(|| Box::pin(async { Ok(Some("v1.19.30".to_string())) })),
+            Arc::new(|| true),
+            Arc::new(|| ("stable".to_string(), None)),
+            PrivilegedKernelOptions {
+                poll_ms: 1,
+                relocate_reserved: Some(Arc::new(move |ports| {
+                    assert_eq!(ports, vec![7890]);
+                    *moved.lock().unwrap() = movable;
+                    Ok(if movable {
+                        vec![(7890, 7950)]
+                    } else {
+                        Vec::new()
+                    })
+                })),
+                ..PrivilegedKernelOptions::default()
+            },
+        )
+    }
+
+    fn refuse_ports(transport: &ScriptedTransport) {
+        transport.push(|request| Ok(reply(request, "stopped", None, None)));
+        transport.push(|request| {
+            assert_eq!(request["operation"], "start");
+            let mut value = reply(request, "failed", None, None);
+            value["errorCode"] = json!("LISTENER_PORTS_IN_USE");
+            value["validationMessage"] = json!("listener ports 7890 remain owned by process 5006");
+            Ok(value)
+        });
+    }
+
+    #[tokio::test]
+    async fn a_port_the_service_cannot_free_is_moved() {
+        let transport = ScriptedTransport::default();
+        refuse_ports(&transport);
+        transport.push(|request| {
+            assert!(request["profile"].as_str().unwrap().contains("7950"));
+            Ok(reply(
+                request,
+                "running",
+                request["sessionId"].as_str(),
+                Some(654),
+            ))
+        });
+        let status = moving_gateway(transport, true).start().await.unwrap();
+        assert_eq!(status["phase"], "running");
+        assert_eq!(status["pid"], 654);
+    }
+
+    #[tokio::test]
+    async fn an_immovable_busy_port_names_the_port() {
+        let transport = ScriptedTransport::default();
+        refuse_ports(&transport);
+        let error = moving_gateway(transport, false).start().await.unwrap_err();
+        assert_eq!(error.parts().0, code::KERNEL_SPAWN_FAILED);
+        assert!(error
+            .extract_message()
+            .contains("端口 7890 已被其他程序占用"));
+    }
+
+    #[tokio::test]
+    async fn one_missed_liveness_answer_does_not_fail_a_start() {
+        let transport = ScriptedTransport::default();
+        transport.push(|request| Ok(reply(request, "stopped", None, None)));
+        running(&transport);
+        transport.push(|_| {
+            Err(IpcError::code(
+                code::UPSTREAM_UNREACHABLE,
+                "TUN service is unavailable",
+            ))
+        });
+        let (gateway, probes) = gateway(transport, 1, "stable");
+        assert_eq!(gateway.start().await.unwrap()["phase"], "running");
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_client_is_told_to_repair_the_installation() {
+        let transport = ScriptedTransport::default();
+        transport.push(|request| {
+            let mut value = reply(request, "failed", None, None);
+            value["errorCode"] = json!("CLIENT_REJECTED");
+            value["validationMessage"] = json!("pipe client executable digest mismatch");
+            Ok(value)
+        });
+        let (gateway, _) = gateway(transport, 0, "stable");
+        let message = gateway.start().await.unwrap_err().extract_message();
+        assert!(message.contains("重新运行安装包"), "{message}");
+        assert!(message.contains("digest mismatch"), "{message}");
     }
 
     #[tokio::test]

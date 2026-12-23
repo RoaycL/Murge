@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -22,13 +23,13 @@ func (store fileOwnershipStore) Read() (*ownedProcess, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&owned); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errOwnershipCorrupt, err)
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errOwnershipCorrupt, err)
 	}
 	if !uuidPattern.MatchString(owned.SessionID) || owned.PID <= 0 {
-		return nil, errors.New("invalid ownership record")
+		return nil, fmt.Errorf("%w: invalid fields", errOwnershipCorrupt)
 	}
 	return &owned, nil
 }
@@ -59,7 +60,7 @@ func (store fileOwnershipStore) Write(owned ownedProcess) error {
 		_ = os.Remove(temporary)
 		return closeErr
 	}
-	return os.Rename(temporary, store.path)
+	return renameWithRetry(temporary, store.path)
 }
 
 func (store fileOwnershipStore) Clear() error {
@@ -76,4 +77,18 @@ func (store fileOwnershipStore) Clear() error {
 
 func ownershipStoreFor(directory string) fileOwnershipStore {
 	return fileOwnershipStore{path: filepath.Join(directory, "ownership.json")}
+}
+
+// staleOwnership decides whether a record left behind by a STOPPED service may
+// be discarded. The service's job object kills its core when the service ends,
+// so only a process that is still verifiably our core keeps the record.
+func staleOwnership(record *ownedProcess, readErr error, isOurCore func(pid int) (bool, error)) bool {
+	if errors.Is(readErr, errOwnershipCorrupt) {
+		return true
+	}
+	if readErr != nil || record == nil {
+		return false
+	}
+	ours, err := isOurCore(record.PID)
+	return err == nil && !ours
 }

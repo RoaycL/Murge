@@ -157,6 +157,26 @@ var forwardingActions = map[string]bool{
 	"lan-proxy-on": true, "lan-proxy-off": true,
 }
 
+// rejectionResponse answers a request the service refuses to run. Closing the
+// pipe without a word looks to the client exactly like a missing service. Nil
+// when the request id cannot be recovered (then nothing can be answered).
+func rejectionResponse(data []byte, code string, reason error) *serviceResponse {
+	var envelope struct {
+		RequestID string `json:"requestId"`
+	}
+	if json.Unmarshal(data, &envelope) != nil || validateUint64(envelope.RequestID) != nil {
+		return nil
+	}
+	message := reason.Error()
+	if len(message) > 1024 {
+		message = strings.ToValidUTF8(message[:1024], "")
+	}
+	return &serviceResponse{
+		ProtocolVersion: protocolVersion, RequestID: envelope.RequestID,
+		Outcome: "failed", ErrorCode: &code, ValidationMessage: &message,
+	}
+}
+
 func ensureJSONEOF(decoder *json.Decoder) error {
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {

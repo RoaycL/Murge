@@ -12,6 +12,16 @@ type listenerOwner struct {
 	Ports []int
 }
 
+// listenerPortsBlockedError: the ports still have an owner this service could
+// not remove (a protected process, or one its supervisor respawns). The client
+// recognizes the code and moves exactly these ports.
+type listenerPortsBlockedError struct {
+	Ports  []int
+	detail string
+}
+
+func (blocked *listenerPortsBlockedError) Error() string { return blocked.detail }
+
 type listenerProcessAdapter interface {
 	Inspect([]int) ([]listenerOwner, error)
 	Terminate(int) error
@@ -57,6 +67,7 @@ func reclaimListenerPorts(ports []int, ownPID int, adapter listenerProcessAdapte
 	}
 	var blockedPorts []string
 	var blockedPIDs []string
+	var stillOwned []int
 	for _, owner := range owners {
 		if owner.PID == ownPID {
 			continue
@@ -64,6 +75,7 @@ func reclaimListenerPorts(ports []int, ownPID int, adapter listenerProcessAdapte
 		blockedPIDs = append(blockedPIDs, strconv.Itoa(owner.PID))
 		for _, port := range owner.Ports {
 			blockedPorts = append(blockedPorts, strconv.Itoa(port))
+			stillOwned = append(stillOwned, port)
 		}
 	}
 	if len(blockedPIDs) == 0 {
@@ -73,8 +85,11 @@ func reclaimListenerPorts(ports []int, ownPID int, adapter listenerProcessAdapte
 	if lastTerminationError != nil {
 		detail = ": " + lastTerminationError.Error()
 	}
-	return fmt.Errorf("listener ports %s remain owned by process %s%s",
-		strings.Join(uniqueStrings(blockedPorts), ","), strings.Join(uniqueStrings(blockedPIDs), ","), detail)
+	return &listenerPortsBlockedError{
+		Ports: uniqueListenerPorts(stillOwned),
+		detail: fmt.Sprintf("listener ports %s remain owned by process %s%s",
+			strings.Join(uniqueStrings(blockedPorts), ","), strings.Join(uniqueStrings(blockedPIDs), ","), detail),
+	}
 }
 
 func uniqueListenerPorts(ports []int) []int {

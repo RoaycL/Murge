@@ -408,9 +408,23 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 		}
 	}
 	digest, coreIdentity, err := hashFileWithIdentity(corePath)
-	if err != nil || digest != coreDigest {
-		return 0, errors.New("extracted mihomo integrity check failed")
+	if version == "" && (err != nil || digest != coreDigest) {
+		// An antivirus removed or altered the extracted core. The packaged
+		// archive is still pinned by digest, so extract it once more. (A
+		// downloaded version repairs itself in versionCore.)
+		if _, _, restoreErr := prepareCore(runtime.config); restoreErr != nil {
+			return 0, fmt.Errorf("%w: %v", errCoreUnavailable, restoreErr)
+		}
+		digest, coreIdentity, err = hashFileWithIdentity(corePath)
 	}
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", errCoreUnavailable, err)
+	}
+	if digest != coreDigest {
+		return 0, fmt.Errorf("%w: integrity check failed", errCoreUnavailable)
+	}
+	// mihomo downloads a missing database before it opens its controller.
+	restoreMissingGeodata(filepath.Join(filepath.Dir(runtime.config.ArchivePath), "..", "geodata"), runtime.config.StateDirectory)
 	listenerPorts, err := listenerPortsFromProfile(profile)
 	if err != nil {
 		return 0, err
@@ -435,7 +449,10 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 	// Port takeover must run inside this LocalSystem service and immediately
 	// precede process creation. The desktop client cannot terminate an elevated
 	// competing core and must never attempt to.
-	if err := reclaimWindowsListenerPorts(listenerPorts); err != nil {
+	// Failing to look at the ports is not fatal: mihomo logs a listener it
+	// cannot open, and the client then moves that port.
+	var blocked *listenerPortsBlockedError
+	if err := reclaimWindowsListenerPorts(listenerPorts); errors.As(err, &blocked) {
 		_ = os.Remove(profilePath)
 		return 0, fmt.Errorf("reclaim listener ports: %w", err)
 	}
@@ -448,7 +465,7 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 	}
 	if err := command.Start(); err != nil {
 		_ = os.Remove(profilePath)
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", errCoreUnavailable, err)
 	}
 	processHandle, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(command.Process.Pid))
 	if err != nil || windows.AssignProcessToJobObject(runtime.job, processHandle) != nil {
@@ -633,6 +650,11 @@ func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
+		// Our own child always grants these rights; a protected system process
+		// that got the recorded PID does not.
+		if ours, pathErr := processRunsFrom(pid, runtime.config.StateDirectory); pathErr == nil && !ours {
+			return false, errOwnedPIDReused
+		}
 		return false, err
 	}
 	defer windows.CloseHandle(handle)
@@ -663,6 +685,10 @@ func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {
 	}
 	observedPath := windows.UTF16ToString(buffer[:size])
 	if !strings.EqualFold(filepath.Clean(observedPath), filepath.Clean(runtime.corePath)) {
+		// Every core this service ever starts lives below the state directory.
+		if !pathBelow(observedPath, runtime.config.StateDirectory) {
+			return false, errOwnedPIDReused
+		}
 		return false, errors.New("owned PID executable path mismatch")
 	}
 	identity, err := fileIdentityForPath(observedPath)
@@ -699,4 +725,44 @@ func safeWindowsEnvironment() []string {
 		}
 	}
 	return result
+}
+
+// processRunsFrom reports whether a live process with this PID runs an
+// executable below directory. A PID without a process is not ours.
+func processRunsFrom(pid int, directory string) (bool, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(handle)
+	buffer := make([]uint16, 32768)
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+		return false, err
+	}
+	return pathBelow(windows.UTF16ToString(buffer[:size]), directory), nil
+}
+
+func pathBelow(path, directory string) bool {
+	prefix := strings.ToLower(filepath.Clean(directory)) + string(filepath.Separator)
+	return strings.HasPrefix(strings.ToLower(filepath.Clean(path)), prefix)
+}
+
+// restoreMissingGeodata copies back packaged databases that vanished or were
+// truncated since installation. Best effort: existing files are never touched.
+func restoreMissingGeodata(sourceDirectory, stateDirectory string) {
+	for _, name := range geodataSeedNames {
+		target := filepath.Join(stateDirectory, name)
+		if info, err := os.Lstat(target); err == nil && info.Size() > 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		source := filepath.Join(sourceDirectory, name)
+		if info, err := os.Lstat(source); err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			continue
+		}
+		_ = copyFileAtomic(source, target)
+	}
 }

@@ -21,6 +21,10 @@ import (
 // Real caches are never replaced.
 type mrsCacheSeeder func(target, behavior string) error
 
+// maxMRSSeedingTime bounds all conversions together: each one runs the core
+// once, and the client only waits a limited time for a start.
+const maxMRSSeedingTime = 30 * time.Second
+
 func seedMissingProviderCaches(profile, stateDirectory string, seedMRS mrsCacheSeeder) ([]string, error) {
 	var document map[string]any
 	if err := yaml.Unmarshal([]byte(profile), &document); err != nil {
@@ -30,6 +34,7 @@ func seedMissingProviderCaches(profile, stateDirectory string, seedMRS mrsCacheS
 		return nil, err
 	}
 	seeded := make([]string, 0)
+	mrsDeadline := time.Now().Add(maxMRSSeedingTime)
 	for _, section := range providerSections {
 		entries, ok := document[section].(map[string]any)
 		if !ok {
@@ -55,15 +60,19 @@ func seedMissingProviderCaches(profile, stateDirectory string, seedMRS mrsCacheS
 			}
 			format := strings.ToLower(stringValue(entry, "format"))
 			if format == "mrs" || strings.EqualFold(filepath.Ext(target), ".mrs") {
-				if seedMRS == nil {
-					// Unit callers without a pinned core cannot safely fabricate MRS.
+				// Without a seeder, or once a slow host used up the budget, the
+				// provider simply starts without a cache.
+				if seedMRS == nil || time.Now().After(mrsDeadline) {
 					continue
 				}
 				if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 					return nil, err
 				}
+				// Seeding only makes a cold start faster. mihomo itself logs an
+				// unusable rule provider and keeps running, so a conversion
+				// failure must not stop the whole core.
 				if err := seedMRS(target, strings.ToLower(stringValue(entry, "behavior"))); err != nil {
-					return nil, err
+					continue
 				}
 				seeded = append(seeded, path)
 				continue
@@ -112,6 +121,8 @@ var (
 	errProviderMRSConvert        = errors.New("provider MRS conversion failed")
 	errProviderMRSConvertTimeout = errors.New("provider MRS conversion timed out")
 	errConfigInvalid             = errors.New("mihomo config validation failed")
+	errCoreUnavailable           = errors.New("mihomo core file is unavailable")
+	errOwnershipConflict         = errors.New("owned process cannot be verified")
 )
 
 type providerContent struct {
@@ -123,7 +134,14 @@ type providerContent struct {
 }
 
 func providerErrorCode(err error) string {
+	var blocked *listenerPortsBlockedError
 	switch {
+	case errors.As(err, &blocked):
+		return "LISTENER_PORTS_IN_USE"
+	case errors.Is(err, errCoreUnavailable):
+		return "CORE_UNAVAILABLE"
+	case errors.Is(err, errOwnershipConflict):
+		return "OWNERSHIP_CONFLICT"
 	case errors.Is(err, errProviderNotFound):
 		return "PROVIDER_NOT_FOUND"
 	case errors.Is(err, errProviderCacheMissing):

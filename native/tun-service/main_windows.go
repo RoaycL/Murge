@@ -18,6 +18,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 )
 
 type windowsService struct {
@@ -114,6 +115,12 @@ func (service *windowsService) initialize() error {
 func (service *windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 	if err := service.initialize(); err != nil {
+		// The only trace of a service that cannot start: the Windows
+		// Application log, readable without administrator rights.
+		if log, logErr := eventlog.Open(service.config.ServiceName); logErr == nil {
+			_ = log.Error(1, "service startup failed: "+err.Error())
+			_ = log.Close()
+		}
 		return true, 1
 	}
 	go service.serve()
@@ -158,6 +165,12 @@ func (service *windowsService) handleConnection(connection net.Conn) {
 	// a partial request or by refusing the response.
 	_ = connection.SetReadDeadline(time.Now().Add(15 * time.Second))
 	if err := service.verifyClient(connection); err != nil {
+		// Only a routine-sized request is read from an unverified client, and
+		// nothing in it is executed: it just learns why it was refused.
+		data, readErr := bufio.NewReader(io.LimitReader(connection, maxRejectedRequestBytes)).ReadBytes('\n')
+		if readErr == nil {
+			respond(connection, rejectionResponse(data, "CLIENT_REJECTED", err))
+		}
 		return
 	}
 	// ReadBytes grows only for the uncommon large profile request. Routine
@@ -170,12 +183,22 @@ func (service *windowsService) handleConnection(connection net.Conn) {
 	}
 	request, err := decodeRequest(data[:len(data)-1])
 	if err != nil {
+		respond(connection, rejectionResponse(data, "REQUEST_REJECTED", err))
 		return
 	}
 	response := service.manager.Handle(request)
+	respond(connection, &response)
+}
+
+// maxRejectedRequestBytes covers every request without a profile.
+const maxRejectedRequestBytes = 4 * 1024
+
+func respond(connection net.Conn, response *serviceResponse) {
+	if response == nil {
+		return
+	}
 	_ = connection.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	encoder := json.NewEncoder(connection)
-	_ = encoder.Encode(response)
+	_ = json.NewEncoder(connection).Encode(response)
 }
 
 // clientIdentityCache pins the verified digest of the allowed client to the

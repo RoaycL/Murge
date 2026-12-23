@@ -1,6 +1,9 @@
 package main
 
-import "os"
+import (
+	"os"
+	"time"
+)
 
 func writePrivateFile(path string, data []byte) error {
 	temporary := path + ".tmp"
@@ -21,6 +24,19 @@ func writePrivateFile(path string, data []byte) error {
 		_ = os.Remove(temporary)
 		return closeErr
 	}
-	_ = os.Remove(path)
-	return os.Rename(temporary, path)
+	return renameWithRetry(temporary, path)
+}
+
+// renameWithRetry replaces path, absorbing the short sharing violations an
+// antivirus scan or backup reader causes on Windows right after a write.
+func renameWithRetry(temporary, path string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = os.Rename(temporary, path); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+	}
+	_ = os.Remove(temporary)
+	return err
 }

@@ -7,7 +7,14 @@ import (
 	"time"
 )
 
-var errOwnedProcessExited = errors.New("owned mihomo process exited")
+var (
+	errOwnedProcessExited = errors.New("owned mihomo process exited")
+	// errOwnedPIDReused: the recorded PID now belongs to an unrelated program,
+	// so the recorded core is gone (power loss or a crash, then PID reuse).
+	errOwnedPIDReused = errors.New("owned PID was reused by another program")
+	// errOwnershipCorrupt: the record exists but cannot be parsed.
+	errOwnershipCorrupt = errors.New("ownership record is corrupt")
+)
 
 type ownedProcess struct {
 	SessionID string `json:"sessionId"`
@@ -300,6 +307,12 @@ func (manager *sessionManager) status(response *serviceResponse) {
 
 func (manager *sessionManager) reconcile(response *serviceResponse) error {
 	recorded, err := manager.readStoreResilient()
+	if errors.Is(err, errOwnershipCorrupt) && manager.owned == nil {
+		// This run started no core, and a previous run's core died with that
+		// service (kill-on-close job object). The record names nothing that
+		// could be adopted, so it must not block every later start.
+		recorded, err = nil, manager.store.Clear()
+	}
 	if err != nil {
 		manager.blocked = true
 		response.Outcome = "failed"
@@ -314,6 +327,9 @@ func (manager *sessionManager) reconcile(response *serviceResponse) error {
 		return nil
 	}
 	live, err := manager.runtime.Inspect(recorded.PID)
+	if errors.Is(err, errOwnedPIDReused) {
+		live, err = false, nil
+	}
 	if err != nil {
 		if errors.Is(err, errOwnedProcessExited) {
 			if clearErr := manager.store.Clear(); clearErr != nil {
@@ -332,7 +348,7 @@ func (manager *sessionManager) reconcile(response *serviceResponse) error {
 		response.Outcome = "conflict"
 		response.SessionID = &recorded.SessionID
 		response.PID = &recorded.PID
-		return err
+		return fmt.Errorf("%w: %v", errOwnershipConflict, err)
 	}
 	if !live {
 		if err := manager.store.Clear(); err != nil {

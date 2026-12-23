@@ -129,7 +129,7 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 			return fmt.Errorf("stop existing service: %w", err)
 		}
 		existing.Close()
-		if _, err := os.Stat(filepath.Join(stateDirectory, "ownership.json")); err == nil {
+		if ownershipRemains(stateDirectory) {
 			return errors.New("owned mihomo process remains after service stop")
 		}
 	} else if !errors.Is(openErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -198,8 +198,13 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 	_ = service.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
 		{Type: mgr.NoAction},
 	}, 24*60*60)
+	// A failed startup (a file briefly locked by an antivirus scan at boot)
+	// ends as SERVICE_STOPPED with an exit code, which Windows does not count
+	// as a crash: without this flag it would stay stopped until a reboot.
+	_ = service.SetRecoveryActionsOnNonCrashFailures(true)
 	if err := service.Start(); err != nil {
 		return fmt.Errorf("start service: %w", err)
 	}
@@ -207,6 +212,20 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 		return fmt.Errorf("wait for service startup: %w", err)
 	}
 	return nil
+}
+
+// ownershipRemains discards a stale record of the stopped service (left by a
+// power loss) and reports whether a live core still owns one.
+func ownershipRemains(stateDirectory string) bool {
+	store := ownershipStoreFor(stateDirectory)
+	if _, err := os.Lstat(store.path); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	record, err := store.Read()
+	stale := staleOwnership(record, err, func(pid int) (bool, error) {
+		return processRunsFrom(pid, stateDirectory)
+	})
+	return !stale || store.Clear() != nil
 }
 
 func privilegedServiceConfig(template serviceTemplate) mgr.Config {
@@ -262,7 +281,7 @@ func uninstallService(template serviceTemplate, root, stateDirectory string) err
 			service.Close()
 			return err
 		}
-		if _, err := os.Stat(filepath.Join(stateDirectory, "ownership.json")); err == nil {
+		if ownershipRemains(stateDirectory) {
 			service.Close()
 			return errors.New("refusing uninstall while mihomo ownership remains")
 		}

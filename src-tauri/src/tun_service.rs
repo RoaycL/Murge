@@ -322,6 +322,27 @@ pub trait TunServiceTransport: Send + Sync {
     fn request(&self, message: Value, timeout_ms: u64) -> BoxFuture<'_, Result<Value, IpcError>>;
 }
 
+#[cfg(windows)]
+const ERROR_PIPE_BUSY: i32 = 231;
+
+/// Why the service pipe could not be opened (a Win32 error code).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn open_failure(os_error: Option<i32>) -> &'static str {
+    match os_error {
+        // ERROR_FILE_NOT_FOUND: nobody serves the pipe.
+        Some(2) => {
+            "核心服务没有运行。它可能刚刚启动失败，或被安全软件、系统优化工具禁用；\
+             请重启电脑，仍未恢复时以管理员身份重新运行安装包修复"
+        }
+        // ERROR_ACCESS_DENIED: the pipe only admits the installing account.
+        Some(5) => {
+            "核心服务拒绝了当前 Windows 账户。服务只允许安装时的账户使用，\
+             请在当前账户下重新运行安装包"
+        }
+        _ => "TUN service is unavailable",
+    }
+}
+
 fn unreachable_error(message: &str) -> IpcError {
     IpcError::code(code::UPSTREAM_UNREACHABLE, message)
 }
@@ -368,9 +389,17 @@ impl NamedPipeTunServiceTransport {
     async fn exchange(&self, message: Value) -> Result<Value, IpcError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::windows::named_pipe::ClientOptions;
-        let mut pipe = ClientOptions::new()
-            .open(&self.path)
-            .map_err(|_| unreachable_error("TUN service is unavailable"))?;
+        let mut pipe = loop {
+            match ClientOptions::new().open(&self.path) {
+                Ok(pipe) => break pipe,
+                // Every pipe instance is serving another request: wait for the
+                // next one (the request deadline bounds this).
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(unreachable_error(open_failure(error.raw_os_error()))),
+            }
+        };
         let mut frame = serde_json::to_vec(&message).expect("request serializes");
         frame.push(b'\n');
         pipe.write_all(&frame)
@@ -426,12 +455,28 @@ fn fail(code_name: &str, message: impl Into<String>) -> IpcError {
     IpcError::code(code_name, message)
 }
 
+/// The service could not free these listener ports; the gateway moves them.
+pub const LISTENER_PORTS_IN_USE: &str = "LISTENER_PORTS_IN_USE";
+const CLIENT_REJECTED: &str = "CLIENT_REJECTED";
+
 fn reason(response: &TunServiceResponse) -> String {
-    response
+    let detail = response
         .validation_message
         .clone()
         .or_else(|| response.error_code.clone())
-        .unwrap_or_else(|| format!("Service returned {}", response.outcome))
+        .unwrap_or_else(|| format!("Service returned {}", response.outcome));
+    let explanation = match response.error_code.as_deref() {
+        Some("CORE_UNAVAILABLE") => {
+            "内核文件无法使用，可能被安全软件隔离或拦截。请将本应用加入信任列表后重试"
+        }
+        Some(CLIENT_REJECTED) => {
+            "核心服务与当前程序不匹配（程序文件被替换或更新未完成）。请重新运行安装包修复"
+        }
+        Some("REQUEST_REJECTED") => "核心服务拒绝了这份配置",
+        Some("OWNERSHIP_CONFLICT") => "核心服务无法确认上次运行的内核是否已退出。请重启电脑后重试",
+        _ => return detail,
+    };
+    format!("{explanation}（{detail}）")
 }
 
 impl TunServiceClient {
@@ -537,6 +582,9 @@ impl TunServiceClient {
                 self.guard().owned = Some(owned.clone());
                 Ok(owned)
             }
+            _ if response.error_code.as_deref() == Some(LISTENER_PORTS_IN_USE) => {
+                Err(fail(LISTENER_PORTS_IN_USE, reason(&response)))
+            }
             _ => Err(fail(code::KERNEL_SPAWN_FAILED, reason(&response))),
         }
     }
@@ -627,13 +675,10 @@ impl TunServiceClient {
         request.insert("operation".into(), json!("reconcile"));
         let response = self.exchange(request, DEFAULT_TIMEOUT_MS).await?;
         if response.outcome == "conflict" {
-            return Err(fail(
-                code::TUN_SERVICE_CONFLICT,
-                response
-                    .error_code
-                    .clone()
-                    .unwrap_or_else(|| "TUN service ownership conflict".into()),
-            ));
+            return Err(fail(code::TUN_SERVICE_CONFLICT, reason(&response)));
+        }
+        if response.error_code.as_deref() == Some(CLIENT_REJECTED) {
+            return Err(fail(code::KERNEL_SPAWN_FAILED, reason(&response)));
         }
         match (
             response.outcome.as_str(),

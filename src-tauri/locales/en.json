@@ -37,6 +37,8 @@
   "notify.updateAvailableBody": "Downloading in the background; it installs when you quit the app.",
   "notify.updateReadyTitle": "Version v{0} is ready",
   "notify.updateReadyBody": "It installs when you quit the app, or click \"Restart and install\" to update now.",
+  "notify.kernelFailedTitle": "The core could not start",
+  "notify.kernelFailedBody": "{0}. Open the app to see why or retry.",
   "notify.webdavBackupFailedTitle": "WebDAV auto backup failed",
   "notify.webdavBackupFailedBody": "{0}. Open General to review or retry.",
   "editor.pickTitle": "Choose a profile editor",

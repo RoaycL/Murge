@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::app_info;
 use crate::brand;
@@ -80,6 +80,9 @@ pub async fn desktop_ipc(
     if channel.starts_with("mitm:") {
         return crate::mitm::dispatch(&channel, &payload, &kernel, &models, &profiles, &overrides)
             .await;
+    }
+    if channel.starts_with("core-recovery:") {
+        return crate::core_recovery::dispatch(webview.app_handle(), &channel).await;
     }
     let startup_inner = startup.inner();
     dispatch(

@@ -8,6 +8,8 @@ export interface KernelStatus {
   controllerUrl: string | null
   startedAt: string | null
   lastError: string | null
+  /** A failed start that reinstalling the privileged service can fix. */
+  repairable?: boolean
 }
 
 export interface RuntimeSummary {

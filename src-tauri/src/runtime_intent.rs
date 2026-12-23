@@ -471,6 +471,8 @@ impl RecoveryCoordinator {
 /// persisted intent (it only follows it).
 pub struct AppIntentGateways {
     pub app: tauri::AppHandle,
+    /// Consecutive failed core starts of the background recovery.
+    start_failures: crate::core_recovery::FailureStreak,
 }
 
 impl AppIntentGateways {
@@ -566,7 +568,18 @@ impl IntentGateways for AppIntentGateways {
         let kernel = self.kernel();
         Box::pin(async move {
             let _gate = crate::lifecycle::runtime_update_guard().await?;
-            kernel.start().await.map(|_| ())
+            match kernel.start().await {
+                Ok(_) => {
+                    self.start_failures.succeeded();
+                    Ok(())
+                }
+                Err(error) => {
+                    if self.start_failures.failed() {
+                        crate::core_recovery::notify_failure(&self.app, &error.extract_message());
+                    }
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -647,7 +660,10 @@ pub fn spawn_startup_recovery(app: tauri::AppHandle) {
         .state::<crate::paths::AppPaths>()
         .app_data_root
         .is_none();
-    let gateways: Arc<dyn IntentGateways> = Arc::new(AppIntentGateways { app: app.clone() });
+    let gateways: Arc<dyn IntentGateways> = Arc::new(AppIntentGateways {
+        app: app.clone(),
+        start_failures: Default::default(),
+    });
     let settings = app
         .state::<Arc<crate::settings::SettingsStore>>()
         .inner()

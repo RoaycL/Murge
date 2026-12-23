@@ -6,6 +6,7 @@ import AppSidebar from './components/AppSidebar.vue'
 import ToastHost from './components/ToastHost.vue'
 import ConfirmModal from './components/ConfirmModal.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
+import CoreFailureBanner from './components/CoreFailureBanner.vue'
 import UiStyleTrialBar from './components/UiStyleTrialBar.vue'
 import type { BrandConfig } from '@shared/brand'
 import { brand as fallbackBrand } from '@shared/brand'
@@ -79,6 +80,7 @@ onBeforeUnmount(() => {
     <div :key="locale" class="app-frame" :data-surface="contentSurface" :data-scrollbar="contentScrollbar">
       <AppSidebar :brand="brand" />
       <main class="app-content">
+        <CoreFailureBanner />
         <RouterView />
       </main>
       <ToastHost />

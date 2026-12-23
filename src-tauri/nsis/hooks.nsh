@@ -289,6 +289,8 @@ Var MurgeElectronDir
   ${Else}
     ; A stamp from an older installer is not in the bundler's file list.
     Delete "$INSTDIR\${MURGE_CHANNEL_RESET_FILE}"
+    ; Left by a failed service installation (installFailureFile), same reason.
+    Delete "$INSTDIR\resources\tun-service\install-failure.txt"
 
     ; --- Startup task ---------------------------------------------------------
     ; Remember an enabled auto-start so a reinstall right after this keeps it.

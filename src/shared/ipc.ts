@@ -80,6 +80,9 @@ export const IPC = {
   kernelGetStatus: 'kernel:get-status',
   kernelStart: 'kernel:start',
   kernelStop: 'kernel:stop',
+  coreRecoveryGetInstallFailure: 'core-recovery:get-install-failure',
+  coreRecoveryRetry: 'core-recovery:retry',
+  coreRecoveryRepair: 'core-recovery:repair',
   kernelManagerGetState: 'kernel-manager:get-state',
   kernelManagerSetEnabled: 'kernel-manager:set-enabled',
   kernelManagerSetChannel: 'kernel-manager:set-channel',
@@ -280,6 +283,14 @@ export interface DesktopApi {
     start(): Promise<KernelStatus>
     stop(): Promise<KernelStatus>
     onStatus(listener: (status: KernelStatus) => void): () => void
+  }
+  coreRecovery: {
+    /** Why the last service installation failed; null when it succeeded. */
+    getInstallFailure(): Promise<string | null>
+    /** Start the core and bring back the wanted system proxy / TUN state. */
+    retry(): Promise<KernelStatus>
+    /** Reinstall the privileged service (UAC prompt), then start the core. */
+    repair(): Promise<KernelStatus>
   }
   kernelManager: {
     getState(): Promise<KernelManagerState>

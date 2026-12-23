@@ -674,12 +674,21 @@ fn drain_jobs(
         if state.borrow().done.is_some() {
             return Ok(());
         }
-        if let Err(error) = runtime.execute_pending_job() {
-            let message = context.with(|ctx| {
-                let _ = error;
-                describe(&ctx.catch())
-            });
+        // Runs until the queue is empty or a job throws.
+        let failure = context.with(|ctx| {
+            ctx.drain_jobs().err().map(|error| {
+                error
+                    .into_value(&ctx)
+                    .map(|value| describe(&value))
+                    .unwrap_or_else(|error| error.to_string())
+            })
+        });
+        if let Some(message) = failure {
             if message.contains("interrupted") {
+                // Jobs left over after $done cannot take its result back.
+                if state.borrow().done.is_some() {
+                    return Ok(());
+                }
                 return Err("脚本超时".into());
             }
             // An unhandled rejection in one promise does not end the script.
@@ -1051,6 +1060,36 @@ mod tests {
             String::from_utf8(done.body.unwrap()).unwrap(),
             r#"{"ads":[1],"vip":true}中"#
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_or_endless_job_does_not_lose_the_result() {
+        let (host, _) = host_with(echo_fetcher());
+        let mut failing = call(
+            ScriptKind::Response,
+            "queueMicrotask(() => { throw new Error('first'); });\
+             queueMicrotask(() => $done({ status: 201 }));",
+            false,
+        );
+        failing.timeout = Duration::from_secs(1);
+        let report = run(host.clone(), failing).await;
+        assert!(report.logs.iter().any(|line| line.contains("first")));
+        match report.outcome {
+            ScriptOutcome::Done(done) => assert_eq!(done.status, Some(201)),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let mut endless = call(
+            ScriptKind::Response,
+            "const spin = () => Promise.resolve().then(spin);\
+             queueMicrotask(() => { $done({ status: 202 }); spin(); });",
+            false,
+        );
+        endless.timeout = Duration::from_secs(1);
+        match run(host, endless).await.outcome {
+            ScriptOutcome::Done(done) => assert_eq!(done.status, Some(202)),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

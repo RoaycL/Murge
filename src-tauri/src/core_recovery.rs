@@ -6,14 +6,15 @@
 //! prompt, exactly what the installer runs. It re-creates the service, its
 //! trust and its data; the user's settings live elsewhere and are untouched.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::{code, IpcError};
+use crate::file_log::{app_log, FileLogLevel};
 use crate::ipc::IpcResult;
 
 /// Written by a failed `--install` (native/tun-service/service_replacement.go),
@@ -78,26 +79,63 @@ fn service_directory() -> Option<PathBuf> {
     Some(executable.parent()?.join("resources").join("tun-service"))
 }
 
-fn read_install_failure(directory: &Path) -> Option<String> {
-    let text = std::fs::read(directory.join(INSTALL_FAILURE_FILE)).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let reason: String = text.trim().chars().take(1000).collect();
-    Some(if reason.is_empty() {
+fn read_install_failure(directory: &Path) -> io::Result<Option<String>> {
+    let file = match std::fs::File::open(directory.join(INSTALL_FAILURE_FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    // A damaged record must not allocate the entire file on every app launch.
+    let mut bytes = Vec::with_capacity(4096);
+    file.take(4096).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let reason = text.trim();
+    Ok(Some(if reason.is_empty() {
         "unknown error".into()
     } else {
-        reason
-    })
+        reason.chars().take(1000).collect()
+    }))
 }
 
-/// Outcome of the elevated install, from the launcher's exit code.
-fn repair_result(exit_code: Option<i32>, failure: Option<String>) -> Result<(), IpcError> {
-    match exit_code {
-        Some(0) => Ok(()),
-        Some(1223) => Err(IpcError::internal("未获得管理员授权，核心服务没有修复")),
-        _ => Err(IpcError::internal(format!(
-            "修复核心服务失败：{}",
-            failure.unwrap_or_else(|| "请重新运行安装包".into())
-        ))),
+/// The service stage of CoreRecoveryResult in src/shared/ipc.ts.
+/// Only the installer knows whether it actually restarted the previous image.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(tag = "state", content = "message", rename_all = "camelCase")]
+enum ServiceResult {
+    Skipped,
+    Installed,
+    PreviousRunning(String),
+    Failed(String),
+    Busy(String),
+    Cancelled(String),
+    Unconfirmed(String),
+}
+
+// Only exits 10 and 12 guarantee that this invocation wrote the record.
+// See installerExitCode in native/tun-service/service_replacement.go.
+fn repair_result(exit: Option<i32>, directory: &Path) -> ServiceResult {
+    use ServiceResult::*;
+    match exit {
+        Some(0) => Installed,
+        Some(code @ (10 | 12)) => {
+            let reason = match read_install_failure(directory) {
+                Ok(Some(reason)) => reason,
+                Ok(None) => "安装失败记录已丢失，请重新运行安装包".into(),
+                Err(e) => format!("无法读取安装失败记录：{e}"),
+            };
+            if code == 12 {
+                PreviousRunning(reason)
+            } else {
+                Failed(reason)
+            }
+        }
+        Some(11) => Busy("已有服务安装、修复或卸载正在进行，请稍后重试".into()),
+        Some(13) => PreviousRunning("旧服务已恢复运行，但无法写入本次升级的失败记录".into()),
+        Some(1223) => Cancelled("未获得管理员授权，核心服务没有修复".into()),
+        Some(125) => Failed("未能启动核心服务安装程序，请检查安装目录和管理员权限".into()),
+        Some(code) => Failed(format!(
+            "核心服务安装程序异常退出（退出码 {code}），请重新运行安装包"
+        )),
+        None => Unconfirmed("无法确认核心服务安装结果，请检查服务状态".into()),
     }
 }
 
@@ -109,80 +147,129 @@ fn repair_launcher(executable: &Path) -> String {
         format!("  $process = Start-Process -FilePath {executable} -ArgumentList '--install' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop"),
         "  exit $process.ExitCode".to_string(),
         "} catch {".to_string(),
-        "  exit 1223".to_string(),
+        "  if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 1223 }".to_string(),
+        "  exit 125".to_string(),
         "}".to_string(),
     ]
     .join("\n")
 }
 
-async fn reinstall_service() -> Result<(), IpcError> {
+fn repair_directory() -> Result<PathBuf, IpcError> {
     if !cfg!(windows) {
         return Err(IpcError::unsupported("仅 Windows 支持修复核心服务"));
     }
-    let directory = service_directory()
+    service_directory()
         .filter(|directory| directory.join("tun-service.exe").is_file())
         .ok_or_else(|| {
             IpcError::internal("安装目录缺少核心服务组件，请重新下载安装包并安装，配置不会丢失")
-        })?;
+        })
+}
+
+async fn reinstall_service(directory: &Path) -> ServiceResult {
     let launcher = repair_launcher(&directory.join("tun-service.exe"));
-    let exit_code = tokio::time::timeout(
+    match tokio::time::timeout(
         REPAIR_TIMEOUT,
         crate::lan_gateway::run_powershell(&launcher),
     )
     .await
-    .map_err(|_| IpcError::internal("修复核心服务超时，请重启电脑后重试"))?
-    .map_err(IpcError::internal)?;
-    repair_result(exit_code, read_install_failure(&directory))
+    {
+        Ok(Ok(exit)) => repair_result(exit, directory),
+        Ok(Err(reason)) => ServiceResult::Failed(reason),
+        Err(_) => {
+            ServiceResult::Unconfirmed("等待安装程序超时，服务状态尚未确认，请勿重复安装".into())
+        }
+    }
 }
 
-/// `core-recovery:*` — these need the app handle, so they sit beside the
-/// main dispatch table like `local:*` and `mitm:*`.
-pub async fn dispatch(app: &tauri::AppHandle, channel: &str) -> IpcResult {
-    use tauri::Manager;
-    let kernel = app
-        .state::<Arc<crate::kernel::KernelServices>>()
-        .inner()
-        .clone();
-    match channel {
-        "core-recovery:get-install-failure" => Ok(service_directory()
-            .and_then(|directory| read_install_failure(&directory))
-            .map_or(Value::Null, Value::String)),
-        "core-recovery:retry" => {
-            let started = {
-                let _gate = crate::lifecycle::runtime_update_guard().await?;
-                kernel.start().await
-            };
-            // The wanted system proxy and TUN state follows the core.
-            crate::runtime_intent::wake(app);
-            started
+// The UI, diagnostics and retry path all use the same two independent outcomes.
+// Once the operation has started, a failure of either stage is data, not an IPC error.
+fn recovery_outcome(service: ServiceResult, started: IpcResult) -> Value {
+    let kernel = match started {
+        Ok(status) if status["phase"] == "running" => status,
+        Ok(_) => crate::privileged_kernel::failed_status(&IpcError::internal(
+            "未能确认内核已启动，请检查内核状态",
+        )),
+        Err(e) => crate::privileged_kernel::failed_status(&e),
+    };
+    let ok = matches!(service, ServiceResult::Skipped | ServiceResult::Installed)
+        && kernel["phase"] == "running";
+    let result = json!({"service":service, "kernel":kernel});
+    app_log(
+        if ok {
+            FileLogLevel::Info
+        } else {
+            FileLogLevel::Warn
+        },
+        "core-recovery",
+        &format!(
+            "service={} kernel={} serviceDetail={} kernelDetail={}",
+            result["service"]["state"].as_str().unwrap_or_default(),
+            result["kernel"]["phase"].as_str().unwrap_or_default(),
+            result["service"]["message"].as_str().unwrap_or("-"),
+            result["kernel"]["lastError"].as_str().unwrap_or("-")
+        ),
+    );
+    result
+}
+
+pub async fn dispatch(
+    app: &tauri::AppHandle,
+    channel: &str,
+    kernel: &crate::kernel::KernelServices,
+    proxy: &crate::system_proxy::SystemProxyService,
+    tun: &crate::tun::TunCoordinator,
+) -> IpcResult {
+    // Reject duplicate clicks across windows instead of queuing a second UAC prompt.
+    static ACTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let directory = match channel {
+        "core-recovery:get-install-failure" => {
+            let dir =
+                service_directory().ok_or_else(|| IpcError::internal("无法定位核心服务目录"))?;
+            return read_install_failure(&dir).map(Value::from).map_err(|e| {
+                crate::diag!("[core-recovery] read install result: {e}");
+                IpcError::internal(format!("无法读取核心服务安装记录：{e}"))
+            });
         }
-        "core-recovery:repair" => {
-            let proxy = app
-                .state::<Arc<crate::system_proxy::SystemProxyService>>()
-                .inner()
-                .clone();
-            let tun = app
-                .state::<Arc<crate::tun::TunCoordinator>>()
-                .inner()
-                .clone();
-            let (repaired, started) = {
-                let _gate = crate::lifecycle::runtime_update_guard().await?;
-                // Reinstalling stops the core: the system proxy must not keep
-                // pointing at it. The wanted state is restored below.
-                proxy.restore_before_kernel_unavailable().await?;
-                let _ = crate::runtime_intent::stop_kernel_with_tun(&kernel, &tun).await;
-                let repaired = reinstall_service().await;
-                // Also after a refusal: a core that ran before runs again.
-                (repaired, kernel.start().await)
-            };
-            crate::runtime_intent::wake(app);
-            repaired?;
-            started
+        "core-recovery:retry" => None,
+        "core-recovery:repair" => Some(repair_directory()?),
+        _ => {
+            return Err(IpcError::unsupported(format!(
+                "unsupported recovery action: {channel}"
+            )))
         }
-        _ => Err(IpcError::unsupported(format!(
-            "channel {channel} is not supported"
-        ))),
-    }
+    };
+    let _action = ACTION
+        .try_lock()
+        .map_err(|_| IpcError::internal("内核恢复操作正在进行，请勿重复操作"))?;
+    let result = {
+        let _gate = crate::lifecycle::runtime_update_guard().await?;
+        let service = if let Some(directory) = directory {
+            proxy
+                .restore_before_kernel_unavailable()
+                .await
+                .inspect_err(|e| {
+                    crate::diag!(
+                        "[core-recovery] proxy restore blocked repair: {}",
+                        e.parts().0
+                    );
+                })?;
+            // A broken service may itself be the reason stop cannot connect.
+            // The elevated installer independently requires a confirmed stop.
+            if let Err(e) = crate::runtime_intent::stop_kernel_with_tun(kernel, tun).await {
+                crate::diag!(
+                    "[core-recovery] stop unconfirmed, installer will recheck: {}",
+                    e.parts().0
+                );
+            }
+            reinstall_service(&directory).await
+        } else {
+            ServiceResult::Skipped
+        };
+        // Even on UAC cancellation, restore the previously running core.
+        recovery_outcome(service, kernel.start().await)
+    };
+    crate::runtime_intent::wake(app);
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -215,16 +302,61 @@ mod tests {
     #[test]
     fn install_failure_is_read_only_when_recorded() {
         let directory = tempfile::tempdir().unwrap();
-        assert_eq!(read_install_failure(directory.path()), None);
+        assert_eq!(read_install_failure(directory.path()).unwrap(), None);
         std::fs::write(
             directory.path().join(INSTALL_FAILURE_FILE),
             "start service: access denied\n",
         )
         .unwrap();
         assert_eq!(
-            read_install_failure(directory.path()).as_deref(),
+            read_install_failure(directory.path()).unwrap().as_deref(),
             Some("start service: access denied")
         );
+    }
+
+    #[test]
+    fn recovery_keeps_service_and_kernel_outcomes_independent() {
+        use ServiceResult::*;
+        for (service, state) in [
+            (Skipped, "skipped"),
+            (Installed, "installed"),
+            (PreviousRunning("rollback".into()), "previousRunning"),
+            (Failed("install failure".into()), "failed"),
+            (Busy("busy".into()), "busy"),
+            (Cancelled("UAC denied".into()), "cancelled"),
+            (Unconfirmed("timeout".into()), "unconfirmed"),
+        ] {
+            let expected = json!(service);
+            assert_eq!(expected["state"], state);
+            let failure = IpcError::code(code::KERNEL_SPAWN_FAILED, "port 7890 busy");
+            let result = recovery_outcome(service, Err(failure));
+            assert_eq!(result["service"], expected);
+            assert_eq!(result["kernel"]["phase"], "failed");
+            assert_eq!(result["kernel"]["lastError"], "port 7890 busy");
+            assert_eq!(result["kernel"]["repairable"], false);
+        }
+        let running = json!({"phase":"running", "pid":123});
+        let result = recovery_outcome(
+            PreviousRunning("stop timed out".into()),
+            Ok(running.clone()),
+        );
+        assert_eq!(result["service"]["state"], "previousRunning");
+        assert_eq!(result["service"]["message"], "stop timed out");
+        assert_eq!(result["kernel"], running);
+    }
+
+    #[test]
+    fn install_record_is_bounded_and_unreadable_is_not_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(INSTALL_FAILURE_FILE);
+        std::fs::write(&path, "错".repeat(5000)).unwrap();
+        assert_eq!(
+            read_install_failure(directory.path()).unwrap(),
+            Some("错".repeat(1000))
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert!(read_install_failure(directory.path()).is_err());
     }
 
     #[test]
@@ -234,11 +366,18 @@ mod tests {
         assert!(script.contains("-ArgumentList '--install' -Verb RunAs"));
         assert!(script.contains("exit $process.ExitCode"));
 
-        assert!(repair_result(Some(0), None).is_ok());
-        let refused = repair_result(Some(1223), None).unwrap_err();
-        assert!(refused.extract_message().contains("管理员授权"));
-        let failed = repair_result(Some(1), Some("stop timed out".into())).unwrap_err();
-        assert!(failed.extract_message().contains("stop timed out"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(INSTALL_FAILURE_FILE), "stop timed out").unwrap();
+        use ServiceResult::*;
+        let outcome = |code| repair_result(Some(code), dir.path());
+        assert_eq!(outcome(0), Installed);
+        assert_eq!(outcome(10), Failed("stop timed out".into()));
+        assert_eq!(outcome(12), PreviousRunning("stop timed out".into()));
+        assert!(matches!(outcome(13), PreviousRunning(msg) if !msg.contains("stop timed out")));
+        assert!(matches!(outcome(1223), Cancelled(_)));
+        assert!(matches!(outcome(11), Busy(_)));
+        assert!(matches!(outcome(1), Failed(msg) if !msg.contains("stop timed out")));
+        assert!(matches!(repair_result(None, dir.path()), Unconfirmed(_)));
     }
 
     #[test]

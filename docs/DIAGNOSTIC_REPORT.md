@@ -17,6 +17,28 @@
 
 这些字段只能定位故障层，不能证明外网可达，也不能单靠摘要确认根因。恢复后如需重试，先一次只开一种模式。
 
+## 核心服务升级或修复后仍无法启动
+
+先按故障时间查本机应用日志里的 `[core-recovery]`，再对照诊断中的 `host.coreService` 和 `runtime.kernel.phase`。同一条恢复日志分别记录服务安装结果 `service` 和内核启动结果 `kernel`。具体原因见 `serviceDetail` 和 `kernelDetail`。
+
+| 日志或提示 | 下一步 |
+| --- | --- |
+| `proxy restore blocked repair` | 代理还原失败，服务重装尚未开始。先核对系统代理原值和当前归属。 |
+| `service=installed kernel=failed` | 服务已装好。按启动错误检查配置、端口和控制器，处理后点「重试」。 |
+| `service=skipped` | 本次只重试启动内核。用 `kernel=running` 或 `kernel=failed` 判断结果。 |
+| `service=previousRunning` | 升级未完成，旧服务已确认运行。另查 `kernel` 判断内核是否可用，按服务错误安排修复。 |
+| `service=failed` | 查安装失败原因。即使 `kernel=running`，也不能据此判断服务已更新。 |
+| `service=busy` 或 `service=cancelled` | 等另一项安装或卸载结束，或确认管理员授权后再试。 |
+| `service=unconfirmed` | 安装程序可能还在运行。先核实服务状态，避免重复安装。 |
+| `backup service before replacement` | 未覆盖现有程序。检查服务目录权限、文件占用和硬链接支持。 |
+| `backup retained at` | 未能确认新服务已停止，或恢复旧程序失败。保留日志指向的 `.previous` 或 `.previous-*` 文件，检查 Windows 事件查看器的应用程序日志。不要清理服务目录。 |
+
+安装包和应用内修复共用 `tun-service.exe --install`。只有退出码 `10` 和 `12` 表示本次失败原因已写入安装目录下的 `resources/tun-service/install-failure.txt`。安装包遇到以下三种情况会停止自动重装。
+
+- `11` 表示另一个安装或卸载操作正在进行。
+- `12` 表示旧服务已恢复运行，失败原因已记录。
+- `13` 表示旧服务已恢复运行，但记录写入失败。不要用旧记录判断本次失败的原因。
+
 ## 日志缺失时的五分钟排查顺序
 
 1. 先看 `collectionWarnings`，不要把空的 `recentErrors` 当作没有事故。`host-inspection-unavailable` 表示有系统状态未采到；`app-log-summary-unavailable` 表示目录或部分日志不可读，现有汇总可能不完整。

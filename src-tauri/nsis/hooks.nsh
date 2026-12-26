@@ -177,20 +177,31 @@ Var MurgeElectronDir
   ; --install creates or upgrades the LocalSystem service, seeds geodata, and
   ; pins $INSTDIR\${MAINBINARYNAME}.exe by path and SHA-256 as the only client.
   IfFileExists "$INSTDIR\resources\tun-service\tun-service.exe" 0 MurgeServiceMissing
+  StrCpy $R2 0
+  MurgeInstallService:
     DetailPrint "Installing privileged core lifecycle service..."
     nsExec::ExecToStack '"$INSTDIR\resources\tun-service\tun-service.exe" --install'
     Pop $R0
     Pop $R1
     StrCmp $R0 0 MurgeServiceDone
-    DetailPrint "Privileged core service installation failed with exit code $R0: $R1"
-    DetailPrint "Retrying after service teardown..."
+    DetailPrint "Privileged core service installation returned $R0: $R1"
+    ; installerExitCode in native/tun-service/service_replacement.go.
+    ; Do not stop the restored service a second time or compete with another installer.
+    StrCmp $R0 12 MurgePreviousServiceRunning
+    StrCmp $R0 13 MurgePreviousServiceRunning
+    StrCmp $R0 11 MurgeServiceBusy
+    StrCmp $R2 1 MurgeServiceFailed
+    StrCpy $R2 1
     Sleep 1500
-    nsExec::ExecToStack '"$INSTDIR\resources\tun-service\tun-service.exe" --install'
-    Pop $R0
-    Pop $R1
-    StrCmp $R0 0 MurgeServiceDone
-    DetailPrint "Privileged core service installation failed twice with exit code $R0: $R1"
-    MessageBox MB_ICONEXCLAMATION|MB_OK "核心服务安装失败（错误码 $R0），系统代理和 TUN 模式暂时均不可用。$\r$\n$\r$\n详细原因：$R1$\r$\n$\r$\n请关闭 ${PRODUCTNAME} 后，以管理员身份重新运行当前版本安装包完成修复。您的配置不会丢失。" /SD IDOK
+    Goto MurgeInstallService
+  MurgePreviousServiceRunning:
+    MessageBox MB_ICONEXCLAMATION|MB_OK "核心服务升级未完成，原服务已恢复运行。请在 ${PRODUCTNAME} 中查看内核状态，稍后重试修复。$\r$\n$\r$\n详细原因：$R1" /SD IDOK
+    Goto MurgeServiceDone
+  MurgeServiceBusy:
+    MessageBox MB_ICONEXCLAMATION|MB_OK "另一项服务安装、修复或卸载正在进行。请在操作结束后打开 ${PRODUCTNAME} 检查服务状态。" /SD IDOK
+    Goto MurgeServiceDone
+  MurgeServiceFailed:
+    MessageBox MB_ICONEXCLAMATION|MB_OK "核心服务安装失败（错误码 $R0）。$\r$\n$\r$\n详细原因：$R1$\r$\n$\r$\n请打开 ${PRODUCTNAME} 点击「修复核心服务」，或以管理员身份重新运行当前版本安装包。您的配置不会丢失。" /SD IDOK
     Goto MurgeServiceDone
   MurgeServiceMissing:
     DetailPrint "Privileged core service executable is missing; system proxy and TUN cannot start"

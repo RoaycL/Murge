@@ -79,6 +79,14 @@ fn stopped_status() -> Value {
     })
 }
 
+pub(crate) fn failed_status(error: &IpcError) -> Value {
+    let mut status = stopped_status();
+    status["phase"] = json!("failed");
+    status["lastError"] = json!(error.parts().1);
+    status["repairable"] = json!(crate::core_recovery::is_service_fault(error));
+    status
+}
+
 fn owns_child(outcome: &str) -> bool {
     matches!(outcome, "running" | "starting" | "stopping")
 }
@@ -181,11 +189,7 @@ impl PrivilegedKernelGateway {
             Ok(status) => Ok(status),
             Err(error) => {
                 let _ = self.client.stop().await;
-                let mut failed = stopped_status();
-                failed["phase"] = json!("failed");
-                failed["lastError"] = json!(error.extract_message());
-                failed["repairable"] = json!(crate::core_recovery::is_service_fault(&error));
-                self.set_status(failed);
+                self.set_status(failed_status(&error));
                 Err(error)
             }
         }
@@ -543,20 +547,24 @@ impl PrivilegedKernelGateway {
             match self.client.start(profile, version).await {
                 Ok(owned) => return Ok(owned),
                 Err(error)
-                    if error.parts().0 == code::UPSTREAM_UNREACHABLE
-                        && Instant::now() < deadline =>
+                    if matches!(
+                        error.parts().0,
+                        code::UPSTREAM_UNREACHABLE | code::UPSTREAM_TIMEOUT
+                    ) =>
                 {
                     if (self.options.abort)() {
                         return Err(start_aborted());
                     }
-                    if let Ok(reconciled) = self.client.reconcile().await {
-                        if reconciled.outcome == "running" {
-                            if let Some(owned) = self.client.get_owned_session() {
-                                return Ok(owned);
-                            }
+                    // A lost acknowledgement is not permission to start twice.
+                    // Only a confirmed stop permits a new start within the budget.
+                    let state = self.retry_service(|| self.client.reconcile()).await?;
+                    match state.outcome.as_str() {
+                        "running" => return self.client.get_owned_session().ok_or(error),
+                        "stopped" if Instant::now() < deadline => {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
                         }
+                        _ => return Err(error),
                     }
-                    tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 Err(error) => return Err(error),
             }
@@ -1312,6 +1320,36 @@ mod tests {
         assert_eq!(status["phase"], "running");
         assert_eq!(status["pid"], 654);
         assert!(moved_to.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_share_a_core_after_a_lost_reply_and_delayed_readiness() {
+        let transport = ScriptedTransport::default();
+        transport.push(|r| Ok(reply(r, "stopped", None, None)));
+        transport.push(|r| {
+            assert_eq!(r["operation"], "start");
+            Err(IpcError::code(code::UPSTREAM_TIMEOUT, "start reply lost"))
+        });
+        transport.push(|r| {
+            assert_eq!(r["operation"], "reconcile");
+            Err(IpcError::code(code::UPSTREAM_UNREACHABLE, "pipe busy"))
+        });
+        for _ in 0..2 {
+            transport.push(|r| {
+                assert_eq!(r["operation"], "reconcile");
+                Ok(reply(r, "running", Some(SESSION), Some(321)))
+            });
+        }
+        let (gateway, probes) = gateway(transport.clone(), 1, "stable");
+        let (first, second) = tokio::join!(gateway.start(), gateway.start());
+        assert_eq!(first.unwrap()["pid"], 321);
+        assert_eq!(second.unwrap()["pid"], 321);
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        let calls = transport.requests.lock().unwrap();
+        assert_eq!(
+            calls.iter().filter(|r| r["operation"] == "start").count(),
+            1
+        );
     }
 
     #[tokio::test]

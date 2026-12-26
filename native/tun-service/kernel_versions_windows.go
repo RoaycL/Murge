@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -436,59 +435,6 @@ func downloadOfficialAssetWithClient(asset githubReleaseAsset, destination strin
 	return os.Rename(temporary, destination)
 }
 
-func extractVersionCore(archivePath, innerName, destination string) (string, error) {
-	archive, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return "", err
-	}
-	defer archive.Close()
-	var entry *zip.File
-	for _, candidate := range archive.File {
-		if candidate.Name == innerName {
-			if entry != nil {
-				return "", errors.New("duplicate mihomo archive entry")
-			}
-			entry = candidate
-		}
-	}
-	if entry == nil || entry.FileInfo().IsDir() || entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > maxCoreBytes {
-		return "", errors.New("mihomo archive entry is invalid")
-	}
-	reader, err := entry.Open()
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-	temporary := destination + ".tmp"
-	_ = os.Remove(temporary)
-	output, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-	if err != nil {
-		return "", err
-	}
-	hash := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(output, hash), io.LimitReader(reader, maxCoreBytes+1))
-	if copyErr == nil {
-		copyErr = output.Sync()
-	}
-	closeErr := output.Close()
-	if copyErr != nil || closeErr != nil || written <= 0 || written > maxCoreBytes {
-		_ = os.Remove(temporary)
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		return "", errors.New("extracted mihomo size is invalid")
-	}
-	_ = os.Remove(destination)
-	if err := os.Rename(temporary, destination); err != nil {
-		_ = os.Remove(temporary)
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
 func (runtime *windowsRuntime) versionCore(version string, proxyPort int, refreshRolling bool) (string, string, error) {
 	if !versionPattern.MatchString(version) {
 		return "", "", errors.New("invalid mihomo version")
@@ -549,7 +495,7 @@ func (runtime *windowsRuntime) versionCore(version string, proxyPort int, refres
 	if err != nil {
 		return "", "", err
 	}
-	binaryDigest, err := extractVersionCore(archivePath, spec.InnerName, corePath)
+	binaryDigest, err := extractCore(archivePath, spec.InnerName, corePath)
 	if err != nil {
 		return "", "", err
 	}

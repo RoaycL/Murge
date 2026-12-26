@@ -82,7 +82,17 @@ pub async fn desktop_ipc(
             .await;
     }
     if channel.starts_with("core-recovery:") {
-        return crate::core_recovery::dispatch(webview.app_handle(), &channel).await;
+        if !payload.as_array().is_some_and(Vec::is_empty) {
+            return Err(IpcError::invalid_argument(format!("{channel} 不接受参数")));
+        }
+        return crate::core_recovery::dispatch(
+            webview.app_handle(),
+            &channel,
+            &kernel,
+            &system_proxy,
+            &tun,
+        )
+        .await;
     }
     let startup_inner = startup.inner();
     dispatch(

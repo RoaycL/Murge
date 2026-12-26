@@ -232,6 +232,15 @@ export const IPC = {
   networkMetadataResolveAll: 'network-metadata:resolve-all'
 } as const
 
+/** Completed attempts report both stages, even when one or both failed. */
+export interface CoreRecoveryResult {
+  service:
+    | { state: 'skipped' }
+    | { state: 'installed' }
+    | { state: 'previousRunning' | 'failed' | 'busy' | 'cancelled' | 'unconfirmed'; message: string }
+  kernel: KernelStatus
+}
+
 export interface DesktopApi {
   app: {
     getBrand(): Promise<BrandConfig>
@@ -288,9 +297,9 @@ export interface DesktopApi {
     /** Why the last service installation failed; null when it succeeded. */
     getInstallFailure(): Promise<string | null>
     /** Start the core and bring back the wanted system proxy / TUN state. */
-    retry(): Promise<KernelStatus>
+    retry(): Promise<CoreRecoveryResult>
     /** Reinstall the privileged service (UAC prompt), then start the core. */
-    repair(): Promise<KernelStatus>
+    repair(): Promise<CoreRecoveryResult>
   }
   kernelManager: {
     getState(): Promise<KernelManagerState>

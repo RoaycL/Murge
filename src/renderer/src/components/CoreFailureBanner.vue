@@ -3,21 +3,13 @@ import { t } from '@shared/i18n'
 import { computed, onMounted } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { useCoreFailureStore } from '../stores/core-failure'
-import { useToast } from '../composables/use-toast'
 
 const failure = useCoreFailureStore()
-const toast = useToast()
 
 const title = computed(() => failure.kind === 'install' ? t('coreFailure.updateIncomplete') : t('coreFailure.startFailed'))
 const body = computed(() => failure.kind === 'install'
   ? `${t('coreFailure.updateHint')}\n${t('coreFailure.details', [failure.installFailure ?? ''])}`
-  : failure.reason ?? '')
-
-async function repair(): Promise<void> {
-  const error = await failure.repair()
-  if (error === null) toast.success(t('coreFailure.repaired'))
-  else toast.error(t('coreFailure.repairFailed'), error)
-}
+  : [failure.reason, failure.installFailure && t('coreFailure.serviceIssue', [failure.installFailure])].filter(Boolean).join('\n'))
 
 onMounted(() => { void failure.checkInstall() })
 </script>
@@ -29,7 +21,7 @@ onMounted(() => { void failure.checkInstall() })
       <p v-if="body">{{ body }}</p>
     </div>
     <div class="core-failure-actions">
-      <button v-if="failure.canRepair" type="button" class="secondary-button" :disabled="failure.busy !== null" @click="repair">{{ failure.busy === 'repair' ? t('coreFailure.repairing') : t('coreFailure.repair') }}</button>
+      <button v-if="failure.canRepair" type="button" class="secondary-button" :disabled="failure.busy !== null" @click="failure.repair()">{{ failure.busy === 'repair' ? t('coreFailure.repairing') : t('coreFailure.repair') }}</button>
       <button v-if="failure.kind === 'start'" type="button" class="primary-button" :disabled="failure.busy !== null" @click="failure.retry()">{{ failure.busy === 'retry' ? t('coreFailure.retrying') : t('common.retry') }}</button>
       <button type="button" class="icon-control" :aria-label="t('common.close')" :disabled="failure.busy !== null" @click="failure.dismiss()"><AppIcon name="close" /></button>
     </div>

@@ -10,9 +10,17 @@ import type { KernelStatus } from '@shared/runtime'
 export const useKernelStore = defineStore('kernel', () => {
   const status = ref<KernelStatus>({ phase: 'stopped', pid: null, version: null, controllerUrl: null, startedAt: null, lastError: null })
   let unsub: (() => void) | null = null
+  let pull = 0
+
+  function cancelPendingRefresh(): void {
+    ++pull
+  }
 
   async function refresh(): Promise<void> {
-    status.value = await window.desktop.kernel.getStatus()
+    const request = ++pull
+    const before = status.value
+    const next = await window.desktop.kernel.getStatus()
+    if (request === pull && status.value === before) status.value = next
   }
 
   async function start(): Promise<void> {
@@ -32,9 +40,10 @@ export const useKernelStore = defineStore('kernel', () => {
   }
 
   function disconnect(): void {
+    cancelPendingRefresh()
     unsub?.()
     unsub = null
   }
 
-  return { status, refresh, start, stop, connect, disconnect }
+  return { status, refresh, cancelPendingRefresh, start, stop, connect, disconnect }
 })

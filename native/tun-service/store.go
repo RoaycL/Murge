@@ -39,28 +39,7 @@ func (store fileOwnershipStore) Write(owned ownedProcess) error {
 	if err != nil {
 		return err
 	}
-	temporary := store.path + ".tmp"
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		_ = os.Remove(temporary)
-		file, err = os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err = file.Write(data); err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	if closeErr != nil {
-		_ = os.Remove(temporary)
-		return closeErr
-	}
-	return renameWithRetry(temporary, store.path)
+	return writePrivateFile(store.path, data)
 }
 
 func (store fileOwnershipStore) Clear() error {

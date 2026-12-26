@@ -41,7 +41,7 @@ func main() {
 			// the user. A panic only produced Go's generic exit code 2 in NSIS and
 			// hid the actual failing Windows operation.
 			_, _ = fmt.Fprintf(os.Stderr, "%s failed: %v\n", os.Args[1], err)
-			os.Exit(1)
+			os.Exit(installerExitCode(err))
 		}
 		return
 	}

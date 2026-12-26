@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -22,10 +22,8 @@ import (
 // the 30s stop budget and far beyond how long Windows holds a terminated
 // service's image for.
 const (
-	maxRemoveAllAttempts       = 5
-	removeAllRetryInterval     = 250 * time.Millisecond
-	maxAtomicReplaceAttempts   = 20
-	atomicReplaceRetryInterval = 250 * time.Millisecond
+	maxRemoveAllAttempts   = 5
+	removeAllRetryInterval = 250 * time.Millisecond
 )
 
 type serviceTemplate struct {
@@ -51,6 +49,29 @@ func runInstallerCommand(operation string, bootstrapDirectory string) error {
 	if !filepath.IsAbs(programData) {
 		return errors.New("ProgramData is unavailable")
 	}
+	// The updater, a repair and the uninstaller are separate processes.
+	// The last handle closes even when an installer crashes.
+	if operation == "--install" || operation == "--uninstall" {
+		name, err := windows.UTF16PtrFromString(`Global\` + template.ServiceName + "-install")
+		if err != nil {
+			return err
+		}
+		for deadline := time.Now().Add(30 * time.Second); ; {
+			lock, err := windows.CreateMutex(nil, false, name)
+			if err == nil {
+				defer windows.CloseHandle(lock)
+				break
+			}
+			if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+				return fmt.Errorf("lock service installation: %w", err)
+			}
+			windows.CloseHandle(lock)
+			if operation != "--uninstall" || time.Now().After(deadline) {
+				return errInstallerBusy
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	root := filepath.Join(programData, template.NamespaceID, "tun-service")
 	serviceHome := filepath.Join(root, "service")
 	stateDirectory := filepath.Join(root, "state")
@@ -58,7 +79,7 @@ func runInstallerCommand(operation string, bootstrapDirectory string) error {
 	case "--install":
 		allowedSID, err := installingUserSID(token)
 		if err != nil {
-			return err
+			return recordInstallResult(bootstrapDirectory, fmt.Errorf("resolve installing user: %w", err))
 		}
 		return recordInstallResult(bootstrapDirectory,
 			installOrUpgradeService(template, bootstrapDirectory, serviceHome, stateDirectory, allowedSID))
@@ -199,7 +220,7 @@ func installOrUpgradeService(template serviceTemplate, bootstrapDirectory, servi
 }
 
 func registerAndStartService(manager *mgr.Mgr, template serviceTemplate, serviceExe string) error {
-	serviceConfig := privilegedServiceConfig(template)
+	serviceConfig := privilegedServiceConfig(template, serviceExe)
 	service, err := manager.OpenService(template.ServiceName)
 	if err == nil {
 		defer service.Close()
@@ -225,14 +246,7 @@ func registerAndStartService(manager *mgr.Mgr, template serviceTemplate, service
 	// ends as SERVICE_STOPPED with an exit code, which Windows does not count
 	// as a crash: without this flag it would stay stopped until a reboot.
 	_ = service.SetRecoveryActionsOnNonCrashFailures(true)
-	// A recovery action of an earlier failed attempt may have started it.
-	if err := service.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
-		return fmt.Errorf("start service: %w", err)
-	}
-	if err := waitForServiceRunning(service, 30*time.Second); err != nil {
-		return fmt.Errorf("wait for service startup: %w", err)
-	}
-	return nil
+	return startConfiguredService(service, 30*time.Second)
 }
 
 // ownershipRemains discards a stale record of the stopped service (left by a
@@ -249,8 +263,11 @@ func ownershipRemains(stateDirectory string) bool {
 	return !stale || store.Clear() != nil
 }
 
-func privilegedServiceConfig(template serviceTemplate) mgr.Config {
+func privilegedServiceConfig(template serviceTemplate, serviceExe string) mgr.Config {
 	return mgr.Config{
+		// CreateService escapes its executable argument. UpdateConfig instead
+		// uses this field verbatim and leaves a stale path intact if empty.
+		BinaryPathName: syscall.EscapeArg(serviceExe),
 		// CreateService supplies WIN32_OWN_PROCESS when ServiceType is zero,
 		// but UpdateConfig forwards zero to ChangeServiceConfig, where it is
 		// invalid. Preserved-service upgrades require this field explicitly.
@@ -335,37 +352,57 @@ func removeAllWithRetry(root string) error {
 	return err
 }
 
-func stopServiceAndWait(service *mgr.Service, timeout time.Duration) error {
-	status, err := service.Query()
-	if err != nil {
-		return err
-	}
-	if status.State == svc.Stopped {
-		return nil
-	}
-	if _, err := service.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
-		return err
-	}
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		status, err = service.Query()
-		if err != nil {
-			return err
-		}
-		if status.State == svc.Stopped {
-			return nil
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	return errors.New("service stop timed out")
+type serviceControl interface {
+	Query() (svc.Status, error)
+	Control(svc.Cmd) (svc.Status, error)
+	Start(...string) error
 }
 
-func waitForServiceRunning(service *mgr.Service, timeout time.Duration) error {
+func stopServiceAndWait(service serviceControl, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	stopSent := false
 	for time.Now().Before(deadline) {
 		status, err := service.Query()
 		if err != nil {
 			return err
+		}
+		switch status.State {
+		case svc.Stopped:
+			return nil
+		case svc.Running, svc.Paused:
+			if !stopSent {
+				_, err := service.Control(svc.Stop)
+				// The state can change between Query and Control. Only an
+				// accepted stop suppresses further requests.
+				if err != nil && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+					return err
+				}
+				stopSent = err == nil
+			}
+		}
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
+	}
+	return errors.New("service stop timed out")
+}
+
+func startConfiguredService(service serviceControl, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	err := service.Start()
+	if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+		// SCM recovery may have started the old image before UpdateConfig.
+		// Restart once so we only accept a launch with the new configuration.
+		if err := stopServiceAndWait(service, time.Until(deadline)); err != nil {
+			return fmt.Errorf("stop already running service: %w", err)
+		}
+		err = service.Start()
+	}
+	if err != nil {
+		return fmt.Errorf("start service: %w", err)
+	}
+	for time.Now().Before(deadline) {
+		status, err := service.Query()
+		if err != nil {
+			return fmt.Errorf("query service startup: %w", err)
 		}
 		switch status.State {
 		case svc.Running:
@@ -377,50 +414,7 @@ func waitForServiceRunning(service *mgr.Service, timeout time.Duration) error {
 				status.ServiceSpecificExitCode,
 			)
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
 	}
 	return errors.New("service start timed out")
-}
-
-func copyFileAtomic(source, destination string) error {
-	input, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	temporary := destination + ".tmp"
-	_ = os.Remove(temporary)
-	output, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(output, input)
-	if copyErr == nil {
-		copyErr = output.Sync()
-	}
-	closeErr := output.Close()
-	if copyErr != nil {
-		_ = os.Remove(temporary)
-		return copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(temporary)
-		return closeErr
-	}
-	// The SCM can report Stopped just before Windows releases the service image.
-	// Retry the final replace so an in-place upgrade does not strand the service
-	// stopped merely because the old executable still has a transient image lock.
-	var replaceErr error
-	for attempt := 0; attempt < maxAtomicReplaceAttempts; attempt++ {
-		// Rename replaces an existing file, which therefore stays usable when
-		// the replacement never succeeds.
-		if replaceErr = os.Rename(temporary, destination); replaceErr == nil {
-			return nil
-		}
-		if attempt+1 < maxAtomicReplaceAttempts {
-			time.Sleep(atomicReplaceRetryInterval)
-		}
-	}
-	_ = os.Remove(temporary)
-	return fmt.Errorf("replace destination file: %w", replaceErr)
 }

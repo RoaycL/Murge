@@ -3,13 +3,9 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,8 +18,6 @@ import (
 
 	"golang.org/x/sys/windows"
 )
-
-const maxCoreBytes = 128 * 1024 * 1024
 
 type windowsRuntime struct {
 	config            serviceConfig
@@ -338,60 +332,10 @@ func prepareCore(config serviceConfig) (string, string, error) {
 	if archiveDigest != config.ArchiveSHA256 {
 		return "", "", errors.New("packaged mihomo archive digest mismatch")
 	}
-	archive, err := zip.OpenReader(config.ArchivePath)
-	if err != nil {
-		return "", "", err
-	}
-	defer archive.Close()
-	var entry *zip.File
-	for _, candidate := range archive.File {
-		if candidate.Name == config.ArchiveInnerName {
-			if entry != nil {
-				return "", "", errors.New("duplicate mihomo archive entry")
-			}
-			entry = candidate
-		}
-	}
-	if entry == nil || entry.FileInfo().IsDir() || entry.UncompressedSize64 > maxCoreBytes {
-		return "", "", errors.New("mihomo archive entry is invalid")
-	}
-	reader, err := entry.Open()
-	if err != nil {
-		return "", "", err
-	}
-	defer reader.Close()
-	temporary := filepath.Join(config.StateDirectory, "core.exe.tmp")
-	_ = os.Remove(temporary)
-	output, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-	if err != nil {
-		return "", "", err
-	}
-	hash := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(output, hash), io.LimitReader(reader, maxCoreBytes+1))
-	if copyErr == nil {
-		copyErr = output.Sync()
-	}
-	closeErr := output.Close()
-	if copyErr != nil {
-		_ = os.Remove(temporary)
-		return "", "", copyErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(temporary)
-		return "", "", closeErr
-	}
-	if written <= 0 || written > maxCoreBytes {
-		_ = os.Remove(temporary)
-		return "", "", errors.New("extracted mihomo size is invalid")
-	}
-	coreDigest := hex.EncodeToString(hash.Sum(nil))
 	corePath := filepath.Join(config.StateDirectory, "core.exe")
-	if err := os.Rename(temporary, corePath); err != nil {
-		_ = os.Remove(corePath)
-		if err = os.Rename(temporary, corePath); err != nil {
-			_ = os.Remove(temporary)
-			return "", "", err
-		}
+	coreDigest, err := extractCore(config.ArchivePath, config.ArchiveInnerName, corePath)
+	if err != nil {
+		return "", "", fmt.Errorf("extract packaged mihomo: %w", err)
 	}
 	return corePath, coreDigest, nil
 }

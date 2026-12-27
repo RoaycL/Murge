@@ -211,7 +211,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 try
                 {
                     if (target.SelectedItem is null) throw new InvalidOperationException("请选择出站策略。");
-                    var warning = await LocalRulesPage.SaveLine(default, line);
+                    JsonElement saved = default;
+                    var warning = await LocalRulesPage.SaveLine(default, line, state => saved = state);
                     if (warning.Length > 0)
                     {
                         message.Severity = InfoBarSeverity.Warning;
@@ -220,10 +221,10 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     else
                     {
                         string result;
-                        try { result = await LocalRulesPage.CheckRuntime(line); }
+                        try { result = await LocalRulesPage.CheckRuntime(line, saved); }
                         catch (Exception error) { result = $"尚未确认内核是否加载。{error.Message}"; }
                         message.Severity = InfoBarSeverity.Informational;
-                        message.Message = $"本地规则已保存。{result} 可在“规则 → 本地规则”调整顺序。";
+                        message.Message = $"本地规则已保存。{result} 可在“规则 → 本地与覆写规则”调整顺序。";
                     }
                 }
                 catch (Exception error)

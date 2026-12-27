@@ -27,7 +27,7 @@ export interface LocalRule {
 /** One final rule in the active profile, before runtime-only rules are prepended. */
 export interface RuleSource {
   position: number
-  kind: 'local' | 'override' | 'edited' | 'tailnet'
+  kind: 'local' | 'override' | 'edited' | 'tailnet' | 'unconfirmed'
   id: string
   name: string
   rule: string
@@ -102,6 +102,7 @@ export interface LocalState {
   skippedRules: string[]
   /** Total includes untouched subscription rules, which have no source record. */
   ruleCount?: number
+  runtimeRulePrefix?: number
   ruleSources?: RuleSource[]
   skippedGroups?: string[]
   /** Per local node id: groups it should join that the active config lacks. */
@@ -251,16 +252,32 @@ export function formatRuleLine(rule: ParsedRule): string {
 }
 
 export function normalizedRuleType(type: string): string {
-  let flat = type.replace(/[-_]/g, '').toUpperCase()
+  let flat = type.trim().replace(/[-_]/g, '').toUpperCase()
   if (flat === 'IPCIDR6') flat = 'IPCIDR'
   if (flat === 'SRCIPCIDR6') flat = 'SRCIPCIDR'
   if (flat === 'FINAL') flat = 'MATCH'
+  if (flat === 'SUBRULE') flat = 'SUBRULES'
   return flat
 }
 
 /** Normalized identity of a rule, comparable with a `/rules` row. */
 export function ruleIdentity(type: string, payload: string, target: string): string {
-  return `${normalizedRuleType(type)}|${payload.trim().toLowerCase()}|${target.trim()}`
+  const kind = normalizedRuleType(type)
+  let value = payload.trim()
+  if (kind === 'MATCH') value = ''
+  // Process paths, regular expressions and rule-set names can differ by case.
+  if (['DOMAIN', 'DOMAINSUFFIX', 'DOMAINKEYWORD', 'DOMAINWILDCARD'].includes(kind)) value = value.toLowerCase()
+  if ((kind === 'IPCIDR' || kind === 'SRCIPCIDR') && value.includes(':')) {
+    const slash = value.indexOf('/')
+    if (slash > 0) {
+      // Canonicalize IPv6 without resolving the address.
+      try {
+        const address = new URL(`http://[${value.slice(0, slash)}]/`).hostname
+        value = address.slice(1, -1) + '/' + value.slice(slash + 1).trim()
+      } catch { /* retain the literal value */ }
+    }
+  }
+  return JSON.stringify([kind, value, target.trim()])
 }
 
 /** Tailscale's tailnet rules for a node (local_edits.rs `tailnet_rules_for`). */

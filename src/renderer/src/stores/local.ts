@@ -30,6 +30,8 @@ export const useLocalStore = defineStore('local', () => {
   const loaded = ref(false)
   const busy = ref(false)
   const lastError = ref<string | null>(null)
+  let readRequest = 0
+  let saving: Promise<LocalState> | undefined
 
   const settings = computed(() => state.value.settings)
   const profileId = computed(() => state.value.profile?.id ?? null)
@@ -65,11 +67,17 @@ export const useLocalStore = defineStore('local', () => {
   })
 
   async function refresh(): Promise<void> {
+    const request = ++readRequest
+    if (saving) await saving.catch(() => undefined)
+    if (request !== readRequest) return
     try {
-      state.value = await window.desktop.local.getState()
+      const next = await window.desktop.local.getState()
+      if (request !== readRequest) return
+      state.value = next
       loaded.value = true
       lastError.value = null
     } catch (error) {
+      if (request !== readRequest) return
       lastError.value = toProtocolError(error).message
     }
   }
@@ -77,9 +85,12 @@ export const useLocalStore = defineStore('local', () => {
   /** Save the next settings; returns the error message (null on success). */
   async function save(next: LocalSettings): Promise<string | null> {
     if (busy.value) return t('common.busyPrevious')
+    ++readRequest
     busy.value = true
     try {
-      state.value = await window.desktop.local.save(plainClone(next))
+      saving = window.desktop.local.save(plainClone(next))
+      state.value = await saving
+      loaded.value = true
       lastError.value = null
       // Saved and accepted by the core check, but the running core has not
       // switched to it yet: say so instead of a silent success.
@@ -90,6 +101,7 @@ export const useLocalStore = defineStore('local', () => {
       lastError.value = message
       return message
     } finally {
+      saving = undefined
       busy.value = false
     }
   }
@@ -170,13 +182,12 @@ export const useLocalStore = defineStore('local', () => {
     return save(next)
   }
 
-  function moveRule(id: string, offset: -1 | 1): Promise<string | null> {
+  function swapRules(id: string, neighbour: string): Promise<string | null> {
     const next = clone()
     const index = next.rules.findIndex((rule) => rule.id === id)
-    const target = index + offset
-    if (index < 0 || target < 0 || target >= next.rules.length) return Promise.resolve(null)
-    const [rule] = next.rules.splice(index, 1)
-    next.rules.splice(target, 0, rule)
+    const target = next.rules.findIndex((rule) => rule.id === neighbour)
+    if (index < 0 || target < 0 || target === index) return Promise.resolve(null)
+    ;[next.rules[index], next.rules[target]] = [next.rules[target], next.rules[index]]
     return save(next)
   }
 
@@ -297,7 +308,7 @@ export const useLocalStore = defineStore('local', () => {
     upsertRule,
     removeRule,
     setRuleEnabled,
-    moveRule,
+    swapRules,
     setEdit,
     removeEdit,
     setTailscaleCoexist,

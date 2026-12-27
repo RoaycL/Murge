@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { MihomoRule } from '@shared/mihomo-api'
+import { normalizedRuleType } from '@shared/local'
 import { toProtocolError } from '@shared/protocol-errors'
 
 export type RulesStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -29,22 +30,28 @@ export const useRulesStore = defineStore('rules', () => {
   const sortDirection = ref<SortDirection>('asc')
   let request = 0
 
-  const visibleRows = computed<MihomoRule[]>(() => {
+  // The controller's index is an ID, not the one-based position in match order.
+  const lines = computed(() => new Map(rows.value.map((row, index) => [row, index + 1])))
+
+  function filterRows(sourceMatches?: (rule: MihomoRule, term: string) => boolean): MihomoRule[] {
     const term = search.value.trim().toLowerCase()
     let result = rows.value
     if (term) {
+      const kind = normalizedRuleType(term)
       result = result.filter((rule) => {
         return (
           rule.type.toLowerCase().includes(term) ||
           rule.payload.toLowerCase().includes(term) ||
-          rule.proxy.toLowerCase().includes(term)
+          rule.proxy.toLowerCase().includes(term) ||
+          (kind.length > 0 && normalizedRuleType(rule.type).includes(kind)) ||
+          sourceMatches?.(rule, term)
         )
       })
     }
     const dir = sortDirection.value === 'asc' ? 1 : -1
+    const key = sortKey.value
+    if (key === 'index') return dir === 1 ? result : [...result].reverse()
     return [...result].sort((a, b) => {
-      const key = sortKey.value
-      if (key === 'index') return (a.index - b.index) * dir
       if (key === 'hits') return (hitCountOf(a) - hitCountOf(b)) * dir
       const left = String(a[key] ?? '')
       const right = String(b[key] ?? '')
@@ -52,7 +59,8 @@ export const useRulesStore = defineStore('rules', () => {
       if (left > right) return 1 * dir
       return 0
     })
-  })
+  }
+  const visibleRows = computed(() => filterRows())
 
   const summary = computed<RulesSummary>(() => {
     const total = rows.value.length
@@ -114,6 +122,8 @@ export const useRulesStore = defineStore('rules', () => {
     status,
     lastError,
     rows,
+    lines,
+    filterRows,
     search,
     sortKey,
     sortDirection,

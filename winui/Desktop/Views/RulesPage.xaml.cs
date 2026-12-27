@@ -13,21 +13,32 @@ using Origin = Client.Views.LocalRulesPage.Origin;
 
 namespace Client.Views;
 
-public sealed record InlineRule(JsonElement Source, int? Position, bool CanMoveUp = false,
-    bool CanMoveDown = false, bool Skipped = false)
+public sealed record InlineRule(JsonElement Source, int? Position, bool Skipped = false)
 {
     public bool IsOverride => Source.Str("kind") == "override";
     public string SourceName => IsOverride ? Source.Str("name", "覆写") : "本地";
     public string Line => Source.Str("rule");
     public bool Enabled => IsOverride || Source.Bool("enabled");
     public bool AfterMatch { get; init; }
+    public RuleRow? CoveredBy { get; init; }
+    public string? UpId { get; init; }
+    public string? DownId { get; init; }
+    public bool CanMoveUp => UpId != null;
+    public bool CanMoveDown => DownId != null;
+    public string Explanation => CoveredBy == null ? Caption :
+        $"{Caption}\n第 {CoveredBy.Index} 条 {CoveredBy.Type} {CoveredBy.Payload} → {CoveredBy.Proxy} 已覆盖此域名范围。";
     public string Caption
     {
         get
         {
             string label = IsOverride ? $"覆写 · {SourceName}" : SourceName;
             if (Source.Str("editId").Length > 0) label += " · 已修改";
-            if (Position.HasValue) return $"#{Position}  {label}" + (AfterMatch ? " · 排在 MATCH 之后" : "");
+            if (Position.HasValue)
+            {
+                string hint = AfterMatch ? " · 排在 MATCH 之后" :
+                    CoveredBy != null ? $" · 已被 #{CoveredBy.Index} 覆盖 · {CoveredBy.Proxy}" : "";
+                return $"#{Position}  {label}{hint}";
+            }
             return label + " · " + (!Enabled ? "已停用" : Skipped ? "策略不可用，已跳过" : "内核未确认");
         }
     }
@@ -47,6 +58,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private JsonElement _local;
     private long _nextLocalRead;
     private bool _changing;
+    private bool _binding;
     private long? _hits;
 
     private readonly TextBox Filter = new()
@@ -107,6 +119,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         ApplyFilter();
         if (_visible.Count > 0) RuleList.ScrollIntoView(_visible[0]);
     }
+
+    internal void InvalidateSources() => _nextLocalRead = 0;
 
     private async void RefreshRules(object sender, RoutedEventArgs args)
     {
@@ -209,7 +223,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private async void EditOverride(object sender, RoutedEventArgs args)
     {
         if (sender is Button { DataContext: InlineRule { IsOverride: true } row })
-            await RunEditor(() => OverridesPage.EditById(this, row.Source.Str("id")));
+            await RunEditor(() => OverridesPage.EditById(this, row.Source.Str("id"), _local.Get("profile").Str("id")));
     }
 
     private async Task RunEditor(Func<Task> edit)
@@ -229,7 +243,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private void StoreState(JsonElement state)
     {
         _local = state;
-        _nextLocalRead = Environment.TickCount64 + 60_000;
+        _nextLocalRead = state.Str("reloadError").Length == 0 ? Environment.TickCount64 + 60_000 : 0;
         var edits = state.Get("settings").Get("profileEdits").Get(state.Get("profile").Str("id")).Rows().Count();
         LocalDetails.Text = edits > 0 ? $"管理本地规则 · 订阅修改 {edits}" : "管理本地规则";
     }
@@ -237,14 +251,43 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private void DisplayInline(string query)
     {
         if (_sources == null) return;
-        var items = query.Length == 0 ? _sources.Inline : _sources.Inline.Where(r =>
-            r.Line.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-            r.Caption.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var items = VisibleRules(_sources.Inline, query);
         LocalEmpty.Text = query.Length == 0 ? "暂无本地规则或适用于当前配置的覆写规则。" : "没有匹配的本地或覆写规则";
         LocalEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         RuleSurface.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (LocalList.ItemsSource is not InlineRule[] previous || !items.SequenceEqual(previous, InlineComparer.Instance))
-            LocalList.ItemsSource = items;
+        if (LocalList.ItemsSource is InlineRule[] previous && items.SequenceEqual(previous, InlineComparer.Instance)) return;
+        _binding = true;
+        try { LocalList.ItemsSource = items; }
+        finally { _binding = false; }
+    }
+
+    // Move targets follow the visible order, not the positions in the saved
+    // array. Filtered, disabled and skipped entries keep their original slots.
+    internal static InlineRule[] VisibleRules(InlineRule[] all, string query)
+    {
+        var items = new List<InlineRule>();
+        var previous = new Dictionary<(bool, bool, bool), int>();
+        foreach (var rule in all)
+        {
+            if (query.Length > 0 && !rule.Line.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !rule.Caption.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !rule.Line.Split(',', 2)[0].Replace("-", "").Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var visible = rule;
+            if (!rule.IsOverride)
+            {
+                var group = (rule.Enabled, rule.Skipped, rule.Position.HasValue);
+                if (previous.TryGetValue(group, out int index))
+                {
+                    var above = items[index];
+                    items[index] = above with { DownId = rule.Source.Str("id") };
+                    visible = rule with { UpId = above.Source.Str("id") };
+                }
+                previous[group] = items.Count;
+            }
+            items.Add(visible);
+        }
+        return items.ToArray();
     }
 
     private sealed class InlineComparer : IEqualityComparer<InlineRule>
@@ -253,7 +296,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
         public bool Equals(InlineRule? a, InlineRule? b) => a != null && b != null &&
             a.Source.Str("id") == b.Source.Str("id") && a.Line == b.Line && a.Caption == b.Caption &&
             a.IsOverride == b.IsOverride && a.Enabled == b.Enabled && a.Skipped == b.Skipped &&
-            a.CanMoveUp == b.CanMoveUp && a.CanMoveDown == b.CanMoveDown;
+            a.UpId == b.UpId && a.DownId == b.DownId && a.Explanation == b.Explanation;
         public int GetHashCode(InlineRule row) => row.Source.Str("id").GetHashCode();
     }
 
@@ -262,19 +305,23 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private async void LocalAction(object sender, RoutedEventArgs args)
     {
         if (sender is Button { DataContext: InlineRule { IsOverride: false } row, Tag: string action })
-            await ChangeLocal(action, row.Source);
+        {
+            var target = action switch { "up" => row.UpId, "down" => row.DownId, _ => null };
+            if (action is "up" or "down" && target == null) return;
+            await ChangeLocal(action, row.Source, target);
+        }
     }
 
     private async void LocalToggled(object sender, RoutedEventArgs args)
     {
         // Realizing or recycling a list item also sets IsOn from its one-way binding.
         if (sender is not ToggleSwitch { IsLoaded: true, DataContext: InlineRule { IsOverride: false } row } toggle ||
-            toggle.IsOn == row.Enabled || _changing) return;
+            toggle.IsOn == row.Enabled || _changing || _binding) return;
         await ChangeLocal("toggle", row.Source);
         if (ReferenceEquals(toggle.DataContext, row) && toggle.IsOn != row.Enabled) toggle.IsOn = row.Enabled;
     }
 
-    private async Task ChangeLocal(string action, JsonElement source)
+    private async Task ChangeLocal(string action, JsonElement source, string? target = null)
     {
         if (_changing || _editing || source.Str("kind") == "override") return;
         _changing = true;
@@ -290,7 +337,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             }
             else
             {
-                var warning = await LocalRulesPage.MutateRule(source, action, Capture);
+                var warning = await LocalRulesPage.MutateRule(source, action, Capture, target);
                 if (warning == null) return;
                 await LocalStore.Feedback(warning);
             }
@@ -301,7 +348,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             var focus = source.Str("id");
             if (focus.Length == 0) focus = saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
             StoreState(saved);
-            await RefreshAsync(default);
+            await ReadRules(default, savedLocally: true);
             if (IsLoaded && LocalList.Items.OfType<InlineRule>()
                 .FirstOrDefault(r => !r.IsOverride && r.Source.Str("id") == focus) is { } item)
                 LocalList.ScrollIntoView(item);
@@ -318,7 +365,34 @@ public sealed partial class RulesPage : Page, IRefreshPage
         }
     }
 
-    public async Task RefreshAsync(CancellationToken cancellationToken)
+    public Task RefreshAsync(CancellationToken token) =>
+        _changing ? Task.CompletedTask : ReadRules(token, savedLocally: false);
+
+    private async Task<bool> ReadSources(int revision, CancellationToken token)
+    {
+        JsonElement state;
+        try { state = await Call("local:get-state"); }
+        catch when (revision == _revision && !token.IsCancellationRequested)
+        {
+            // Without a fresh snapshot, an old profile's buttons must not survive.
+            _local = default;
+            _sources = null;
+            _rows = [];
+            _hits = null;
+            _nextLocalRead = 0;
+            RefreshActions();
+            RuleSurface.Visibility = Visibility.Collapsed;
+            LocalEmpty.Text = "无法读取本地规则与覆写，请刷新后重试。";
+            LocalEmpty.Visibility = Visibility.Visible;
+            ApplyFilter();
+            throw;
+        }
+        if (revision != _revision || token.IsCancellationRequested) return false;
+        StoreState(state);
+        return true;
+    }
+
+    private async Task ReadRules(CancellationToken cancellationToken, bool savedLocally)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int revision = ++_revision;
@@ -334,19 +408,14 @@ public sealed partial class RulesPage : Page, IRefreshPage
                 // Keep the local controls available, but never retain stale priorities.
                 _rows = [];
                 _hits = null;
-                if (!_changing) StoreState(await Call("local:get-state"));
-                if (!cancellationToken.IsCancellationRequested && revision == _revision) BindSources();
+                if (!savedLocally && !await ReadSources(revision, cancellationToken)) return;
+                BindSources();
                 throw;
             }
             if (cancellationToken.IsCancellationRequested || revision != _revision) return;
-            var refresh = Core.IsStandalone && (_changing || Environment.TickCount64 >= _nextLocalRead ||
+            var refresh = Core.IsStandalone && (savedLocally || _sources == null || Environment.TickCount64 >= _nextLocalRead ||
                 rows.Length != _rows.Length || rows.Where((r, i) => !LocalRulesPage.SameRule(r, _rows[i])).Any());
-            if (refresh && !_changing)
-            {
-                var state = await Call("local:get-state");
-                if (cancellationToken.IsCancellationRequested || revision != _revision) return;
-                StoreState(state);
-            }
+            if (refresh && !savedLocally && !await ReadSources(revision, cancellationToken)) return;
             _rows = rows;
             _hits = rows.Any(r => r.Hits.HasValue) ? rows.Sum(r => r.Hits ?? 0) : null;
             if (refresh) BindSources();
@@ -372,7 +441,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
         DisplayInline(query);
         bool Match(string? value) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
         var matches = query.Length == 0 ? _rows : _rows.Where(row =>
-            Match(row.Type) || Match(row.Payload) || Match(row.Proxy)).ToArray();
+            Match(row.Type) || Match(row.Payload) || Match(row.Proxy) || _sources?.MatchesSource(row, query) == true).ToArray();
         RuleRow[] Ordered<T>(Func<RuleRow, T> key) =>
             (_descending ? matches.OrderByDescending(key) : matches.OrderBy(key)).ToArray();
         matches = _sort switch

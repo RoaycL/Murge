@@ -6,10 +6,10 @@ import { useToast } from '../composables/use-toast'
 import SurfaceCard from './SurfaceCard.vue'
 import AppIcon from './AppIcon.vue'
 import LocalRuleDrawer, { type SubscriptionRuleRef } from './LocalRuleDrawer.vue'
-import type { RuleSources } from '../lib/rule-sources'
+import { localMoveTargets, type RuleSources } from '../lib/rule-sources'
 import { RULE_TYPE_KEYWORDS, isManagedProxy, normalizedRuleType, plainClone, type LocalRule, type RuleEdit } from '@shared/local'
 
-const props = defineProps<{ sources: RuleSources; search: string }>()
+const props = defineProps<{ sources: RuleSources; search: string; refreshing: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const local = useLocalStore()
 const toast = useToast()
@@ -33,6 +33,7 @@ const edits = computed(() => local.profileEdits.filter(edit => {
 }))
 const stale = computed(() => new Set(local.state.staleEdits))
 const skipped = computed(() => new Set(local.state.skippedRules))
+const moves = computed(() => localMoveTargets(rules.value, skipped.value))
 const targets = computed(() => local.state.targets.filter((name) => !isManagedProxy(local.state, name)))
 
 function keyword(type: string): string {
@@ -101,8 +102,10 @@ async function removeRule(rule: LocalRule): Promise<void> {
   await done(await local.removeRule(rule.id), t('common.deleted'))
 }
 
-async function move(rule: LocalRule, offset: -1 | 1): Promise<void> {
-  const message = await local.moveRule(rule.id, offset)
+async function move(rule: LocalRule, direction: 'up' | 'down'): Promise<void> {
+  const neighbour = moves.value.get(rule.id)?.[direction]
+  if (!neighbour || props.refreshing) return
+  const message = await local.swapRules(rule.id, neighbour)
   if (message) toast.error(t('localRules.moveFailed'), message)
   else emit('changed')
 }
@@ -117,7 +120,7 @@ defineExpose({ editSubscriptionRule, openLocal })
       <button type="button" class="surge-button compact" :disabled="local.busy" @click="openLocal()">{{ t('localRules.add') }}</button>
     </header>
     <SurfaceCard v-if="rules.length" class="local-rule-list">
-      <div v-for="{ rule, index, line, edit } in rules" :key="'enabled' in rule ? rule.id : 'override-' + rule.position"
+      <div v-for="{ rule, line, edit, coveredBy } in rules" :key="'enabled' in rule ? rule.id : 'override-' + rule.position"
         class="local-rule-row" :class="{ off: 'enabled' in rule && !rule.enabled }">
         <div class="local-edit-text">
           <code :title="rule.rule">{{ rule.rule }}</code>
@@ -127,12 +130,13 @@ defineExpose({ editSubscriptionRule, openLocal })
             <span v-else-if="'enabled' in rule && skipped.has(rule.id)" class="local-rule-error">{{ t('localRules.policyMissing') }}</span>
             <span v-else>{{ line ? t('localRules.coreLine', [line]) : t('localRules.unconfirmed') }}</span>
             <span v-if="line && sources.matchLine && line > sources.matchLine" class="local-rule-warning"> · {{ t('localRules.afterMatch') }}</span>
+            <span v-else-if="coveredBy" class="local-rule-warning" :title="t('localRules.coveredBy', [coveredBy.line, coveredBy.proxy])"> · {{ t('localRules.coveredBy', [coveredBy.line, coveredBy.proxy]) }}</span>
             <span v-if="'name' in rule" :title="rule.name"> · {{ rule.name || t('overrides.unnamed') }}</span>
           </small>
         </div>
         <div v-if="'enabled' in rule" class="local-rule-actions">
-          <button type="button" class="icon-control" :disabled="local.busy || index === 0" :aria-label="t('common.moveUp')" :title="t('common.moveUp')" @click="move(rule, -1)"><AppIcon name="move-up" :size="14" /></button>
-          <button type="button" class="icon-control" :disabled="local.busy || index === local.settings.rules.length - 1" :aria-label="t('common.moveDown')" :title="t('common.moveDown')" @click="move(rule, 1)"><AppIcon name="move-down" :size="14" /></button>
+          <button type="button" class="icon-control" :disabled="local.busy || refreshing || !moves.get(rule.id)?.up" :aria-label="t('common.moveUp')" :title="t('common.moveUp')" @click="move(rule, 'up')"><AppIcon name="move-up" :size="14" /></button>
+          <button type="button" class="icon-control" :disabled="local.busy || refreshing || !moves.get(rule.id)?.down" :aria-label="t('common.moveDown')" :title="t('common.moveDown')" @click="move(rule, 'down')"><AppIcon name="move-down" :size="14" /></button>
           <button type="button" class="surge-button compact" :disabled="local.busy" @click="openLocal(rule)">{{ t('common.edit') }}</button>
           <button type="button" class="surge-button compact danger" :disabled="local.busy" @click="removeRule(rule)">{{ t('common.delete') }}</button>
           <button type="button" class="switch" :class="{ on: rule.enabled }" role="switch" :aria-checked="rule.enabled" :aria-label="t('localRules.enable', [rule.rule])" :disabled="local.busy" @click="toggleRule(rule)" />

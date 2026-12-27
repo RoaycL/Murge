@@ -172,7 +172,7 @@ internal static class LocalStore
             {
                 var read = await Call("local:get-state");
                 if (!JsonNode.DeepEquals(Object(saved.Get("settings")), Object(read.Get("settings"))) ||
-                    (verify != null && !verify(read)))
+                    (verify != null && !verify(warning.Length > 0 ? saved : read)))
                     return "已提交，但回读结果与预期不符。请刷新后核对。\n" + warning;
             }
             catch (Exception error)

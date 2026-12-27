@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { locale, t } from '@shared/i18n'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRulesStore, type RulesSortKey } from '../stores/rules'
 import { useProvidersStore } from '../stores/providers'
 import { useKernelStore } from '../stores/kernel'
+import { useProfilesStore } from '../stores/profiles'
 import AppIcon from '../components/AppIcon.vue'
 import RefreshAllButton from '../components/RefreshAllButton.vue'
 import RefreshIndicator from '../components/RefreshIndicator.vue'
@@ -11,16 +12,21 @@ import LocalRulesSection from '../components/LocalRulesSection.vue'
 import { useLocalStore } from '../stores/local'
 import { resolveRuleSources } from '../lib/rule-sources'
 import { RULE_TYPE_KEYWORDS, isManagedProxy, ruleIdentity } from '@shared/local'
+import { toProtocolError } from '@shared/protocol-errors'
 import type { MihomoRule } from '@shared/mihomo-api'
 
 const rules = useRulesStore()
 const providers = useProvidersStore()
 const kernel = useKernelStore()
+const profiles = useProfilesStore()
 const local = useLocalStore()
 const localSection = ref<InstanceType<typeof LocalRulesSection> | null>(null)
 const initializing = ref(true)
 const sourceReadFailed = ref(false)
-const snapshotReady = computed(() => !initializing.value && !sourceReadFailed.value && kernel.status.phase === 'running' && rules.status === 'ready')
+const statusError = ref('')
+let request = 0
+const runtimeReady = computed(() => !initializing.value && !statusError.value && kernel.status.phase === 'running' && rules.status === 'ready')
+const snapshotReady = computed(() => runtimeReady.value && !sourceReadFailed.value)
 const sources = computed(() => resolveRuleSources(local.state,
   snapshotReady.value ? rules.rows : []
 ))
@@ -30,6 +36,7 @@ function ruleOrigin(row: MihomoRule): 'local' | 'override' | 'edited' | 'managed
   if (!snapshotReady.value || local.state.reloadError) return 'fixed'
   const match = sources.value.byRow.get(row)
   if (match) {
+    if (match.source.kind === 'unconfirmed') return 'unconfirmed'
     if (match.source.kind === 'override') return 'override'
     if (match.source.kind === 'edited') return match.edit ? 'edited' : 'fixed'
     return 'local'
@@ -45,10 +52,17 @@ function ruleOrigin(row: MihomoRule): 'local' | 'override' | 'edited' | 'managed
   return RULE_TYPE_KEYWORDS[row.type] ? 'subscription' : 'fixed'
 }
 
-const tableRows = computed(() => rules.visibleRows.map(row => ({ row, origin: ruleOrigin(row) })))
+const tableRows = computed(() => rules.filterRows((row, term) => {
+  const source = sources.value.byRow.get(row)?.source
+  if (!source) return false
+  const name = source.kind === 'override' ? t('localRules.override') : source.kind === 'local' ? t('common.local') : ''
+  return [source.rule, source.name, name].some(value => value.toLowerCase().includes(term))
+}).map(row => ({ row, line: rules.lines.get(row), origin: ruleOrigin(row) })))
 
 function editRow(row: MihomoRule): void {
-  const edit = ruleOrigin(row) === 'edited'
+  const origin = ruleOrigin(row)
+  if (local.busy || !rules.lines.has(row) || (origin !== 'edited' && origin !== 'subscription')) return
+  const edit = origin === 'edited'
     ? sources.value.byRow.get(row)?.edit ?? local.editedIdentities.get(ruleIdentity(row.type, row.payload, row.proxy))
     : undefined
   localSection.value?.editSubscriptionRule(row, edit)
@@ -83,20 +97,40 @@ function formatUpdatedAt(value?: string): string {
 }
 
 async function init(): Promise<void> {
+  const current = ++request
   initializing.value = true
   try {
-    await Promise.all([kernel.refresh(), local.refresh()])
-    sourceReadFailed.value = Boolean(local.lastError)
-    if (kernel.status.phase !== 'running') return
-    await rules.load()
-    void providers.loadRuleProviders()
-  } finally {
+    const [status] = await Promise.allSettled([kernel.refresh(), local.refresh()])
+    if (current !== request) return
+    sourceReadFailed.value = !local.loaded || Boolean(local.lastError)
+    statusError.value = status.status === 'rejected' ? toProtocolError(status.reason).message : ''
+    if (statusError.value || kernel.status.phase !== 'running') return
     initializing.value = false
+    await rules.load()
+    if (current === request) void providers.loadRuleProviders()
+  } finally {
+    if (current === request) initializing.value = false
   }
 }
 
-onMounted(() => {
+// Tray activations do not emit a profile event. Check only metadata on focus
+// so switching away and back does not discard an open editor unnecessarily.
+function checkProfile(): void { void profiles.load() }
+onMounted(async () => {
+  const current = request
+  if (profiles.status === 'idle') await profiles.load()
+  if (current !== request) return
+  window.addEventListener('focus', checkProfile)
   void init()
+})
+onUnmounted(() => {
+  ++request
+  window.removeEventListener('focus', checkProfile)
+})
+
+// Activation and external editor saves can complete while this page is open.
+watch([() => profiles.currentId, () => profiles.active?.updatedAt], () => {
+  if (request && profiles.status === 'ready') void init()
 })
 
 watch(() => kernel.status.phase, (phase, previous) => {
@@ -113,30 +147,36 @@ watch(() => kernel.status.phase, (phase, previous) => {
       <input :value="rules.search" :aria-label="t('rules.search')" :placeholder="t('rules.search')" @input="rules.setSearch(($event.target as HTMLInputElement).value)">
     </header>
 
-    <LocalRulesSection ref="localSection" :sources="sources" :search="rules.search" @changed="onLocalChanged" />
+    <div v-if="!initializing && sourceReadFailed" class="empty-state">
+      <p>{{ t('localRules.loadFailed') }}</p>
+      <span>{{ local.lastError }}</span>
+      <button type="button" @click="init">{{ t('common.retry') }}</button>
+    </div>
+    <LocalRulesSection v-else-if="!initializing" ref="localSection" :key="local.profileId ?? ''" :sources="sources"
+      :search="rules.search" :refreshing="rules.status === 'loading'" @changed="onLocalChanged" />
 
-    <div v-if="rules.status === 'ready'" class="rules-counters">
+    <div v-if="runtimeReady" class="rules-counters">
       <span>{{ t('rules.total', [rules.summary.total]) }}<span v-if="rules.summary.totalHits !== null"> {{ t('rules.hits', [rules.summary.totalHits]) }}</span></span>
       <span class="rules-hint">{{ t('rules.orderNote') }}</span>
     </div>
 
-    <div v-if="kernel.status.phase !== 'running'" class="empty-state">
+    <div v-if="!initializing && (statusError || (kernel.status.phase === 'running' && rules.status === 'error'))" class="empty-state">
+      <p>{{ t('rules.loadFailed') }}</p>
+      <span>{{ statusError || rules.lastError }}</span>
+      <button type="button" @click="init">{{ t('common.retry') }}</button>
+    </div>
+
+    <div v-else-if="!initializing && kernel.status.phase !== 'running'" class="empty-state">
       <p>{{ t('common.coreNotStarted') }}</p>
       <span>{{ t('rules.startHint') }}</span>
     </div>
 
-    <div v-else-if="rules.status === 'error'" class="empty-state">
-      <p>{{ t('rules.loadFailed') }}</p>
-      <span>{{ rules.lastError }}</span>
-      <button type="button" @click="init">{{ t('common.retry') }}</button>
-    </div>
-
-    <div v-else-if="rules.status === 'ready' && rules.visibleRows.length === 0" class="empty-state">
+    <div v-else-if="runtimeReady && tableRows.length === 0" class="empty-state">
       <p>{{ rules.search ? t('rules.noMatch') : t('rules.empty') }}</p>
       <span v-if="rules.search">{{ t('rules.adjustSearch') }}</span>
     </div>
 
-    <div v-else class="table-frame">
+    <div v-else-if="runtimeReady" class="table-frame">
       <table>
         <thead>
           <tr>
@@ -146,8 +186,8 @@ watch(() => kernel.status.phase, (phase, previous) => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="{ row, origin } in tableRows" :key="row.index">
-            <td>{{ row.index }}</td>
+          <tr v-for="{ row, line, origin } in tableRows" :key="line">
+            <td :title="t('rules.controllerId', [row.index])">{{ line }}</td>
             <td>{{ row.type }}</td>
             <td :title="row.payload">{{ row.payload }}</td>
             <td :title="row.proxy">{{ row.proxy }}</td>

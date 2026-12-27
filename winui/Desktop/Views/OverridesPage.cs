@@ -129,14 +129,21 @@ internal sealed partial class OverridesPage : NativePage
         await LocalStore.Feedback(result.Str("reloadError"));
     }
 
-    internal static async Task EditById(FrameworkElement owner, string id)
+    internal static bool AppliesTo(JsonElement item, JsonElement[] profiles, string profile) =>
+        profile.Length > 0 && profiles.Any(p => p.Str("id") == profile && p.Bool("active")) &&
+        item.Bool("enabled") && (item.Str("scope") == "global" ||
+            (item.Str("scope") == "profile" && item.Str("profileId") == profile));
+
+    internal static async Task EditById(FrameworkElement owner, string id, string profile)
     {
         var snapshot = await Call("overrides:list");
         var item = snapshot.Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
         if (id.Length == 0 || item.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("这项覆写已不存在，请刷新规则列表。");
         var profiles = (await Call("profiles:list")).Rows().ToArray();
-        if (owner.IsLoaded) await EditDocument(owner, item, profiles);
+        if (!AppliesTo(item, profiles, profile))
+            throw new InvalidOperationException("当前配置或覆写范围已变更，请刷新后再选择规则。");
+        if (owner.IsLoaded) await EditDocument(owner, item, profiles, profile);
     }
 
     private async Task Editor(JsonElement item, JsonElement[] profiles)
@@ -146,7 +153,8 @@ internal sealed partial class OverridesPage : NativePage
         if (IsLoaded) await LoadAsync(default);
     }
 
-    private static async Task<bool> EditDocument(FrameworkElement owner, JsonElement item, JsonElement[] profiles)
+    private static async Task<bool> EditDocument(FrameworkElement owner, JsonElement item, JsonElement[] profiles,
+        string? activeProfile = null)
     {
         var id = item.Str("id");
         var name = Field("名称", item.Str("name"));
@@ -172,6 +180,14 @@ internal sealed partial class OverridesPage : NativePage
                 content = Document(content, item.Str("content"))
             };
             if (input.content.Trim().Length == 0) throw new InvalidOperationException("请填写覆写内容。");
+            if (id.Length > 0)
+            {
+                var current = (await Call("overrides:list")).Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
+                if (current.ValueKind != JsonValueKind.Object || !JsonElement.DeepEquals(current, item))
+                    throw new InvalidOperationException("这项覆写已被修改或删除，请重新打开后核对。");
+                if (activeProfile != null && !AppliesTo(current, (await Call("profiles:list")).Rows().ToArray(), activeProfile))
+                    throw new InvalidOperationException("当前配置已变更，请重新打开规则列表。");
+            }
             var saved = id.Length == 0 ? await Call("overrides:create", input) : await Call("overrides:update", id, input);
             warning = saved.Str("reloadError");
         }, name, kind, scope, content, Label("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。", true))) return false;

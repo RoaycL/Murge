@@ -30,49 +30,74 @@ pub struct ApplyOverridesResult {
 }
 
 /// Only local snapshots need provenance. No script or full config is retained.
-pub(crate) struct RuleOwner {
-    pub id: String,
-    pub name: String,
+#[derive(PartialEq)]
+pub(crate) enum RuleOwner {
+    Override { id: String, name: String },
+    Unconfirmed,
 }
 
 pub(crate) type RuleOwners = Vec<Option<Arc<RuleOwner>>>;
 
 fn owner(item: &OverrideItem) -> Arc<RuleOwner> {
-    Arc::new(RuleOwner {
+    Arc::new(RuleOwner::Override {
         id: item.id.clone(),
         name: item.name.clone(),
     })
 }
 
-// JS can replace the array or mutate it in place. Match surviving raw lines
-// by occurrence (FIFO), so a duplicate added by the script gets its own slot.
+// JS can replace the array or mutate it in place. Check for an intact old
+// array before matching individual lines: a prepend can duplicate a late rule.
 fn trace_script(
     previous: &Map<String, Value>,
     next: &Map<String, Value>,
     item: &OverrideItem,
     owners: &mut RuleOwners,
 ) {
-    if previous.get("rules") == next.get("rules") {
+    fn rules(config: &Map<String, Value>) -> &[Value] {
+        config
+            .get("rules")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    let before = rules(previous);
+    let after = rules(next);
+    if before == after {
         return;
     }
+    let current = owner(item);
+    let appended = after.starts_with(before);
+    let prepended = after.ends_with(before);
+    if appended || prepended {
+        let extra = after.len() - before.len();
+        let uncertain = Arc::new(RuleOwner::Unconfirmed);
+        let at = |i: usize, offset: usize| match i.checked_sub(offset) {
+            Some(j) if j < before.len() => owners.get(j).cloned().flatten(),
+            _ => Some(current.clone()),
+        };
+        *owners = (0..after.len())
+            .map(|i| {
+                let source = at(i, if appended { 0 } else { extra });
+                // If both placements fit, only the positions on which they
+                // disagree must be read-only. None denotes a real profile row.
+                if appended && prepended && source != at(i, extra) {
+                    Some(uncertain.clone())
+                } else {
+                    source
+                }
+            })
+            .collect();
+        return;
+    }
+    // General reorder: consume surviving raw lines in occurrence order.
     let mut slots: HashMap<&str, VecDeque<usize>> = HashMap::new();
-    for (i, rule) in previous
-        .get("rules")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (i, rule) in before.iter().enumerate() {
         if let Some(line) = rule.as_str() {
             slots.entry(line).or_default().push_back(i);
         }
     }
-    let current = owner(item);
-    *owners = next
-        .get("rules")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    *owners = after
+        .iter()
         .map(|rule| {
             let line = rule.as_str()?;
             match slots.get_mut(line).and_then(VecDeque::pop_front) {
@@ -419,6 +444,39 @@ mod tests {
     }
 
     #[test]
+    fn script_inserting_identical_rules_at_opposite_ends_keeps_the_old_block() {
+        let items = [
+            item("yaml", "+rules: ['MATCH,DIRECT']", 0),
+            item(
+                "js",
+                "function main(c) { c.rules.unshift('DOMAIN,x,DIRECT'); }",
+                1,
+            ),
+            item(
+                "js",
+                "function main(c) { c.rules.push('MATCH,DIRECT'); }",
+                2,
+            ),
+        ];
+        let mut owners = Vec::new();
+        let result =
+            apply_with_rule_owners("rules: ['DOMAIN,x,DIRECT']", &items, Some(&mut owners));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(owner_ids(&owners), ["id-1", "id-0", "profile", "id-2"]);
+    }
+
+    fn owner_ids(owners: &RuleOwners) -> Vec<&str> {
+        owners
+            .iter()
+            .map(|owner| match owner.as_deref() {
+                Some(RuleOwner::Override { id, .. }) => id.as_str(),
+                Some(RuleOwner::Unconfirmed) => "unconfirmed",
+                None => "profile",
+            })
+            .collect()
+    }
+
+    #[test]
     fn traced_yaml_obeys_replacement_and_first_occurrence_in_both_directions() {
         let base = "rules:\n  - MATCH,OLD\n";
         let items = [
@@ -439,13 +497,7 @@ mod tests {
             parse_yaml_to_object(&result.text).unwrap()["rules"],
             json!(["MATCH,B", "MATCH,A", "MATCH,C"])
         );
-        assert_eq!(
-            owners
-                .iter()
-                .map(|owner| owner.as_ref().unwrap().id.as_str())
-                .collect::<Vec<_>>(),
-            ["id-1", "id-0", "id-1"]
-        );
+        assert_eq!(owner_ids(&owners), ["id-1", "id-0", "id-1"]);
     }
 
     #[test]
@@ -470,13 +522,7 @@ mod tests {
             parse_yaml_to_object(&result.text).unwrap()["rules"],
             json!(["MATCH,A", "MATCH,A", "MATCH,C"])
         );
-        assert_eq!(
-            owners
-                .iter()
-                .map(|owner| owner.as_ref().unwrap().id.as_str())
-                .collect::<Vec<_>>(),
-            ["id-0", "id-1", "id-2"]
-        );
+        assert_eq!(owner_ids(&owners), ["id-0", "id-1", "id-2"]);
     }
 
     #[test]

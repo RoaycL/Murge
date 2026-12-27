@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::error::IpcError;
-use crate::override_apply::{parse_yaml_to_object, stringify_yaml};
+use crate::override_apply::{parse_yaml_to_object, stringify_yaml, RuleOwner};
 
 const SETTINGS_DIR: &str = "local";
 const SETTINGS_FILE: &str = "local.json";
@@ -308,7 +308,10 @@ fn normalize_payload(kind: &str, payload: &str) -> String {
             }
         }
     }
-    trimmed.to_lowercase()
+    match kind {
+        "DOMAIN" | "DOMAINSUFFIX" | "DOMAINKEYWORD" | "DOMAINWILDCARD" => trimmed.to_lowercase(),
+        _ => trimmed.to_string(),
+    }
 }
 
 fn edit_matches(edit: &RuleEdit, fields: &[String]) -> bool {
@@ -826,8 +829,10 @@ pub fn apply_to_document(
     (stringify_yaml(Value::Object(config)), report)
 }
 
-fn has_rule_line(rules: &[Value], line: &str) -> bool {
-    rules.iter().any(|rule| rule.as_str() == Some(line))
+fn tailscale_prefix(existing: &[Value]) -> impl Iterator<Item = String> + '_ {
+    tailnet_rules_for(TAILSCALE_DIRECT_NAME)
+        .into_iter()
+        .filter(|line| !existing.iter().any(|rule| rule.as_str() == Some(line)))
 }
 
 /// Runtime pass (after DNS/sniffer enhancement): Tailscale DNS policy and
@@ -873,11 +878,7 @@ pub fn apply_runtime_to_config(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut rules: Vec<Value> = tailnet_rules_for(TAILSCALE_DIRECT_NAME)
-            .into_iter()
-            .filter(|line| !has_rule_line(&existing, line))
-            .map(Value::String)
-            .collect();
+        let mut rules: Vec<Value> = tailscale_prefix(&existing).map(Value::String).collect();
         rules.extend(existing);
         config.insert("rules".into(), Value::Array(rules));
         // The official client wins over a built-in node for MagicDNS.
@@ -1236,6 +1237,7 @@ impl LocalService {
         let mut report = ApplyReport::default();
         let mut profile = Value::Null;
         let mut rule_count = 0;
+        let mut runtime_rule_prefix = 0;
         let mut rule_sources = Vec::new();
         if let Some((document, profile_id, profile_name)) = active {
             let (document, owners) = overrides.apply_overrides_only(document, profile_id);
@@ -1251,12 +1253,15 @@ impl LocalService {
                         RuleOrigin::Tailnet(id) => ("tailnet", id, "", ""),
                         RuleOrigin::Existing(i, edit) => {
                             match owners.get(i).and_then(Option::as_deref) {
-                                Some(item) => (
+                                Some(RuleOwner::Override { id, name }) => (
                                     "override",
-                                    item.id.as_str(),
-                                    item.name.as_str(),
+                                    id.as_str(),
+                                    name.as_str(),
                                     edit.unwrap_or_default(),
                                 ),
+                                Some(RuleOwner::Unconfirmed) => {
+                                    ("unconfirmed", "", "", edit.unwrap_or_default())
+                                }
                                 None => match edit {
                                     Some(id) => ("edited", id, "", id),
                                     None => return, // Ordinary profile rule: only count its position.
@@ -1269,10 +1274,19 @@ impl LocalService {
                         "rule": rules.last(), "editId": edit_id
                     }));
                 });
-                rule_count = config
+                let rules = config
                     .get("rules")
                     .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
+                    .map_or(&[][..], Vec::as_slice);
+                rule_count = rules.len();
+                // An extra controller row may be a deleted rule still live after
+                // a failed reload. Only the actual runtime layers can shift IDs.
+                if settings.tailscale_coexist && adapter.is_some() {
+                    runtime_rule_prefix += tailscale_prefix(rules).count();
+                }
+                if let Some(service) = crate::mitm::global() {
+                    runtime_rule_prefix += service.rule_prefix_len();
+                }
                 report.warnings.splice(0..0, airport_warnings);
                 let local: HashSet<&str> =
                     settings.groups.iter().map(|g| g.name().trim()).collect();
@@ -1308,6 +1322,7 @@ impl LocalService {
             "settings": settings,
             "profile": profile,
             "ruleCount": rule_count,
+            "runtimeRulePrefix": runtime_rule_prefix,
             "ruleSources": rule_sources,
             "targets": targets,
             "groups": groups,
@@ -1794,6 +1809,35 @@ mod tests {
     }
 
     #[test]
+    fn rule_edits_fold_domain_case_but_preserve_case_sensitive_values() {
+        for (kind, fold) in [
+            ("DOMAIN", true),
+            ("DOMAIN-SUFFIX", true),
+            ("DOMAIN-KEYWORD", true),
+            ("DOMAIN-WILDCARD", true),
+            ("DOMAIN-REGEX", false),
+            ("PROCESS-PATH", false),
+            ("RULE-SET", false),
+        ] {
+            let edit = RuleEdit {
+                rule_type: kind.into(),
+                payload: "Ads".into(),
+                target: "DIRECT".into(),
+                ..RuleEdit::default()
+            };
+            assert!(edit_matches(
+                &edit,
+                &split_rule(&format!("{kind},Ads,DIRECT"))
+            ));
+            assert_eq!(
+                edit_matches(&edit, &split_rule(&format!("{kind},ads,DIRECT"))),
+                fold,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
     fn ipcidr6_payloads_compare_canonically() {
         let fields = split_rule("IP-CIDR6,FD00:0:0::1/64,DIRECT");
         let edit = RuleEdit {
@@ -1895,6 +1939,27 @@ mod tests {
         extend_tun_excludes(&mut tun);
         assert!(tun.is_empty());
         force_detect_for_test(None);
+    }
+
+    #[test]
+    fn snapshot_marks_ambiguous_script_duplicates_but_keeps_the_new_rule() {
+        let overrides = crate::override_service::OverrideService::new(None);
+        overrides
+            .create(&json!({
+                "kind":"js", "name":"add", "scope":"global",
+                "content":"function main(c) { c.rules.push('DOMAIN,b,DIRECT', 'DOMAIN,a,DIRECT'); }"
+            }))
+            .unwrap();
+        let state = LocalService::new(None).snapshot(
+            Some(("rules: ['DOMAIN,a,DIRECT']", Some("p"), None)),
+            &overrides,
+        );
+        let rows = state["ruleSources"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["kind"], "unconfirmed");
+        assert_eq!(rows[1]["kind"], "override");
+        assert_eq!(rows[1]["rule"], "DOMAIN,b,DIRECT");
+        assert_eq!(rows[2]["kind"], "unconfirmed");
     }
 
     #[test]

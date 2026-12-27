@@ -7,6 +7,8 @@ using System.Net.Sockets;
 using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Origin = Client.Views.LocalRulesPage.Origin;
+using RuntimeSources = Client.Views.LocalRulesPage.RuntimeSources;
 
 namespace Client;
 
@@ -256,6 +258,11 @@ public sealed partial class MainWindow
                             if (!list.IsLoaded || list.ActualHeight <= 0 || !panel.SequenceEqual(expectedPanel))
                                 throw new InvalidOperationException($"Rule panel height {list.ActualHeight}, " +
                                     $"expected {string.Join(" / ", expectedPanel)}, found {string.Join(" / ", panel)}.");
+                            if (list.Items[0] is not Views.InlineRule { CoveredBy: null, AfterMatch: false } ||
+                                list.Items[1] is not Views.InlineRule { CoveredBy: { } winner, AfterMatch: false } ||
+                                !Views.LocalRulesPage.SameRule(winner, rules[exact]) ||
+                                list.Items[2] is not Views.InlineRule { AfterMatch: true, CoveredBy: null })
+                                throw new InvalidOperationException("Rule coverage disagrees with the live Smoke route or MATCH boundary.");
                             if (HeaderAccessory.Child is not TextBox { IsLoaded: true, ActualWidth: >= 160 } filter ||
                                 filter.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y >=
                                 Host.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
@@ -286,6 +293,39 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (!compact && theme == "light" && page is Views.RulesPage testedRules)
+                        {
+                            stage = "filter and restore local and override rows without mutating settings";
+                            Smoke.Record(stage);
+                            var list = (ListView)testedRules.FindName("LocalList");
+                            var live = (ListView)testedRules.FindName("RuleList");
+                            if (HeaderAccessory.Child is not TextBox search)
+                                throw new InvalidOperationException("Rules search disappeared before the filter test.");
+                            async Task Search(string text, int expected)
+                            {
+                                search.Text = text;
+                                for (int i = 0; i < 20 && list.Items.Count != expected; i++) await Task.Delay(50);
+                                Surface.UpdateLayout();
+                            }
+                            var before = (await Ui.Call("local:get-state")).Get("settings").Get("rules");
+                            await Search(overrideName, 2);
+                            if (list.Items.Count != 2 || live.Items.Count != 2 ||
+                                list.Items.Cast<Views.InlineRule>().Any(r => !r.IsOverride))
+                                throw new InvalidOperationException("The override name must filter both rule lists.");
+                            await Search("OTHER.EXAMPLE.TEST", 1);
+                            if (list.Items.Count != 1 || list.Items[0] is not Views.InlineRule
+                                { IsOverride: true, Line: appendedLine, AfterMatch: true } result ||
+                                result.Position != rules[appended].Index ||
+                                live.Items.Count != 1 || live.Items[0] is not RuleRow found ||
+                                !Views.LocalRulesPage.SameRule(found, rules[appended]))
+                                throw new InvalidOperationException("Filtering renumbered the appended override or exposed an unrelated rule.");
+                            await Search("", expectedPanel.Length);
+                            var after = (await Ui.Call("local:get-state")).Get("settings").Get("rules");
+                            if (!JsonElement.DeepEquals(before, after) || live.Items.Count != rules.Length ||
+                                !list.Items.Cast<Views.InlineRule>().Select(r => (r.Line, r.IsOverride, r.SourceName, r.Position, r.Enabled))
+                                    .SequenceEqual(expectedPanel))
+                                throw new InvalidOperationException("Clearing rule search changed the saved rules or failed to restore their order.");
+                        }
                         if (page is Views.PoliciesPage policy)
                         {
                             policy.OpenMembers("Smoke");
@@ -373,7 +413,7 @@ public sealed partial class MainWindow
         const string ip = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve";
         var state = JsonSerializer.SerializeToElement(new
         {
-            ruleCount = 8,
+            ruleCount = 8, runtimeRulePrefix = 1,
             skippedRules = new[] { "skipped" },
             settings = new
             {
@@ -406,17 +446,119 @@ public sealed partial class MainWindow
             new(8, "Match", "", "DIRECT", 0),
             new(9, "Domain", "end.test", "REJECT", 0)
         ];
-        var sources = new Views.LocalRulesPage.RuntimeSources(state, rows);
-        if (sources.Find(rows[5], out var edit) != Views.LocalRulesPage.Origin.Edited || edit.Str("id") != "B" ||
-            sources.Find(rows[1], out var ipRule) != Views.LocalRulesPage.Origin.Local || ipRule.Str("id") != "ip" ||
-            sources.Find(rows[2], out var local) != Views.LocalRulesPage.Origin.Local || local.Str("id") != "a" ||
-            sources.Find(rows[3], out var item) != Views.LocalRulesPage.Origin.Override || item.Str("id") != "x" ||
-            sources.Find(rows[4], out _) != Views.LocalRulesPage.Origin.Subscription ||
-            sources.Find(rows[6], out _) == Views.LocalRulesPage.Origin.Override ||
+        var sources = new RuntimeSources(state, rows);
+        if (sources.Find(rows[0], out _) != Origin.Managed ||
+            sources.Find(rows[5], out var edit) != Origin.Edited || edit.Str("id") != "B" ||
+            sources.Find(rows[1], out var ipRule) != Origin.Local || ipRule.Str("id") != "ip" ||
+            sources.Find(rows[2], out var local) != Origin.Local || local.Str("id") != "a" ||
+            sources.Find(rows[3], out var item) != Origin.Override || item.Str("id") != "x" ||
+            sources.Find(rows[4], out _) != Origin.Unconfirmed || sources.Find(rows[6], out _) != Origin.Unconfirmed ||
             !sources.Inline.Select(r => r.Position).SequenceEqual(new int?[] { 2, 3, 4, 9, null, null, null }) ||
-            !sources.Inline[3].AfterMatch || sources.Inline[4].Enabled || !sources.Inline[5].Skipped ||
-            new Views.LocalRulesPage.RuntimeSources(state, []).Inline.Any(r => r.Position.HasValue))
+            !sources.Inline[3].AfterMatch || sources.Inline[3].CoveredBy != null ||
+            sources.Inline[4].Enabled || !sources.Inline[5].Skipped ||
+            new RuntimeSources(state, []).Inline.Any(r => r.Position.HasValue))
             throw new InvalidOperationException("Rule source, runtime position or inactive status is incorrect.");
+        rows[6] = rows[6] with { Payload = "Demo" };
+        sources = new RuntimeSources(state, rows);
+        if (sources.Find(rows[4], out _) != Origin.Subscription || sources.Find(rows[6], out _) != Origin.Override)
+            throw new InvalidOperationException("A synchronized subscription duplicate or case-sensitive rule set has the wrong owner.");
+        CheckRuleCoverage();
+        CheckStaleRules();
+        CheckRuleActions();
+    }
+
+    private static void CheckRuleActions()
+    {
+        var settings = JsonSerializer.SerializeToElement(new[]
+        {
+            new { id = "first", rule = "DOMAIN,first.test,DIRECT", enabled = true },
+            new { id = "off", rule = "DOMAIN,off.test,DIRECT", enabled = false },
+            new { id = "hidden", rule = "DOMAIN,hidden.org,DIRECT", enabled = true },
+            new { id = "last", rule = "DOMAIN,last.test,REJECT", enabled = true }
+        });
+        var all = settings.EnumerateArray().Select((r, i) => new Views.InlineRule(r, r.Bool("enabled") ? i + 1 : null)).ToArray();
+        var filtered = Views.RulesPage.VisibleRules(all, ".test");
+        if (filtered.Length != 3 || filtered[0].DownId != "last" || filtered[2].UpId != "first" ||
+            filtered[1].CanMoveDown || filtered[1].CanMoveUp)
+            throw new InvalidOperationException("A filtered rule would move through a hidden or disabled neighbour.");
+        var rules = System.Text.Json.Nodes.JsonNode.Parse(settings.GetRawText())!.AsArray();
+        Views.LocalRulesPage.SwapRules(rules, 0, 3);
+        if (!rules.Select(r => r!["id"]!.ToString()).SequenceEqual(new[] { "last", "off", "hidden", "first" }))
+            throw new InvalidOperationException("Moving a rule changed the hidden entries.");
+
+        var item = JsonSerializer.SerializeToElement(new { enabled = true, scope = "profile", profileId = "a" });
+        var a = JsonSerializer.SerializeToElement(new { active = true, id = "a" });
+        var b = JsonSerializer.SerializeToElement(new { active = true, id = "b" });
+        if (!Views.OverridesPage.AppliesTo(item, [a], "a") || Views.OverridesPage.AppliesTo(item, [b], "a") ||
+            Views.OverridesPage.AppliesTo(item, [b], "b"))
+            throw new InvalidOperationException("An override could be edited from the wrong profile.");
+    }
+
+    private static void CheckRuleCoverage()
+    {
+        RuleRow[] rows = [
+            new(1, "Match", "", "REJECT", 0, Disabled: true),
+            new(2, "DomainSuffix", "example.test", "DIRECT", 0, Disabled: true),
+            new(3, "Domain", "example.test", "DIRECT", 0),
+            new(4, "DomainSuffix", "child.example.test", "DIRECT", 0),
+            new(5, "DomainSuffix", "EXAMPLE.test", "REJECT", 0),
+            new(6, "Domain", "badexample.test", "DIRECT", 0),
+            new(7, "DomainSuffix", "badexample.test", "REJECT", 0),
+            new(8, "Domain", "app.Example.TEST", "DIRECT", 0),
+            new(9, "DomainSuffix", "branch.example.test", "DIRECT", 0),
+            new(10, "Domain", "APP.EXAMPLE.TEST", "REJECT", 0),
+            new(11, "Domain", "BadExample.TEST", "REJECT", 0)
+        ];
+        var snapshot = JsonSerializer.SerializeToElement(new
+        {
+            runtimeRulePrefix = 0, ruleCount = rows.Length,
+            ruleSources = rows.Skip(4).Select(r => new
+            {
+                position = r.Index, kind = "override", id = "domains", name = "域名",
+                rule = $"{(r.Type == "Domain" ? "DOMAIN" : "DOMAIN-SUFFIX")},{r.Payload},{r.Proxy}"
+            })
+        });
+        // Exact hosts and narrower suffixes cannot cover an entire parent suffix.
+        // For overlapping candidates the first active match wins, not the most specific one.
+        var panel = new RuntimeSources(snapshot, rows).Inline;
+        int?[] expected = [null, null, null, 5, 5, 5, 6];
+        if (panel.Length != expected.Length) throw new InvalidOperationException("A domain override is missing.");
+        for (int i = 0; i < panel.Length; i++)
+            if (panel[i].Position != i + 5 || panel[i].AfterMatch || panel[i].CoveredBy?.Index != expected[i])
+                throw new InvalidOperationException($"Rule #{i + 5}: expected earlier match {expected[i] ?? 0}, " +
+                    $"got {panel[i].CoveredBy?.Index ?? 0}; after MATCH = {panel[i].AfterMatch}.");
+    }
+
+    private static void CheckStaleRules()
+    {
+        const string line = "DOMAIN,app.test,DIRECT";
+        var source = new { position = 1, kind = "override", id = "x", name = "前置", rule = line };
+        RuleRow[] rows = [new(1, "Domain", "app.test", "DIRECT", 0), new(2, "Domain", "app.test", "DIRECT", 0)];
+        void Check(string scenario, object snapshot)
+        {
+            var state = JsonSerializer.SerializeToElement(snapshot);
+            var sources = new RuntimeSources(state, rows);
+            if (sources.Inline.Length != state.Get("ruleSources").Rows().Count() ||
+                sources.Inline.Any(r => r.Position.HasValue) || rows.Any(r => sources.Find(r, out _) != Origin.Unconfirmed))
+                throw new InvalidOperationException($"{scenario}: an unverified row received a position or an editable owner.");
+        }
+        Check("Reload failed despite identical rules", new
+        {
+            runtimeRulePrefix = 0, ruleCount = 2, ruleSources = new[] { source }, reloadError = "reload failed"
+        });
+        Check("Override removed but still loaded", new { runtimeRulePrefix = 0, ruleCount = 1 });
+        rows[0] = rows[0] with { Proxy = "REJECT" };
+        Check("Old first row cannot be inferred as a managed prefix", new
+        {
+            runtimeRulePrefix = 0, ruleCount = 1, ruleSources = new[] { source }
+        });
+        var unknown = new RuntimeSources(JsonSerializer.SerializeToElement(new
+        {
+            runtimeRulePrefix = 0, ruleCount = 2,
+            ruleSources = new[] { new { position = 2, kind = "unconfirmed", rule = line } }
+        }), rows);
+        if (unknown.Find(rows[1], out _) != Origin.Unconfirmed)
+            throw new InvalidOperationException("An explicitly unconfirmed source was editable.");
     }
 
     private void CheckAppearance()

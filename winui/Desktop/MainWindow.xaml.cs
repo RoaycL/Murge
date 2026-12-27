@@ -37,7 +37,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         refresh.Invoked += async (_, args) =>
         {
             args.Handled = true;
-            if (Reload.IsEnabled) await RefreshAsync();
+            if (Reload.IsEnabled) await RefreshAsync(manual: true);
         };
         Surface.KeyboardAccelerators.Add(refresh);
         SizeToDisplay();
@@ -269,12 +269,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private async void ReloadClicked(object sender, RoutedEventArgs args)
     {
         ActionProblem.IsOpen = false;
-        await RefreshAsync();
+        await RefreshAsync(manual: true);
     }
 
-    internal async Task RefreshAsync()
+    internal async Task RefreshAsync(bool manual = false)
     {
         if (_closed || _request != null || _page == null) return;
+        if (manual && _page is RulesPage rules) rules.InvalidateSources();
         _timer.Stop();
         using var request = new CancellationTokenSource();
         _request = request;

@@ -534,6 +534,22 @@ impl MitmService {
         format!("{:?}|{quic}|{module_part}", rules.routing_filters())
     }
 
+    /// Rows before the profile in the controller's rule list. Module rows
+    /// can target ordinary policies, so their origin cannot be read from proxy.
+    pub(crate) fn rule_prefix_len(&self) -> usize {
+        let rules = self.shared.rules();
+        let modules = rules.mihomo_rules.len();
+        if self.inactive_reason().is_some() {
+            return modules;
+        }
+        let per_filter = if self.settings.lock().expect("settings").block_quic {
+            2
+        } else {
+            1
+        };
+        modules + rules.routing_filters().len() * per_filter
+    }
+
     /// Module `[Rule]` lines work without decryption; the MITM rules, when
     /// active, go in front of them.
     pub fn apply_to_document(&self, document: &str) -> String {
@@ -1386,6 +1402,7 @@ mod tests {
         assert_eq!(service.settings().hostnames, vec!["api.example.com"]);
         assert_eq!(service.inactive_reason(), None);
         let text = service.apply_to_document(DOC);
+        assert_eq!(service.rule_prefix_len(), 2);
         assert!(text.contains("Murge-MITM"), "{text}");
         assert!(text.contains("(DOMAIN,api.example.com)"), "{text}");
         assert!(!service.injection_signature().is_empty());
@@ -1396,6 +1413,7 @@ mod tests {
         service.set_block_quic(false).unwrap();
         assert_ne!(signature, service.injection_signature());
         let text = service.apply_to_document(DOC);
+        assert_eq!(service.rule_prefix_len(), 1);
         assert!(!text.contains("NETWORK,UDP"), "{text}");
         assert!(text.contains("Murge-MITM"), "{text}");
         service.set_block_quic(true).unwrap();
@@ -1441,6 +1459,7 @@ mod tests {
         let text = service.apply_to_document(DOC);
         let config = crate::override_apply::parse_yaml_to_object(&text).unwrap();
         let rules = config["rules"].as_array().unwrap();
+        assert_eq!(service.rule_prefix_len(), rules.len() - 1);
         assert_eq!(rules[0], "DOMAIN-SUFFIX,ads.example.com,REJECT");
         assert!(rules[1]
             .as_str()

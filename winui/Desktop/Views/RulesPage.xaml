@@ -59,7 +59,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center" Spacing="2" Padding="0,3">
-                                    <TextBlock Text="{Binding Caption}" ToolTipService.ToolTip="{Binding Caption}"
+                                    <TextBlock Text="{Binding Caption}" ToolTipService.ToolTip="{Binding Explanation}"
                                                Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis"
                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <TextBlock Text="{Binding Line}" ToolTipService.ToolTip="{Binding Line}" FontFamily="Consolas"

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useRulesStore } from '../src/renderer/src/stores/rules'
-import { resolveRuleSources } from '../src/renderer/src/lib/rule-sources'
+import { useLocalStore } from '../src/renderer/src/stores/local'
+import { domainCoverage, localMoveTargets, resolveRuleSources } from '../src/renderer/src/lib/rule-sources'
 import { EMPTY_LOCAL_STATE, type LocalState, type RuleSource } from '../src/shared/local'
 import { ProtocolError, ProtocolErrorCode } from '../src/shared/protocol-errors'
 import type { MihomoRulesResponse } from '../src/shared/mihomo-api'
@@ -65,6 +66,22 @@ describe('rules store', () => {
     expect(store.visibleRows[0].type).toBe('GEOIP')
     store.setSearch('香港 01')
     expect(store.visibleRows).toHaveLength(2)
+  })
+
+  it('numbers by original position independent of controller IDs, search spelling and sort order', async () => {
+    getRules.mockResolvedValue({ rules: [
+      { ...RULES.rules[0], type: 'DomainSuffix', index: 8 },
+      RULES.rules[1],
+      { ...RULES.rules[3], index: 0 }
+    ] })
+    const store = useRulesStore()
+    await store.load()
+    expect(store.visibleRows.map(row => row.index)).toEqual([8, 1, 0])
+    store.setSearch('domain-suffix')
+    store.sortBy('hits')
+    expect(store.visibleRows.map(row => store.lines.get(row))).toEqual([3, 1])
+    store.setSearch('DomainSuffix')
+    expect(store.visibleRows.map(row => store.lines.get(row))).toEqual([3, 1])
   })
 
   it('sorts by the hits column and toggles direction', async () => {
@@ -173,6 +190,29 @@ describe('runtime rule verification', () => {
     expect(result.inline[1].line).toBeUndefined()
   })
 
+  it('keeps the old local target read-only when a reload did not apply', () => {
+    const state = localState()
+    state.ruleSources![0].rule = 'DOMAIN,example.test,REJECT'
+    const sources = resolveRuleSources(state, rows)
+    expect(sources.unconfirmed(row)).toBe(true)
+    expect(sources.byRow.has(row)).toBe(false)
+    expect(sources.inline.find(item => item.rule.id === 'local')?.line).toBeUndefined()
+  })
+
+  it('requires the declared prefix length even when every row looks identical and protects ambiguous JS rows', () => {
+    const state = { ...localState(), runtimeRulePrefix: 1 }
+    expect(resolveRuleSources(state, rows).byRow.size).toBe(0)
+    const prefix = { ...row, index: 10 }
+    state.ruleSources![1].kind = 'unconfirmed'
+    const resolved = resolveRuleSources(state, [prefix, ...rows])
+    expect(resolved.unconfirmed(prefix)).toBe(true)
+    expect(resolved.unconfirmed(rows[1])).toBe(true)
+    expect(resolved.unconfirmed(rows[2])).toBe(false)
+    expect(resolved.inline[0].line).toBe(2)
+    state.runtimeRulePrefix = 0
+    expect(resolveRuleSources(state, [prefix, ...rows]).byRow.size).toBe(0)
+  })
+
   it('orders confirmed rules before disabled ones and locates the first enabled MATCH in core order', () => {
     const state = localState()
     state.settings.rules.unshift({ id: 'off', enabled: false, rule: 'MATCH,DIRECT' })
@@ -209,5 +249,90 @@ describe('runtime rule verification', () => {
     expect(result.inline[0].edit).toBeUndefined()
     state.settings.rules[0].enabled = false
     expect(resolveRuleSources(state, rows).inline[1].line).toBeUndefined()
+  })
+})
+
+describe('domain coverage in match order', () => {
+  const exact = (payload: string, proxy = 'DIRECT') => ({ index: 0, type: 'Domain', payload, proxy, size: -1 })
+  const suffix = (payload: string, proxy = 'DIRECT') => ({ ...exact(payload, proxy), type: 'DOMAIN-SUFFIX' })
+
+  it('uses the earliest enabled rule, even with a different target, case and a more specific later suffix', () => {
+    const result = domainCoverage([
+      { ...suffix('test', 'Disabled'), extra: { disabled: true } },
+      suffix('Example.Test'),
+      suffix('sub.example.test', 'Proxy'),
+      exact('a.sub.EXAMPLE.test', 'Proxy'),
+      exact('a.sub.example.test.', 'DIRECT'),
+      suffix('example.test', 'DIRECT')
+    ], new Set([3, 4, 5, 6]))
+    expect([...result.keys()]).toEqual([3, 4, 5, 6])
+    for (const entry of result.values()) expect(entry).toEqual({ line: 2, proxy: 'DIRECT' })
+  })
+
+  it('respects domain boundaries and never lets an exact match cover a suffix or child', () => {
+    const result = domainCoverage([
+      exact('example.test', 'First'), exact('EXAMPLE.test'), exact('api.example.test'), suffix('example.test'),
+      suffix('otherexample.test'), exact('notexample.test'), suffix('test'), exact('example.test')
+    ], new Set([1, 2, 3, 4, 5, 6, 7, 8]))
+    expect([...result.entries()]).toEqual([[2, { line: 1, proxy: 'First' }], [8, { line: 1, proxy: 'First' }]])
+  })
+})
+
+describe('local rule changes', () => {
+  const getState = vi.fn()
+  const save = vi.fn()
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.stubGlobal('window', { desktop: { local: { getState, save } } })
+  })
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks() })
+
+  it('does not let a late local snapshot replace a newer profile or a successful save', async () => {
+    let finish!: (state: LocalState) => void
+    const delayed = () => new Promise<LocalState>(resolve => { finish = resolve })
+    const current = localState()
+    const store = useLocalStore()
+    getState.mockImplementationOnce(delayed).mockResolvedValueOnce(current)
+    const old = store.refresh()
+    await store.refresh()
+    finish(EMPTY_LOCAL_STATE)
+    await old
+    expect(store.profileId).toBe('active')
+    getState.mockImplementationOnce(delayed)
+    const previous = store.refresh()
+    save.mockResolvedValueOnce({ ...current, settings: { ...current.settings, rules: [] } })
+    await store.removeRule('local')
+    finish(current)
+    await previous
+    expect(store.settings.rules).toEqual([])
+  })
+
+  it('swaps visible peers by ID without disturbing filtered-out, disabled or skipped entries', async () => {
+    const state = localState()
+    state.settings.rules = ['A', 'B', 'hidden', 'skipped', 'C'].map(id => ({ id, enabled: id !== 'B', rule: 'MATCH,DIRECT' }))
+    const visible = state.settings.rules.map((rule, index) => ({
+      rule, index, line: ['A', 'hidden', 'C'].includes(rule.id) ? index + 1 : undefined
+    })).filter(item => item.rule.id !== 'hidden')
+    const moves = localMoveTargets(visible, new Set(['skipped']))
+    expect(moves.get('A')?.down).toBe('C')
+    expect(moves.get('C')?.up).toBe('A')
+    expect(moves.get('B')?.down).toBeUndefined()
+    expect(moves.get('skipped')?.up).toBeUndefined()
+    const store = useLocalStore()
+    store.state = state
+    save.mockImplementationOnce(async settings => ({ ...state, settings }))
+    await store.swapRules('A', moves.get('A')!.down!)
+    expect(store.settings.rules.map(rule => rule.id)).toEqual(['C', 'B', 'hidden', 'skipped', 'A'])
+  })
+
+  it('preserves a separate case-sensitive rule-set edit when modifying its lowercase counterpart', async () => {
+    const state = localState()
+    const upper = { id: 'upper', ruleType: 'RuleSet', payload: 'Ads', target: 'DIRECT', action: 'disable' as const }
+    state.settings.profileEdits.active = [upper]
+    const store = useLocalStore()
+    store.state = state
+    save.mockImplementationOnce(async settings => ({ ...state, settings }))
+    await store.setEdit({ ...upper, id: 'lower', payload: 'ads' })
+    expect(store.profileEdits.map(edit => edit.payload)).toEqual(['Ads', 'ads'])
   })
 })

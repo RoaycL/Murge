@@ -71,7 +71,7 @@ internal sealed partial class LocalRulesPage : NativePage
         await LocalStore.Feedback(warning);
     }
 
-    internal static async Task<string?> MutateRule(JsonElement row, string action, Action<JsonElement>? readBack = null)
+    internal static async Task<string?> MutateRule(JsonElement row, string action, Action<JsonElement>? readBack = null, string? neighbor = null)
     {
         string id = row.Str("id");
         if (action == "delete" && !await Confirm("删除本地规则", row.Str("rule"))) return null;
@@ -80,17 +80,31 @@ internal sealed partial class LocalRulesPage : NativePage
             var list = LocalStore.Array(s, "rules");
             int index = LocalStore.Find(list, id);
             var rule = list[index]!;
-            if (rule["rule"]?.ToString() != row.Str("rule"))
+            if (rule["rule"]?.ToString() != row.Str("rule") || rule["enabled"]?.GetValue<bool>() != row.Bool("enabled"))
                 throw new InvalidOperationException("规则已被修改，请刷新后重试。");
             if (action == "toggle") rule["enabled"] = !row.Bool("enabled");
             else if (action == "delete") list.RemoveAt(index);
-            else
+            else if (action is "up" or "down")
             {
-                int target = Math.Clamp(index + (action == "up" ? -1 : 1), 0, list.Count - 1);
-                list.RemoveAt(index);
-                list.Insert(target, rule);
+                int delta = action == "up" ? -1 : 1;
+                int target = neighbor == null ? index + delta : LocalStore.Find(list, neighbor);
+                if (target < 0 || target >= list.Count || Math.Sign(target - index) != delta ||
+                    (neighbor != null && list[target]?["enabled"]?.GetValue<bool>() != row.Bool("enabled")))
+                    throw new InvalidOperationException("规则顺序或状态已变更，请刷新后重试。");
+                SwapRules(list, index, target);
             }
+            else throw new InvalidOperationException("不支持的规则操作。");
         }, state => { readBack?.Invoke(state); return true; });
+    }
+
+    internal static void SwapRules(JsonArray list, int index, int target)
+    {
+        // Detach first: a JsonNode cannot belong to two positions at once.
+        var current = list[index];
+        var neighbor = list[target];
+        list[index] = null;
+        list[target] = current;
+        list[index] = neighbor;
     }
 
     private async Task EditRule(JsonElement row)
@@ -208,31 +222,28 @@ internal sealed partial class LocalRulesPage : NativePage
         "SUBRULE" => "SUBRULES", var key => key
     };
 
-    internal static async Task<string> CheckRuntime(string line)
+    internal static async Task<string> CheckRuntime(string line, JsonElement saved)
     {
-        var (fields, index) = SplitRule(line);
-        var type = TypeKey(fields[0]);
-        var target = fields[index];
+        // The connection drawer always inserts first. Confirm that specific
+        // local row, not an identical line from the subscription or an override.
         var rules = await Core.RulesAsync(default);
-        var match = rules.FirstOrDefault(r => TypeKey(r.Type) == type
-            && r.Payload.Equals(fields[1], StringComparison.OrdinalIgnoreCase) && r.Proxy == target);
-        if (match == null) return "当前内核没有这条规则。请检查策略是否可用，并在重载配置后核对。";
+        var id = saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
+        var match = new RuntimeSources(saved, rules).Inline.FirstOrDefault(r =>
+            !r.IsOverride && r.Source.Str("id") == id && r.Line == line);
+        if (match?.Position is not int index) return "尚未在内核中确认这条本地规则。请重载配置后核对。";
         var config = await Call("mihomo:get-config");
-        var position = $"内核已加载，顺序为第 {match.Index} 条。";
+        var position = $"内核已加载，顺序为第 {index} 条。";
         if (!config.Str("mode").Equals("rule", StringComparison.OrdinalIgnoreCase))
             return position + "当前未使用规则模式，切换到规则模式后才会按规则分流。";
-        if (!type.Equals("DOMAIN", StringComparison.OrdinalIgnoreCase)) return position;
-        var host = fields[1];
-        var earlier = rules.TakeWhile(r => r.Index < match.Index).FirstOrDefault(r =>
-            r.Type.ToUpperInvariant() switch
-            {
-                "DOMAIN" => host.Equals(r.Payload, StringComparison.OrdinalIgnoreCase),
-                "DOMAINSUFFIX" => host.Equals(r.Payload, StringComparison.OrdinalIgnoreCase)
-                    || host.EndsWith("." + r.Payload, StringComparison.OrdinalIgnoreCase),
-                "DOMAINKEYWORD" => host.Contains(r.Payload, StringComparison.OrdinalIgnoreCase),
-                "MATCH" => true,
-                _ => false
-            });
+        if (match.AfterMatch) return position + "前方已有 MATCH，这条规则不会命中。";
+        var earlier = match.CoveredBy;
+        if (TypeKey(rules[index - 1].Type) == "DOMAIN")
+        {
+            // Only a single exact host needs a keyword search here.
+            earlier = rules.Take((earlier?.Index ?? index) - 1).FirstOrDefault(r =>
+                !r.Disabled && TypeKey(r.Type) == "DOMAINKEYWORD" && r.Payload.Length != 0 &&
+                rules[index - 1].Payload.Contains(r.Payload, StringComparison.OrdinalIgnoreCase)) ?? earlier;
+        }
         return earlier == null ? position :
             position + $"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。";
     }
@@ -245,7 +256,8 @@ internal sealed partial class LocalRulesPage : NativePage
     {
         private readonly record struct Key(string Type, string Payload, string Proxy);
         private readonly Dictionary<int, JsonElement> _confirmed = [];
-        private readonly HashSet<Key> _unconfirmed = [];
+        private readonly bool _uncertain;
+        private readonly long _prefix;
         private readonly HashSet<string> _managed;
         internal InlineRule[] Inline { get; }
 
@@ -278,45 +290,103 @@ internal sealed partial class LocalRulesPage : NativePage
             var positions = new Dictionary<string, int>();
             var combined = new List<InlineRule>();
             var count = state.Int("ruleCount");
-            var match = Array.FindIndex(runtime, r => !r.Disabled && TypeKey(r.Type) == "MATCH");
-            var reloadFailed = state.Str("reloadError").Length > 0;
-            // Runtime-only layers prepend rules. Validate each shifted position
-            // against the controller before displaying a number or allowing edits.
-            long prefix = runtime.Length - count;
+            var prefix = state.Int("runtimeRulePrefix");
+            bool valid = state.Str("reloadError").Length == 0 && count >= 0 && prefix >= 0 &&
+                count <= runtime.Length && runtime.Length - count == prefix;
+            _prefix = valid ? prefix : 0;
+            _uncertain = !valid;
             foreach (var source in state.Get("ruleSources").Rows())
             {
                 var (fields, target) = SplitRule(source.Str("rule"));
+                var slot = source.Int("position");
                 int? position = null;
-                if (fields.Length > target)
+                if (valid && fields.Length > target && slot > 0 && slot <= count &&
+                    runtime[(int)(prefix + slot - 1)] is { } row &&
+                    Identity(fields[0], fields[1], fields[target]) == Identity(row.Type, row.Payload, row.Proxy))
                 {
-                    var key = Identity(fields[0], fields[1], fields[target]);
-                    var slot = source.Int("position");
-                    if (!reloadFailed && prefix >= 0 && slot > 0 && slot <= count &&
-                        runtime[(int)(prefix + slot - 1)] is { } row &&
-                        key == Identity(row.Type, row.Payload, row.Proxy))
-                    {
-                        if (!row.Disabled) position = row.Index;
-                        _confirmed.Add(row.Index, source);
-                    }
-                    else _unconfirmed.Add(key);
+                    if (!row.Disabled) position = row.Index;
+                    _confirmed.Add(row.Index, source);
+                }
+                else
+                {
+                    // A failed reload can leave the *old* text at this position.
+                    // Never offer to edit an unmatched row as a subscription.
+                    _uncertain = true;
                 }
                 if (source.Str("kind") == "override")
                     combined.Add(new InlineRule(source, position));
                 else if (source.Str("kind") == "local" && position.HasValue)
                     positions[source.Str("id")] = position.Value;
             }
-            for (int i = 0; i < locals.Length; i++)
+            foreach (var local in locals)
             {
-                var local = locals[i];
                 var id = local.Str("id");
-                combined.Add(new InlineRule(local, positions.TryGetValue(id, out var index) ? index : null,
-                    i > 0, i + 1 < locals.Length, skipped.Contains(id)));
+                bool skip = skipped.Contains(id);
+                combined.Add(new InlineRule(local,
+                    local.Bool("enabled") && !skip && positions.TryGetValue(id, out var index) ? index : null, skip));
             }
-            // Preserve the configured order of unnumbered local rows and their
-            // original move targets, even while a search hides other entries.
-            Inline = combined.OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.IsOverride)
-                .Select(r => match >= 0 && r.Position > runtime[match].Index ? r with { AfterMatch = true } : r)
-                .ToArray();
+            Inline = combined.OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.IsOverride).ToArray();
+            MarkCoverage(Inline, runtime);
+        }
+
+        // Advance once in controller order, including subscription rules hidden
+        // from the panel. A parent DOMAIN covers only that host, never a suffix.
+        private static void MarkCoverage(InlineRule[] items, RuleRow[] runtime)
+        {
+            static string Host(string value)
+            {
+                var host = value.Trim().TrimEnd('.');
+                return host.Length is > 0 and <= 253 && host[0] != '.' && !host.Contains("..")
+                    && !host.Contains('*') && !host.Contains('?') && !host.Any(char.IsWhiteSpace) ? host : "";
+            }
+
+            var exact = new Dictionary<string, RuleRow>(StringComparer.OrdinalIgnoreCase);
+            var suffix = new Dictionary<string, RuleRow>(StringComparer.OrdinalIgnoreCase);
+            int cursor = 0;
+            bool afterMatch = false;
+            for (int i = 0; i < items.Length && items[i].Position is int position; i++)
+            {
+                while (!afterMatch && cursor < position - 1)
+                {
+                    var previous = runtime[cursor++];
+                    if (previous.Disabled) continue;
+                    switch (TypeKey(previous.Type))
+                    {
+                        case "MATCH": afterMatch = true; break;
+                        case "DOMAIN": exact.TryAdd(Host(previous.Payload), previous); break;
+                        case "DOMAINSUFFIX": suffix.TryAdd(Host(previous.Payload), previous); break;
+                    }
+                }
+                if (afterMatch)
+                {
+                    items[i] = items[i] with { AfterMatch = true };
+                    continue;
+                }
+                var row = runtime[position - 1];
+                string type = TypeKey(row.Type);
+                if (type is not ("DOMAIN" or "DOMAINSUFFIX")) continue;
+                var host = Host(row.Payload);
+                if (host.Length == 0) continue;
+                RuleRow? first = type == "DOMAIN" ? exact.GetValueOrDefault(host) : null;
+                while (host.Length > 0)
+                {
+                    if (suffix.TryGetValue(host, out var candidate) && (first == null || candidate.Index < first.Index))
+                        first = candidate;
+                    int dot = host.IndexOf('.');
+                    if (dot < 0) break;
+                    host = host[(dot + 1)..];
+                }
+                if (first != null) items[i] = items[i] with { CoveredBy = first };
+            }
+        }
+
+        internal bool MatchesSource(RuleRow row, string query)
+        {
+            if (!_confirmed.TryGetValue(row.Index, out var source)) return false;
+            var label = source.Str("kind") switch { "override" => "覆写", "local" => "本地", _ => "" };
+            return label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                source.Str("name").Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                source.Str("rule").Contains(query, StringComparison.OrdinalIgnoreCase);
         }
 
         internal Origin Find(RuleRow row, out JsonElement source)
@@ -328,10 +398,9 @@ internal sealed partial class LocalRulesPage : NativePage
                     "override" => Origin.Override, "edited" => Origin.Edited,
                     _ => Origin.Unconfirmed
                 };
-            if (_managed.Contains(row.Proxy)) return Origin.Managed;
-            var key = Identity(row.Type, row.Payload, row.Proxy);
-            if (_unconfirmed.Contains(key)) return Origin.Unconfirmed;
-            return key.Type is "AND" or "OR" or "NOT" or "SUBRULES" or "SCRIPT"
+            if (row.Index <= _prefix || _managed.Contains(row.Proxy)) return Origin.Managed;
+            if (_uncertain) return Origin.Unconfirmed;
+            return TypeKey(row.Type) is "AND" or "OR" or "NOT" or "SUBRULES" or "SCRIPT"
                 ? Origin.Fixed : Origin.Subscription;
         }
     }
@@ -364,7 +433,7 @@ internal sealed partial class LocalRulesPage : NativePage
         }
         if (origin == Origin.Override && source.Str("editId").Length == 0)
         {
-            await OverridesPage.EditById(owner, source.Str("id"));
+            await OverridesPage.EditById(owner, source.Str("id"), profile);
             return;
         }
         if (origin == Origin.Fixed) throw new InvalidOperationException("复合规则请在配置文档中编辑。");
@@ -413,7 +482,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 if (edit.Str("id").Length == 0) edits.Add(value);
                 else edits[LocalStore.Find(edits, id)] = value;
             }, snapshot => !Strings(snapshot.Get("staleEdits")).Contains(id), profileId);
-        }, Label($"{kind}  {payload} → {original}"), Label("修改仅应用于当前配置，按原始规则内容匹配。", true),
+        }, Label($"{kind}  {payload} → {original}"), Label("当前配置中类型、值和原策略均相同的订阅与覆写规则会一起修改。", true),
             action, target, replacement)) return;
         await LocalStore.Feedback(warning);
     }

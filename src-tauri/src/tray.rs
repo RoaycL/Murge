@@ -1073,6 +1073,9 @@ pub(crate) fn resolve_runtime_accent(system_proxy_phase: &str, tun_phase: &str) 
 }
 
 fn reveal_window(app: &tauri::AppHandle) {
+    #[cfg(feature = "winui")]
+    crate::lifecycle::reveal_main_window(app);
+    #[cfg(not(feature = "winui"))]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -1261,7 +1264,11 @@ pub(crate) fn wire_tray(app: tauri::AppHandle) -> Result<(), tauri::Error> {
     )?);
     let view: Arc<dyn TrayView> = native_view.clone();
     // The frosted popup (Windows). Absent or still loading = native menu.
-    let popup = crate::tray_popup::TrayPopup::create(&app);
+    let popup = if cfg!(feature = "winui") {
+        None
+    } else {
+        crate::tray_popup::TrayPopup::create(&app)
+    };
     if let Some(popup) = &popup {
         native_view.attach_popup(popup.clone());
         let native_view = native_view.clone();

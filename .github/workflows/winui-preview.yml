@@ -6,25 +6,23 @@ on:
     branches: [winui3]
     paths:
       - 'winui/**'
-      - 'native/winui-core/**'
+      - 'src-tauri/**'
+      - 'native/tun-service/**'
+      - 'resources/**'
+      - 'scripts/*service*.mjs'
+      - 'scripts/tauri-package.mjs'
       - '.github/workflows/winui-preview.yml'
       - 'brand.config.json'
-      - 'resources/mihomo-assets.json'
-      - 'src-tauri/src/brand.rs'
-      - 'src-tauri/src/error.rs'
-      - 'src-tauri/src/mihomo.rs'
-      - 'src-tauri/src/yaml_value.rs'
   pull_request:
     paths:
       - 'winui/**'
-      - 'native/winui-core/**'
+      - 'src-tauri/**'
+      - 'native/tun-service/**'
+      - 'resources/**'
+      - 'scripts/*service*.mjs'
+      - 'scripts/tauri-package.mjs'
       - '.github/workflows/winui-preview.yml'
       - 'brand.config.json'
-      - 'resources/mihomo-assets.json'
-      - 'src-tauri/src/brand.rs'
-      - 'src-tauri/src/error.rs'
-      - 'src-tauri/src/mihomo.rs'
-      - 'src-tauri/src/yaml_value.rs'
 
 permissions:
   contents: read
@@ -37,7 +35,7 @@ jobs:
   build:
     name: Windows ${{ matrix.arch }} preview
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -58,14 +56,16 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/winui-core -> target
+          workspaces: src-tauri -> target
           shared-key: winui-${{ matrix.arch }}
           cache-on-failure: true
-      - name: Test the native core
-        if: matrix.arch == 'x64'
-        run: cargo test --locked --manifest-path native/winui-core/Cargo.toml
       - name: Build the unpackaged desktop app
         run: ./winui/build.ps1 -Architecture ${{ matrix.arch }} -Configuration Release
+      - name: Test WinUI controller and IPC contracts
+        if: matrix.arch == 'x64'
+        env:
+          TAURI_CONFIG: '{"build":{"frontendDist":null,"devUrl":null},"app":{"windows":[]}}'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features winui --lib --profile winui --target ${{ matrix.target }} winui::
       - name: Check preview files
         run: |
           foreach ($name in 'Desktop.exe', 'desktop_core.dll') {

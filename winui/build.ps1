@@ -12,13 +12,20 @@ $target, $platform = if ($Architecture -eq 'x64') {
     'aarch64-pc-windows-msvc', 'ARM64'
 }
 $profile = $Configuration.ToLowerInvariant()
-$cargoTarget = Join-Path $root 'native/winui-core/target'
+$cargoTarget = Join-Path $root 'src-tauri/target'
 $flags = @()
-if ($profile -eq 'release') { $flags += '--release' }
+if ($profile -eq 'release') { $profile = 'winui'; $flags += '--profile', 'winui' }
 
-cargo build --locked --manifest-path "$root/native/winui-core/Cargo.toml" --target-dir $cargoTarget --target $target @flags
-if ($LASTEXITCODE -ne 0) { throw "Rust build failed for $target" }
-$dll = (Resolve-Path "$cargoTarget/$target/$profile/desktop_core.dll").Path
+# Only compile the backend DLL. No renderer assets or webview windows.
+$previousConfig = $env:TAURI_CONFIG
+try {
+    $env:TAURI_CONFIG = '{"build":{"frontendDist":null,"devUrl":null},"app":{"windows":[]}}'
+    cargo build --locked --manifest-path "$root/src-tauri/Cargo.toml" --features winui --lib --target-dir $cargoTarget --target $target @flags
+    if ($LASTEXITCODE -ne 0) { throw "Rust build failed for $target" }
+} finally {
+    $env:TAURI_CONFIG = $previousConfig
+}
+$dll = (Resolve-Path "$cargoTarget/$target/$profile/murge_lib.dll").Path
 $destination = Join-Path $root "out/winui/$Architecture"
 dotnet publish "$PSScriptRoot/Desktop/Desktop.csproj" -c $Configuration -r "win-$Architecture" --self-contained true `
     "-p:Platform=$platform" "-p:NativeCore=$dll" -o $destination

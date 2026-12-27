@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::{Manager, State};
+use tauri::Manager;
 
 use crate::app_info;
 use crate::brand;
@@ -44,26 +44,10 @@ use crate::lifecycle::runtime_update_guard;
 /// The one command the webview is allowed to call. Everything else —
 /// filesystem, registry, the privileged named pipe — stays in Rust.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri injects each managed state independently.
 pub async fn desktop_ipc(
     webview: tauri::Webview,
     channel: String,
     payload: Value,
-    paths: State<'_, AppPaths>,
-    settings: State<'_, std::sync::Arc<crate::settings::SettingsStore>>,
-    profiles: State<'_, Arc<ProfilesService>>,
-    overrides: State<'_, std::sync::Arc<crate::override_service::OverrideService>>,
-    models: State<'_, std::sync::Arc<crate::enhancements::ModelStores>>,
-    usage: State<'_, std::sync::Arc<crate::usage::UsageHistoryService>>,
-    kernel: State<'_, std::sync::Arc<crate::kernel::KernelServices>>,
-    mihomo: State<'_, std::sync::Arc<crate::mihomo::MihomoServices>>,
-    desktop: State<'_, std::sync::Arc<crate::icons::DesktopServices>>,
-    metadata: State<'_, std::sync::Arc<crate::network_metadata::NetworkMetadataService>>,
-    startup: State<'_, std::sync::Arc<crate::startup::StartupService>>,
-    substore: State<'_, std::sync::Arc<crate::substore::SubStoreService>>,
-    system_proxy: State<'_, std::sync::Arc<crate::system_proxy::SystemProxyService>>,
-    tun: State<'_, std::sync::Arc<crate::tun::TunCoordinator>>,
-    updates: State<'_, std::sync::Arc<crate::updates::UpdateService>>,
 ) -> IpcResult {
     // The tray popup is a menu surface only; it never reaches the gateway.
     if webview.label() == crate::tray_popup::POPUP_LABEL {
@@ -71,6 +55,30 @@ pub async fn desktop_ipc(
             "desktop bridge is not available to the tray popup",
         ));
     }
+    dispatch_from_app(webview.app_handle(), channel, payload).await
+}
+
+/// Both native and web clients use the same managed services and mutation guards.
+pub async fn dispatch_from_app(
+    app: &tauri::AppHandle,
+    channel: String,
+    payload: Value,
+) -> IpcResult {
+    let paths = app.state::<AppPaths>();
+    let settings = app.state::<Arc<crate::settings::SettingsStore>>();
+    let profiles = app.state::<Arc<ProfilesService>>();
+    let overrides = app.state::<Arc<crate::override_service::OverrideService>>();
+    let models = app.state::<Arc<crate::enhancements::ModelStores>>();
+    let usage = app.state::<Arc<crate::usage::UsageHistoryService>>();
+    let kernel = app.state::<Arc<crate::kernel::KernelServices>>();
+    let mihomo = app.state::<Arc<crate::mihomo::MihomoServices>>();
+    let desktop = app.state::<Arc<crate::icons::DesktopServices>>();
+    let metadata = app.state::<Arc<crate::network_metadata::NetworkMetadataService>>();
+    let startup = app.state::<Arc<crate::startup::StartupService>>();
+    let substore = app.state::<Arc<crate::substore::SubStoreService>>();
+    let system_proxy = app.state::<Arc<crate::system_proxy::SystemProxyService>>();
+    let tun = app.state::<Arc<crate::tun::TunCoordinator>>();
+    let updates = app.state::<Arc<crate::updates::UpdateService>>();
     if channel.starts_with("local:") {
         return crate::local_edits::dispatch(
             &channel, &payload, &kernel, &models, &profiles, &overrides,
@@ -86,7 +94,7 @@ pub async fn desktop_ipc(
             return Err(IpcError::invalid_argument(format!("{channel} 不接受参数")));
         }
         return crate::core_recovery::dispatch(
-            webview.app_handle(),
+            app,
             &channel,
             &kernel,
             &system_proxy,

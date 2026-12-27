@@ -56,6 +56,8 @@ mod tray_view;
 mod ui_style;
 mod window_backdrop;
 mod window_state;
+#[cfg(feature = "winui")]
+mod winui;
 mod yaml_value;
 // Network metadata service: shared, cached, single-flight app state.
 use network_metadata::NetworkMetadataService;
@@ -108,7 +110,17 @@ pub fn run() {
     }
     client_hardening::scrub_webview_environment();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(feature = "winui", windows))]
+    let builder = builder.any_thread();
+    let context = tauri::generate_context!();
+    #[cfg(feature = "winui")]
+    let context = {
+        let mut context = context;
+        context.config_mut().app.windows.clear();
+        context
+    };
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // A second launch reveals the existing window, mirroring the
             // Electron second-instance handler (restore -> show -> focus);
@@ -986,6 +998,8 @@ pub fn run() {
             startup_timeline::mark("ipc-ready");
             if app.get_webview_window("main").is_some() { startup_timeline::mark("window-created"); }
             startup_timeline::setup_complete();
+            #[cfg(feature = "winui")]
+            winui::ready(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -995,7 +1009,7 @@ pub fn run() {
             tray_popup::tray_menu_resize,
             tray_popup::tray_menu_dismiss
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             use tauri::Manager;

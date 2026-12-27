@@ -1,42 +1,40 @@
-//! Narrow, in-process API for the native Windows frontend.
-//! Compile the same controller client and validators as the Tauri host.
-#[path = "../../../src-tauri/src/brand.rs"]
-pub mod brand;
-#[path = "../../../src-tauri/src/error.rs"]
-pub mod error;
-#[path = "../../../src-tauri/src/mihomo.rs"]
-pub mod mihomo;
-#[path = "../../../src-tauri/src/yaml_value.rs"]
-pub mod yaml_value;
-
-// This client only ever speaks to the loopback controller. Do not follow a
-// redirect to a different endpoint or send local traffic to the system proxy.
-mod outbound {
-    pub fn direct_builder() -> reqwest::ClientBuilder {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-    }
-}
-
-use error::{code, IpcError};
-use mihomo::MihomoClient;
+//! In-process bridge for the WinUI main thread. The existing Rust application
+//! runs its service event loop on a dedicated Windows thread, without webviews.
+use crate::{
+    brand,
+    error::{code, IpcError},
+    lifecycle,
+    mihomo::{self, MihomoClient},
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ffi::{c_char, CString};
 use std::io::Read;
 use std::path::Path;
+use std::sync::{mpsc, Arc, OnceLock};
+use tauri::{Listener, Manager};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     Brand {},
+    Start {},
+    Installer {},
+    Invoke {
+        channel: String,
+        payload: Vec<Value>,
+    },
     Overview {},
     Connections {},
     Policies {},
     Rules {},
-    Close { id: String },
-    Select { group: String, member: String },
+    Close {
+        id: String,
+    },
+    Select {
+        group: String,
+        member: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -145,7 +143,9 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
     let port = settings.controller_port;
     let client = MihomoClient::new(port.into(), &settings.controller_secret)?;
     match request {
-        Request::Brand {} => unreachable!("handled before reading settings"),
+        Request::Brand {} | Request::Invoke { .. } | Request::Start {} | Request::Installer {} => {
+            unreachable!("not a controller operation")
+        }
         Request::Overview {} => {
             let (version, config, stats) = tokio::try_join!(
                 client.get_version(),
@@ -202,7 +202,16 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                     "策略组或节点已不可用，请刷新后重新选择。",
                 ));
             }
-            client.select_proxy(&group, &member).await?;
+            if let Some(app) = APP.get() {
+                crate::ipc::dispatch_from_app(
+                    app,
+                    "mihomo:select-proxy".into(),
+                    json!([group, member]),
+                )
+                .await?;
+            } else {
+                client.select_proxy(&group, &member).await?;
+            }
             if client.current_member(&group).await.as_deref() != Some(&member) {
                 return Err(IpcError::internal(
                     "无法确认策略切换结果，请刷新核对当前节点。",
@@ -235,19 +244,128 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
     }
 }
 
+const MAX_REQUEST: usize = 32 * 1024 * 1024;
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+static STARTED: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+static NOTIFY: OnceLock<extern "C" fn(*const c_char)> = OnceLock::new();
+
+/// The managed delegate stays rooted for the lifetime of the process.
+#[no_mangle]
+pub extern "C" fn desktop_listen_v1(callback: extern "C" fn(*const c_char)) {
+    let _ = NOTIFY.set(callback);
+}
+
+pub(crate) fn notify(message: &str) {
+    if let (Some(callback), Ok(text)) = (NOTIFY.get(), CString::new(message)) {
+        callback(text.as_ptr());
+    }
+}
+
+pub(crate) fn ready(app: &tauri::AppHandle) {
+    app.listen("app:navigate-event", |event| {
+        if let Ok(route) = serde_json::from_str::<String>(event.payload()) {
+            notify(&route);
+        }
+    });
+    if APP.set(app.clone()).is_ok() {
+        if let Some(sender) = STARTED.get() {
+            let _ = sender.send(true);
+        }
+    }
+}
+
+fn start() -> Result<Value, IpcError> {
+    let (sender, receiver) = mpsc::channel();
+    STARTED
+        .set(sender.clone())
+        .map_err(|_| IpcError::internal("桌面服务已启动。"))?;
+    std::thread::Builder::new()
+        .name("desktop-services".into())
+        .spawn(move || {
+            let _ = std::panic::catch_unwind(crate::run);
+            let _ = sender.send(false);
+        })
+        .map_err(|e| IpcError::internal(format!("无法启动桌面服务线程：{e}")))?;
+    if receiver.recv() != Ok(true) {
+        return Err(IpcError::internal("桌面服务初始化失败，请检查应用日志。"));
+    }
+    let app = APP.get().expect("initialized before handshake");
+    let settings = app.state::<Arc<crate::settings::SettingsStore>>().get();
+    Ok(json!({
+        "show": !lifecycle::tray_ready() || lifecycle::show_on_launch(lifecycle::launch_hidden(), settings.silent_launch),
+        "tray": lifecycle::tray_ready()
+    }))
+}
+
+async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError> {
+    let app = APP
+        .get()
+        .ok_or_else(|| IpcError::internal("桌面服务尚未就绪。"))?;
+    match channel.as_str() {
+        "winui:close" | "winui:quit" => {
+            let settings = app.state::<Arc<crate::settings::SettingsStore>>().get();
+            if channel == "winui:close" && lifecycle::tray_ready() && settings.close_to_tray {
+                notify("hide");
+            } else {
+                lifecycle::begin_application_shutdown(app.clone(), false).await;
+            }
+            Ok(Value::Null)
+        }
+        "mihomo:logs-snapshot" => {
+            let mut snapshot =
+                crate::ipc::dispatch_from_app(app, channel, Value::Array(payload)).await?;
+            if let Some(entries) = snapshot["entries"].as_array_mut() {
+                for entry in entries {
+                    for key in ["payload", "message"] {
+                        if let Some(line) = entry[key].as_str() {
+                            entry[key] = Value::String(crate::redact::redact_log_text(line));
+                        }
+                    }
+                }
+            }
+            Ok(snapshot)
+        }
+        _ => crate::ipc::dispatch_from_app(app, channel, Value::Array(payload)).await,
+    }
+}
+
 fn call(input: &[u8]) -> Result<Value, IpcError> {
     let request: Request =
         serde_json::from_slice(input).map_err(|_| IpcError::invalid_argument("无效的桌面请求"))?;
-    let brand = brand::load_brand().map_err(IpcError::internal)?;
-    if matches!(request, Request::Brand {}) {
-        return Ok(json!(brand.product_name));
+    match request {
+        Request::Brand {} => {
+            return Ok(json!(
+                brand::load_brand()
+                    .map_err(IpcError::internal)?
+                    .product_name
+            ))
+        }
+        Request::Start {} => return start(),
+        Request::Installer {} => {
+            return Ok(json!(
+                crate::installer_cli::run_from_args(std::env::args()).unwrap_or(1)
+            ))
+        }
+        Request::Invoke { channel, payload } => {
+            return tauri::async_runtime::block_on(invoke(channel, payload))
+        }
+        _ => {}
     }
+    if let Some(app) = APP.get() {
+        let (port, secret) = crate::current_controller(app);
+        let settings = Settings {
+            controller_port: u16::try_from(port)
+                .map_err(|_| IpcError::internal("控制器端口无效。"))?,
+            controller_secret: secret,
+        };
+        return tauri::async_runtime::block_on(execute(request, settings));
+    }
+    // Controller-only smoke tests never initialize the desktop runtime.
+    let brand = brand::load_brand().map_err(IpcError::internal)?;
     let root = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| IpcError::internal("无法定位用户应用数据目录。"))?;
-    // Re-read on every operation: the host can move a reserved port at startup.
-    // The managed side never sees the controller secret or the raw /configs.
     let settings = read_settings(&root.join(brand.app_id).join("core-settings.json"))?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -262,7 +380,7 @@ fn call(input: &[u8]) -> Result<Value, IpcError> {
 /// The caller must pass a readable buffer of `len` bytes for the duration of the call.
 #[no_mangle]
 pub unsafe extern "C" fn desktop_call_v1(input: *const u8, len: usize) -> *mut c_char {
-    if input.is_null() || len == 0 || len > 65536 {
+    if input.is_null() || len == 0 || len > MAX_REQUEST {
         return std::ptr::null_mut();
     }
     std::panic::catch_unwind(|| {

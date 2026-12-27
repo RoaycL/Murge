@@ -845,6 +845,7 @@ pub struct MihomoClient {
 impl MihomoClient {
     pub fn new(port: i64, secret: &str) -> Result<Self, IpcError> {
         let http = local_client_builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| IpcError::internal(error.to_string()))?;
         Ok(MihomoClient {

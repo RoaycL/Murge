@@ -13,6 +13,9 @@ rust-version = "1.82"
 name = "murge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+winui = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -118,3 +121,10 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# Use the native GUI's ordinary release compiler settings without cross-crate LTO.
+[profile.winui]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2

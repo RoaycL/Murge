@@ -124,7 +124,7 @@ fn invalid_settings_never_echo_controller_values() {
 
 #[test]
 fn abi_rejects_bad_buffers_and_unrecognized_requests_before_loading_settings() {
-    let oversized = vec![0; 65537];
+    let oversized = vec![0; MAX_REQUEST + 1];
     unsafe {
         assert!(desktop_call_v1(std::ptr::null(), 0).is_null());
         assert!(desktop_call_v1(oversized.as_ptr(), oversized.len()).is_null());

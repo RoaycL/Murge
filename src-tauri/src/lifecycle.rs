@@ -81,6 +81,11 @@ pub fn mark_quitting() {
 /// a windowless process the user cannot reach, so the close button quits.
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "winui")]
+pub fn tray_ready() -> bool {
+    TRAY_READY.load(Ordering::SeqCst)
+}
+
 pub fn set_tray_ready(ready: bool) {
     TRAY_READY.store(ready, Ordering::SeqCst);
 }
@@ -303,6 +308,8 @@ async fn begin_application_shutdown_inner(
         crate::diag!("[lifecycle] runtime gate still held after the drain window; continuing");
     }
     if !restart_after_shutdown {
+        #[cfg(feature = "winui")]
+        crate::winui::notify("hide");
         // Immediate feedback: the window goes away while teardown runs. A
         // cancelled quit (restore failed) reveals it again below.
         if let Some(window) = app.get_webview_window("main") {
@@ -371,6 +378,8 @@ async fn begin_application_shutdown_inner(
                 proxy.resume_mutations();
             }
             // Reveal the window so the user can fix the proxy and retry.
+            #[cfg(feature = "winui")]
+            crate::winui::notify("restore-failed");
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
@@ -478,6 +487,8 @@ pub fn reveal_main_window(app: &tauri::AppHandle) {
     if is_quitting() {
         return;
     }
+    #[cfg(feature = "winui")]
+    crate::winui::notify("reveal");
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

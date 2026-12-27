@@ -9,11 +9,23 @@ internal sealed partial class ActivityPage : NativePage
     private readonly TextBlock network = Label("正在检查内核状态…");
     private readonly StackPanel live = new() { Spacing = 16, Visibility = Visibility.Collapsed };
     private readonly Button change;
-    private readonly TextBlock rates = Label("");
-    private readonly TextBlock totals = Label("", true);
-    private readonly TextBlock connections = Label("");
-    private readonly TextBlock top = Label("");
-    private readonly TextBlock latency = Label("");
+    private readonly Grid context;
+    private readonly StackPanel offline;
+    private readonly TextBlock networkName = Dashboard.Heading("");
+    private readonly TextBlock profile = Dashboard.Heading("");
+    private readonly TextBlock modeName = Dashboard.Heading("");
+    private readonly TextBlock upRate = Label("—");
+    private readonly TextBlock downRate = Label("—");
+    private readonly TextBlock sent = Label("", true);
+    private readonly TextBlock received = Label("", true);
+    private readonly TextBlock connections = Label("—");
+    private readonly TextBlock directCount = Label("", true);
+    private readonly TextBlock memory = Label("", true);
+    private readonly StackPanel top = new() { Spacing = 12 };
+    private readonly TextBlock latency = Label("—");
+    private readonly TextBlock directLatency = Label("—");
+    private readonly TextBlock node = Label("当前策略", true);
+    private readonly TextBlock gateway = Label("网关与 DNS", true);
     private readonly TextBlock bandwidth = Label("");
     private readonly TextBlock services = Label("");
     private readonly TextBlock ip = Label("");
@@ -37,38 +49,77 @@ internal sealed partial class ActivityPage : NativePage
 
     public ActivityPage()
     {
-        rates.FontSize = 23;
         rank.SelectionChanged += (_, _) => ShowRanking();
-        change = ActionButton("切换出站模式", ChangeMode);
-        change.Visibility = Visibility.Collapsed;
-        Body.Children.Add(Card("当前网络", network, Row(Link("内核与服务", "/overview"), change,
-            Link("管理配置", "/profiles"), Link("选择策略", "/policies")),
-            Row(ActionButton("流量历史", ShowUsage), ActionButton("网络信息", ShowNetwork), ActionButton("排列卡片", EditCards))));
+        change = ContextAction("出站模式", modeName, ChangeMode);
+        context = Dashboard.Columns(ContextAction("网络信息", networkName, ShowNetwork),
+            ContextAction("当前配置", profile, () => { Navigate("/profiles"); return Task.CompletedTask; }), change);
+        context.Visibility = Visibility.Collapsed;
+        offline = Stack(network, Row(Link("前往概览", "/overview"), Link("管理配置", "/profiles"),
+            Dashboard.Quiet("网络信息", ShowNetwork)));
+        Body.Children.Add(Card("", Dashboard.Line(Stack(offline, context), Row(
+            Dashboard.Quiet("内核与服务", () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950"),
+            Dashboard.Quiet("选择策略", () => { Navigate("/policies"); return Task.CompletedTask; }, "\uE8AB"),
+            Dashboard.Quiet("流量历史", ShowUsage, "\uE81C"),
+            Dashboard.Quiet("排列卡片", EditCards, "\uE713")))));
         Body.Children.Add(report);
         Body.Children.Add(live);
-        AddCard("traffic", "实时流量", rates, totals, RateChart(), connections,
-            Row(Link("连接详情", "/connections"), Link("进程", "/processes"), Link("设备", "/devices")));
-        AddCard("top", "活跃连接流量排行", rank, top);
-        var reveal = ActionButton("查询出口 IP", async () =>
+
+        AddCard("traffic", "实时流量", Row(Link("连接详情", "/connections"), Link("进程", "/processes"), Link("设备", "/devices")),
+            Dashboard.Columns(Metric("\uE898", "上传速率", upRate, sent),
+                Metric("\uE896", "下载速率", downRate, received),
+                Metric("\uE968", "活跃连接", connections, directCount)), RateChart());
+        AddCard("top", "流量排行", rank, top);
+
+        var reveal = Dashboard.Quiet("查询出口 IP", async () =>
         {
             var current = ++ipRequest;
             var result = await Call("runtime:get-external-ip");
             if (!IsLoaded || current != ipRequest) return;
             ip.Text = result.ValueKind == JsonValueKind.String ? result.GetString()! : "无法获取出口 IP，请检查内核与网络。";
         });
-        AddCard("tools", "网络检测", Row(ActionButton("测试延迟", TestLatency), ActionButton("带宽测速", TestBandwidth),
-                Link("DNS 查询", "/dns")), latency, bandwidth,
-            Row(service, ActionButton("检测服务可用性", TestServices)), services, Row(reveal, ActionButton("隐藏", () =>
+        AddCard("tools", "网络检测", ActionButton("测试延迟", TestLatency),
+            Dashboard.Columns(Metric("\uE128", "代理", latency, node), Metric("\uE774", "直连", directLatency, gateway)),
+            Row(Dashboard.Quiet("带宽测速", TestBandwidth), Link("DNS 查询", "/dns")), bandwidth,
+            Row(service, ActionButton("检测可用性", TestServices)), services,
+            Row(reveal, Dashboard.Quiet("隐藏出口 IP", () =>
             {
                 ipRequest++;
                 ip.Text = "";
                 return Task.CompletedTask;
-            }), ip));
+            }, "\uED1A")), ip);
+        foreach (var text in new[] { services, ip, bandwidth })
+        {
+            text.Visibility = Visibility.Collapsed;
+            text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+                text.Visibility = text.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible);
+        }
         InitializeCards();
         Unloaded += (_, _) => ip.Text = "";
     }
 
-    internal static Button Link(string title, string route) => ActionButton(title, () =>
+    private static Button ContextAction(string label, TextBlock value, Func<Task> action)
+    {
+        var button = Dashboard.Quiet(label, action);
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        button.Padding = new Thickness(5, 3, 5, 3);
+        value.TextTrimming = TextTrimming.CharacterEllipsis;
+        value.TextWrapping = TextWrapping.NoWrap;
+        button.Content = new StackPanel { Spacing = 4, IsHitTestVisible = false,
+            Children = { Label(label, true), value } };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        return button;
+    }
+
+    private static StackPanel Metric(string glyph, string title, TextBlock value, TextBlock detail)
+    {
+        value.Style = StyleFor("SubtitleTextBlockStyle");
+        var caption = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+            Children = { new FontIcon { Glyph = glyph, FontSize = 14 }, Label(title, true) } };
+        return new StackPanel { Spacing = 5, Children = { caption, value, detail } };
+    }
+
+    internal static Button Link(string title, string route) => Dashboard.Quiet(title, () =>
     {
         Navigate(route);
         return Task.CompletedTask;
@@ -97,14 +148,18 @@ internal sealed partial class ActivityPage : NativePage
         if (token.IsCancellationRequested || version != generation) return;
         if (Unavailable(kernel) is { } message)
         {
-            live.Visibility = change.Visibility = Visibility.Collapsed;
+            live.Visibility = context.Visibility = Visibility.Collapsed;
+            offline.Visibility = Visibility.Visible;
             network.Text = message;
             timestamp = 0;
             samples.Clear();
             Plot();
             active = [];
             ipRequest++;
-            ip.Text = latency.Text = bandwidth.Text = services.Text = "";
+            ip.Text = bandwidth.Text = services.Text = "";
+            latency.Text = directLatency.Text = "—";
+            node.Text = "当前策略";
+            gateway.Text = "网关与 DNS";
             return;
         }
         if (timestamp == 0) network.Text = "内核正在运行，正在读取网络状态…";
@@ -112,10 +167,16 @@ internal sealed partial class ActivityPage : NativePage
         var config = await Call("mihomo:get-config");
         var snapshot = await Call("mihomo:get-connections");
         if (token.IsCancellationRequested || version != generation) return;
-        live.Visibility = change.Visibility = Visibility.Visible;
+        live.Visibility = Visibility.Visible;
         mode = config.Str("mode");
         var label = mode switch { "rule" => "规则", "global" => "全局", "direct" => "直连", _ => "模式未知" };
-        network.Text = $"{summary.Str("networkName", "未识别网络")}   ·   {summary.Str("profileName")}   ·   {label}";
+        offline.Visibility = Visibility.Collapsed;
+        context.Visibility = Visibility.Visible;
+        networkName.Text = summary.Str("networkName", "未识别网络");
+        profile.Text = summary.Str("profileName", "管理配置");
+        modeName.Text = label + "  ▾";
+        ToolTipService.SetToolTip(change, "切换出站模式");
+        ToolTipService.SetToolTip(profile, profile.Text);
         var now = Stopwatch.GetTimestamp();
         var seconds = Stopwatch.GetElapsedTime(timestamp, now).TotalSeconds;
         string Speed(long current, long previous) => timestamp == 0 || seconds <= 0 || current < previous
@@ -127,13 +188,17 @@ internal sealed partial class ActivityPage : NativePage
         else samples.Clear();
         if (samples.Count > 60) samples.Dequeue();
         Plot();
-        rates.Text = $"↑ {Speed(up, upload)}      ↓ {Speed(down, download)}";
-        totals.Text = $"累计上传 {Format.Bytes(up)}    下载 {Format.Bytes(down)}    内核内存 {Format.Bytes(snapshot.Int("memory"))}";
+        upRate.Text = Speed(up, upload);
+        downRate.Text = Speed(down, download);
+        sent.Text = $"累计 {Format.Bytes(up)}";
+        received.Text = $"累计 {Format.Bytes(down)}";
+        memory.Text = $"内存 {Format.Bytes(snapshot.Int("memory"))}";
         (timestamp, upload, download) = (now, up, down);
         active = snapshot.Get("connections").Rows().ToArray();
         TrafficHistory.Observe(active);
         var direct = active.Count(row => ExitOf(row) == "DIRECT");
-        connections.Text = $"{active.Length} 条活跃连接   ·   其中 {direct} 条直连";
+        connections.Text = active.Length.ToString("N0");
+        directCount.Text = $"直连 {direct:N0} 条";
         ShowRanking();
         await RefreshCards(token);
     }
@@ -154,8 +219,21 @@ internal sealed partial class ActivityPage : NativePage
             };
         }).Select(g => (g.Key, Size: g.Sum(item => item.Int("upload") + item.Int("download"))))
             .OrderByDescending(g => g.Size).Take(5);
-        top.Text = active.Length == 0 ? "当前没有活跃连接。" :
-            string.Join("\n", rows.Select(g => $"{Format.Bytes(g.Size)}     {g.Key}"));
+        var ranked = rows.ToArray();
+        top.Children.Clear();
+        if (ranked.Length == 0) top.Children.Add(Label("当前没有活跃连接。", true));
+        foreach (var row in ranked)
+        {
+            var name = Label(row.Key);
+            name.TextWrapping = TextWrapping.NoWrap;
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTipService.SetToolTip(name, row.Key);
+            top.Children.Add(new StackPanel { Spacing = 4, Children =
+            {
+                Dashboard.Line(name, Label(Format.Bytes(row.Size), true)),
+                new ProgressBar { Minimum = 0, Maximum = Math.Max(1, ranked[0].Size), Value = row.Size }
+            } });
+        }
     }
 
     private async Task ChangeMode()
@@ -181,11 +259,14 @@ internal sealed partial class ActivityPage : NativePage
 
     private async Task TestLatency()
     {
-        latency.Text = "";
+        latency.Text = directLatency.Text = "—";
         var result = await Call("mihomo:internet-latency");
+        if (!IsLoaded) return;
         string Ms(string key) => result.Get(key) is { ValueKind: JsonValueKind.Number } value ? $"{value} ms" : "无法测量";
-        latency.Text = $"网关 {Ms("gatewayMs")}   DNS {Ms("dnsMs")}   直连 {Ms("directMs")}\n" +
-            $"代理 {Ms("proxyMs")}   {result.Str("proxyNode")}";
+        latency.Text = Ms("proxyMs");
+        directLatency.Text = Ms("directMs");
+        node.Text = result.Str("proxyNode", "当前策略");
+        gateway.Text = $"网关 {Ms("gatewayMs")}  ·  DNS {Ms("dnsMs")}";
     }
 
     private async Task TestBandwidth()

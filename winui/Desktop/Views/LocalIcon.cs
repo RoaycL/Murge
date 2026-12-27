@@ -6,10 +6,19 @@ using Windows.Storage.Streams;
 
 namespace Client.Views;
 
-// Only the selected detail needs an icon. Keep slow lookups off the list refresh
-// path and never give an untrusted URL to the platform's image loader.
-internal sealed class LocalIcon(Image view)
+// Realized cards and the detail pane share process lookups on the UI thread.
+internal sealed class LocalIcon(Image view, UIElement? fallback = null)
 {
+    private static readonly Dictionary<string, Task<ImageSource?>> Processes = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly SemaphoreSlim Slots = new(4, 4);
+    private static async Task<ImageSource?> LoadProcess(string path)
+    {
+        await Slots.WaitAsync();
+        try { return await Decode((await Call("app:get-process-icon", path)).GetString()); }
+        catch (Exception) { return null; }
+        finally { Slots.Release(); }
+    }
+
     private readonly Dictionary<(string, string), ImageSource?> _icons = [];
     private (string, string) _current = ("", "");
     private int _revision;
@@ -24,12 +33,14 @@ internal sealed class LocalIcon(Image view)
         var revision = ++_revision;
         view.Visibility = Visibility.Collapsed;
         view.Source = null;
+        if (fallback != null) fallback.Visibility = Visibility.Visible;
         if (source.Length == 0 || !Core.IsStandalone) return;
         void Display(ImageSource? icon)
         {
             if (revision != _revision || icon == null) return;
             view.Source = icon;
             view.Visibility = Visibility.Visible;
+            if (fallback != null) fallback.Visibility = Visibility.Collapsed;
         }
         if (_icons.TryGetValue(key, out var previous))
         {
@@ -39,15 +50,28 @@ internal sealed class LocalIcon(Image view)
         ImageSource? result = null;
         try
         {
-            await Task.Delay(180);
-            if (revision != _revision) return;
             if (group.Length == 0)
             {
                 if (!source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
-                result = await Decode((await Call("app:get-process-icon", source)).GetString());
+                if (!Processes.TryGetValue(source, out var request))
+                {
+                    await Task.Delay(100);
+                    if (revision != _revision) return;
+                    if (!Processes.TryGetValue(source, out request))
+                    {
+                        if (Processes.Count >= 64) Processes.Remove(Processes.Keys.First());
+                        Processes[source] = request = LoadProcess(source);
+                    }
+                }
+                Display(await request);
+                return;
             }
-            else if (source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            await Task.Delay(180);
+            if (revision != _revision) return;
+            if (source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
                 result = await Decode(source);
+            }
             else
             {
                 var name = "policy:" + group;

@@ -32,23 +32,6 @@ internal static class Ui
     internal static string DataDirectory { get; set; } = "";
     public static void Navigate(string route) => Window.Navigate(route);
 
-    public static void ApplyAppearance(string theme)
-    {
-        ((FrameworkElement)Window.Content).RequestedTheme = theme switch
-        {
-            "light" => ElementTheme.Light,
-            "dark" => ElementTheme.Dark,
-            _ => ElementTheme.Default
-        };
-        if (!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported()) return;
-        Window.AppWindow.TitleBar.PreferredTheme = theme switch
-        {
-            "light" => Microsoft.UI.Windowing.TitleBarTheme.Light,
-            "dark" => Microsoft.UI.Windowing.TitleBarTheme.Dark,
-            _ => Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode
-        };
-    }
-
     internal static FontFamily DisplayFont(string value)
     {
         var name = value.Split(',')[0].Trim().Trim('"', '\'');
@@ -58,26 +41,14 @@ internal static class Ui
 
     internal static void ApplyStyle(JsonElement style)
     {
-        var root = (FrameworkElement)Window.Content;
-        var resources = root.Resources;
         var font = DisplayFont(style.Str("fontFamily"));
         var size = style.Str("fontScale") switch { "small" => 13d, "large" => 15d, "larger" => 16d, _ => 14d };
-        resources["ContentControlThemeFontFamily"] = font;
-        resources["ControlContentThemeFontSize"] = size;
-        Window.SetTypography(font, size);
         var accent = style.Str("accent");
-        string[] keys = ["AccentFillColorDefaultBrush", "AccentFillColorSecondaryBrush",
-            "AccentFillColorTertiaryBrush", "NavigationViewSelectionIndicatorForeground",
-            "TextOnAccentFillColorPrimaryBrush"];
-        foreach (var key in keys)
-            if (resources.ContainsKey(key)) resources.Remove(key);
-        if (accent.Length != 7 || accent[0] != '#' || !int.TryParse(accent.AsSpan(1),
-            System.Globalization.NumberStyles.HexNumber, null, out var rgb)) return;
-        byte red = (byte)(rgb >> 16), green = (byte)(rgb >> 8), blue = (byte)rgb;
-        var highlight = new SolidColorBrush(Windows.UI.Color.FromArgb(255, red, green, blue));
-        foreach (var key in keys.Take(4)) resources[key] = highlight;
-        resources[keys[^1]] = new SolidColorBrush(red * 299 + green * 587 + blue * 114 > 145000
-            ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White);
+        Windows.UI.Color? color = null;
+        if (accent.Length == 7 && accent[0] == '#' && int.TryParse(accent.AsSpan(1),
+            System.Globalization.NumberStyles.HexNumber, null, out var rgb))
+            color = Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        Window.SetTextStyle(font, size, color);
     }
 
     public static Task<JsonElement> Call(string channel, params object?[] args) => Core.InvokeAsync(channel, args);
@@ -101,11 +72,10 @@ internal static class Ui
 
     public static Border Card(string title, params UIElement[] children)
     {
-        var content = Stack();
-        if (title.Length != 0)
-            content.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Style = StyleFor("BodyStrongTextBlockStyle") });
-        foreach (var child in children) content.Children.Add(child);
-        return new Border { Child = content, Style = StyleFor("PanelCard") };
+        var panel = new Border { Child = Stack(children), Style = StyleFor("PanelCard") };
+        if (title.Length == 0) return panel;
+        var heading = new TextBlock { Text = title, Style = StyleFor("SectionHeading") };
+        return new Border { Child = Stack(heading, panel) };
     }
 
     public static TextBlock Label(string text, bool muted = false) => new()
@@ -131,7 +101,11 @@ internal static class Ui
 
     public static Button ActionButton(string text, Func<Task> action, bool primary = false)
     {
-        var button = new Button { Content = text, VerticalAlignment = VerticalAlignment.Bottom };
+        var button = new Button
+        {
+            Content = text, VerticalAlignment = VerticalAlignment.Bottom,
+            CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 5, 12, 5), MinHeight = 30
+        };
         if (primary) button.Style = StyleFor("AccentButtonStyle");
         button.Click += async (_, _) =>
         {
@@ -149,7 +123,7 @@ internal static class Ui
     {
         XamlRoot = Window.Content.XamlRoot,
         RequestedTheme = ((FrameworkElement)Window.Content).ActualTheme,
-        Title = title, Content = content, PrimaryButtonText = accept,
+        Title = title, Content = content, PrimaryButtonText = accept, CornerRadius = new CornerRadius(16),
         CloseButtonText = accept.Length > 0 ? "取消" : "关闭",
         DefaultButton = ContentDialogButton.Close
     };

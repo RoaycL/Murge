@@ -8,12 +8,51 @@
             <ResourceDictionary.MergedDictionaries>
                 <controls:XamlControlsResources />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Shared brush instances allow live theme changes without recreating a form. -->
+            <CornerRadius x:Key="ControlCornerRadius">7</CornerRadius>
+            <CornerRadius x:Key="OverlayCornerRadius">16</CornerRadius>
+            <SolidColorBrush x:Key="ContentPanelBrush" Color="#E6FBFCFE" />
+            <SolidColorBrush x:Key="ContentEdgeBrush" Color="#E6FFFFFF" />
+            <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="#D1FFFFFF" />
+            <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#D1FFFFFF" />
+            <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush" Color="#33828892" />
+            <SolidColorBrush x:Key="SectionBrush" Color="#C32BBF" />
+            <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="#191A1D" />
+            <SolidColorBrush x:Key="TextFillColorSecondaryBrush" Color="#636C79" />
+            <SolidColorBrush x:Key="NavigationViewItemBackgroundSelected" Color="#C2D7DCE4" />
+            <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#1587F8" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#E61587F8" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#C21587F8" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="White" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#1164B9" />
+            <SolidColorBrush x:Key="ButtonBackground" Color="#207F7F7F" />
+            <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="TextControlBackground" Color="#3DFFFFFF" />
+            <AcrylicBrush x:Key="DesktopPopoverBrush" TintColor="#FBFBFC" TintOpacity="0.8"
+                          TintLuminosityOpacity="0.65" FallbackColor="#FBFBFC" />
+            <StaticResource x:Key="ContentDialogBackground" ResourceKey="DesktopPopoverBrush" />
+            <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="DesktopPopoverBrush" />
+            <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="DesktopPopoverBrush" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="TextFillColorSecondaryBrush" />
+            <SolidColorBrush x:Key="NavigationViewItemForegroundSelected" Color="#191A1D" />
+            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <Style x:Key="SectionHeading" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SectionBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
             <Style x:Key="PanelCard" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="20,16" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="Padding" Value="16,14" />
             </Style>
             <Style x:Key="ColumnLabel" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />

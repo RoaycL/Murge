@@ -21,13 +21,13 @@ internal sealed partial class ActivityPage
         return (long)decimal.Round(bytes, MidpointRounding.AwayFromZero);
     }
 
-    private Button CollapseReport() => ActionButton("收起", () =>
+    private Button CollapseReport() => Dashboard.Quiet("收起", () =>
     {
         reportId++;
         report.Visibility = Visibility.Collapsed;
         report.Children.Clear();
         return Task.CompletedTask;
-    });
+    }, "\uE711");
 
     private async Task ShowUsage()
     {
@@ -68,24 +68,33 @@ internal sealed partial class ActivityPage
                 output.Children.Clear();
                 if (clear) output.Children.Add(Label("历史记录已清空。新流量将继续计入统计。"));
                 var totals = snapshot.Get("totals");
-                output.Children.Add(Label($"{window.SelectedItem}   ·   总计 {Format.Bytes(RecordedBytes(totals, "total"))}    " +
-                    $"↑ {Format.Bytes(RecordedBytes(totals, "up"))}    ↓ {Format.Bytes(RecordedBytes(totals, "down"))}    {totals.Int("count")} 条连接"));
+                StackPanel Stat(string title, string value) => Stack(Label(title, true),
+                    new TextBlock { Text = value, Style = StyleFor("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
+                output.Children.Add(Dashboard.Columns(
+                    Stat($"{window.SelectedItem}流量", Format.Bytes(RecordedBytes(totals, "total"))),
+                    Stat("上传", Format.Bytes(RecordedBytes(totals, "up"))),
+                    Stat("下载", Format.Bytes(RecordedBytes(totals, "down"))),
+                    Stat("连接数", totals.Int("count").ToString("N0"))));
                 if (range is "7d" or "30d")
                     output.Children.Add(Label("总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。", true));
                 output.Children.Add(CalendarUsage(hourly, today, month));
                 var rows = ranking.Rows().Select(row =>
                 {
                     var value = by == "count" ? $"{row.Int("value")} 条" : Format.Bytes(RecordedBytes(row, "value"));
-                    return $"{row.Int("rank")}.   {LocalForms.Time(row.Int("bucketStart"))}   ·   {value}";
+                    return Dashboard.Line(Label($"{row.Int("rank")}.    {LocalForms.Time(row.Int("bucketStart"))}"), Dashboard.Heading(value));
                 }).ToArray();
-                output.Children.Add(Label($"时段排行   ·   {metric.SelectedItem}   ·   按本地起始时间显示", true));
-                output.Children.Add(Label(rows.Length == 0 ? "暂无记录" : string.Join("\n", rows)));
+                var periodsPanel = Stack(Dashboard.Heading("时段排行", true),
+                    Label($"按{metric.SelectedItem}排序，显示当地起始时间", true));
+                foreach (var row in rows) periodsPanel.Children.Add(row);
+                if (rows.Length == 0) periodsPanel.Children.Add(Label("暂无记录", true));
                 var entries = processes.Get("entries").Rows().Select((row, index) =>
-                    $"{index + 1}.   {row.Str("name")}    {Format.Bytes(RecordedBytes(row, "total"))}    " +
+                    $"{index + 1}.   {row.Str("name")}    {Format.Bytes(RecordedBytes(row, "total"))}\n" +
                     $"↑ {Format.Bytes(RecordedBytes(row, "up"))}    ↓ {Format.Bytes(RecordedBytes(row, "down"))}").ToArray();
-                output.Children.Add(Label($"进程排行   ·   已采集 {Format.Bytes(RecordedBytes(processes, "observedBytes"))}", true));
-                if (entries.Length == 0) output.Children.Add(Label("尚未采集到进程用量。"));
-                else output.Children.Add(new ListView { ItemsSource = entries, MaxHeight = 220, SelectionMode = ListViewSelectionMode.None });
+                var processesPanel = Stack(Dashboard.Heading("进程排行", true),
+                    Label($"已采集 {Format.Bytes(RecordedBytes(processes, "observedBytes"))}", true));
+                if (entries.Length == 0) processesPanel.Children.Add(Label("尚未采集到进程用量。", true));
+                else processesPanel.Children.Add(new ListView { ItemsSource = entries, MaxHeight = 240, SelectionMode = ListViewSelectionMode.None });
+                output.Children.Add(Dashboard.Pair(periodsPanel, processesPanel));
                 output.Children.Add(Label($"本机最多保留 {capacity.Int("maxBuckets")} 条记录，覆盖 {capacity.Int("retentionHours")} 小时。", true));
             }
             catch
@@ -98,8 +107,9 @@ internal sealed partial class ActivityPage
         }
 
         report.Children.Clear();
-        report.Children.Add(Card("流量历史", Row(window, metric, ActionButton("查询", () => Load(false), true), CollapseReport()),
-            output, ActionButton("清空全部历史", () => Load(true))));
+        report.Children.Add(Card("", Dashboard.Line(Dashboard.Heading("流量历史", true), CollapseReport()),
+            Row(window, metric, ActionButton("查询", () => Load(false), true)),
+            output, Dashboard.Quiet("清空全部历史", () => Load(true))));
         report.Visibility = Visibility.Visible;
         await Load(false);
     }
@@ -262,10 +272,11 @@ internal sealed partial class ActivityPage
         reveal.Unchecked += (_, _) => Display();
         Describe();
         Display();
-        report.Children.Add(Card("网络信息", Label("仅在手动查询时访问服务商。结果对应查询时的网络和出口。", true),
-            Row(picker, ActionButton("选择服务", () => Resolve(false, false)),
+        report.Children.Add(Card("", Dashboard.Line(Dashboard.Heading("网络信息", true), CollapseReport()),
+            Label("仅在手动查询时访问服务商。结果对应查询时的网络和出口。", true),
+            Row(picker, Dashboard.Quiet("选择服务", () => Resolve(false, false)),
                 ActionButton("选择并查询", () => Resolve(false, true), true), ActionButton("查询全部", () => Resolve(true, true))),
-            summary, output, Row(reveal, CollapseReport())));
+            summary, output, reveal));
         report.Visibility = Visibility.Visible;
     }
 }

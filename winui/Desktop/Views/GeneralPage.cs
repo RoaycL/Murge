@@ -29,7 +29,7 @@ internal sealed partial class GeneralPage : NativePage
         else Body.Children.Add(Label("当前环境不支持 WebDAV 备份。", true));
     }
 
-    private static Border Preferences(JsonElement settings, JsonElement startup)
+    private static StackPanel Preferences(JsonElement settings, JsonElement startup)
     {
         var status = Label("", true);
         Button launch = null!;
@@ -70,7 +70,7 @@ internal sealed partial class GeneralPage : NativePage
         };
         var editor = new TextBox
         {
-            Header = "配置编辑器", Text = settings.Str("profileEditor"), PlaceholderText = "使用系统默认应用", IsReadOnly = true
+            Header = "应用程序路径", Text = settings.Str("profileEditor"), PlaceholderText = "使用系统默认应用", IsReadOnly = true
         };
         (string Id, string Title)[] sections =
         [
@@ -103,13 +103,16 @@ internal sealed partial class GeneralPage : NativePage
                     throw new InvalidOperationException($"设置项 {field.Name} 与保存结果不一致，请刷新后核对。");
             await Notice("偏好设置已保存", "开机启动行为将在下次登录时生效。");
         }, true);
-        return Card("启动与偏好", Row(launch, status), Row(silent, tray, guard, update), Row(language, scope), url,
-            editor, Row(ActionButton("选择编辑器", async () =>
+        return Stack(
+            Card("启动与偏好", Row(launch, status), Row(silent, tray, guard, update)),
+            Card("托盘与通知", language, new Expander { Header = "在托盘菜单中显示", Content = Row(entries),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch }),
+            Card("延迟测试", scope, url),
+            Card("配置编辑器", editor, Row(ActionButton("选择编辑器", async () =>
             {
                 var path = await Call("profiles:pick-editor");
                 if (path.ValueKind == JsonValueKind.String) editor.Text = path.GetString()!;
-            }), ActionButton("使用系统默认", () => { editor.Text = ""; return Task.CompletedTask; })),
-            new Expander { Header = "在托盘菜单中显示", Content = Row(entries) }, save);
+            }), ActionButton("使用系统默认", () => { editor.Text = ""; return Task.CompletedTask; }))), save);
     }
 
     private Button BackupAction(string title, Func<Task> action) =>

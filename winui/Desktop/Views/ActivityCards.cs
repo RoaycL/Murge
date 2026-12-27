@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -6,12 +7,77 @@ using Windows.Foundation;
 
 namespace Client.Views;
 
+internal static class Dashboard
+{
+    internal static Grid Line(FrameworkElement content, FrameworkElement action)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(action, 1);
+        grid.Children.Add(content);
+        grid.Children.Add(action);
+        return grid;
+    }
+
+    internal static Grid Columns(params FrameworkElement[] children)
+    {
+        var grid = new Grid { ColumnSpacing = 16 };
+        foreach (var child in children)
+        {
+            Grid.SetColumn(child, grid.Children.Count);
+            Grid.SetColumnSpan(child, 1);
+            Grid.SetRow(child, 0);
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.Children.Add(child);
+        }
+        return grid;
+    }
+
+    internal static Grid Pair(FrameworkElement left, FrameworkElement right, int threshold = 660)
+    {
+        var grid = Columns(left, right);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < threshold;
+            grid.RowSpacing = narrow ? 16 : 0;
+            Grid.SetColumnSpan(left, narrow ? 2 : 1);
+            Grid.SetColumnSpan(right, narrow ? 2 : 1);
+            Grid.SetColumn(right, narrow ? 0 : 1);
+            Grid.SetRow(right, narrow ? 1 : 0);
+        };
+        return grid;
+    }
+
+    internal static TextBlock Heading(string title, bool section = false) => new()
+    {
+        Text = title, Style = StyleFor(section ? "SectionHeading" : "BodyStrongTextBlockStyle"), VerticalAlignment = VerticalAlignment.Center,
+        TextWrapping = TextWrapping.Wrap
+    };
+
+    internal static Button Quiet(string title, Func<Task> action, string? glyph = null)
+    {
+        var button = ActionButton(title, action);
+        button.Style = StyleFor("SubtleButtonStyle");
+        button.VerticalAlignment = VerticalAlignment.Center;
+        if (glyph != null)
+        {
+            button.Content = new FontIcon { Glyph = glyph, FontSize = 16 };
+            AutomationProperties.SetName(button, title);
+            ToolTipService.SetToolTip(button, title);
+        }
+        return button;
+    }
+}
+
 internal sealed partial class ActivityPage
 {
     private readonly Queue<(double Up, double Down)> samples = new();
     private readonly Polyline upLine = new() { StrokeThickness = 2 };
     private readonly Polyline downLine = new() { StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 2 } };
-    private readonly Grid plot = new() { Height = 76 };
+    private readonly Grid plot = new() { Height = 96 };
     private readonly TextBlock legend = Label("", true);
     private readonly TextBlock events = Label("");
     private readonly TextBlock delays = Label("");
@@ -25,18 +91,22 @@ internal sealed partial class ActivityPage
     {
         upLine.Style = StyleFor("UploadLine");
         downLine.Style = StyleFor("DownloadLine");
+        for (var i = 0; i <= 3; i++)
+            plot.Children.Add(new Border { Style = StyleFor("UsageBar"), Height = 1, Opacity = .16,
+                Margin = new Thickness(0, 0, 0, 1 + 31 * i) });
         plot.Children.Add(upLine);
         plot.Children.Add(downLine);
         plot.SizeChanged += (_, _) => Plot();
-        return Stack(plot, legend);
+        return Stack(plot, Dashboard.Line(legend, memory));
     }
 
     private void Plot()
     {
         if (samples.Count < 2)
         {
-            plot.Visibility = Visibility.Collapsed;
-            legend.Text = "等待连续流量采样…";
+            upLine.Points = new PointCollection();
+            downLine.Points = new PointCollection();
+            legend.Text = "正在采样，收集到两个速率数据后显示曲线";
             return;
         }
         plot.Visibility = Visibility.Visible;
@@ -53,21 +123,21 @@ internal sealed partial class ActivityPage
         }
         upLine.Points = up;
         downLine.Points = down;
-        legend.Text = $"上传实线   ·   下载虚线   ·   最近 {samples.Count} 次采样峰值 {Format.Bytes((long)max)}/s";
+        legend.Text = $"上传实线   ·   下载虚线   ·   峰值 {Format.Bytes((long)max)}/s";
     }
 
     private static string CardFile => System.IO.Path.Combine(Ui.DataDirectory, "activity-layout.txt");
 
-    private void AddCard(string id, string title, params UIElement[] controls) =>
-        cards.Add(id, (title, Card(title, controls)));
+    private void AddCard(string id, string title, FrameworkElement actions, params UIElement[] controls) =>
+        cards.Add(id, (title, Card("", Dashboard.Line(Dashboard.Heading(title, true), actions), Stack(controls))));
 
     private void InitializeCards()
     {
         warnings.Checked += (_, _) => ShowEvents();
         warnings.Unchecked += (_, _) => ShowEvents();
-        AddCard("delays", "节点延迟排行", Label("按内核已记录的最近一次延迟排序，不会主动测速。", true),
-            delays, Link("前往策略", "/policies"));
-        AddCard("events", "最近应用事件", Row(warnings, Link("全部日志", "/logs")), events);
+        AddCard("delays", "节点延迟", Link("前往策略", "/policies"),
+            Label("按最近一次测速结果排序", true), delays);
+        AddCard("events", "应用事件", Link("全部日志", "/logs"), warnings, events);
         var saved = new List<string>();
         try
         {
@@ -90,8 +160,19 @@ internal sealed partial class ActivityPage
     private void ApplyCards(string[] layout)
     {
         order = layout;
+        foreach (var pair in live.Children.OfType<Grid>()) pair.Children.Clear();
         live.Children.Clear();
-        foreach (var id in order.Where(x => !x.StartsWith('-'))) live.Children.Add(cards[id].View);
+        var visible = order.Where(x => !x.StartsWith('-')).ToArray();
+        for (var i = 0; i < visible.Length; i++)
+        {
+            var id = visible[i];
+            var view = cards[id].View;
+            Grid.SetRow(view, 0);
+            Grid.SetColumn(view, 0);
+            Grid.SetColumnSpan(view, 1);
+            if (id == "traffic" || i + 1 == visible.Length || visible[i + 1] == "traffic") live.Children.Add(view);
+            else live.Children.Add(Dashboard.Pair(view, cards[visible[++i]].View));
+        }
         refreshed = 0;
     }
 

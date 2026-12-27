@@ -3,25 +3,94 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Unloaded="PageUnloaded">
-    <Grid RowSpacing="12" Padding="0,0,12,12">
+    <Grid RowSpacing="12" Padding="0,0,12,12" SizeChanged="ResizeSections">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid ColumnSpacing="12">
+        <Grid x:Name="LocalHeading" Visibility="Collapsed" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="本地规则" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" x:Name="LocalDetails" Content="管理全部" Style="{StaticResource SubtleButtonStyle}"
+                    ToolTipService.ToolTip="搜索本地规则并管理订阅规则修改" Click="ManageLocal" />
+            <Button Grid.Column="2" x:Name="LocalAdd" Content="添加规则" Click="AddLocal" />
+        </Grid>
+        <Border Grid.Row="1" x:Name="LocalCard" Visibility="Collapsed" Style="{StaticResource PanelCard}"
+                Padding="0" MaxHeight="246">
+            <Grid>
+                <TextBlock x:Name="LocalEmpty" Margin="16,12" Style="{StaticResource SecondaryLabel}"
+                           TextWrapping="Wrap" Text="暂无本地规则。添加后将按顺序优先匹配，订阅更新后仍会保留。" />
+                <ListView x:Name="LocalList" SelectionMode="None" AutomationProperties.Name="本地规则"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid ColumnSpacing="7" Padding="16,10,12,10" BorderThickness="0,0,0,1"
+                                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Line}" ToolTipService.ToolTip="{Binding Line}" FontFamily="Consolas"
+                                               TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" FontWeight="SemiBold" />
+                                    <TextBlock Text="当前策略不可用，已跳过" Visibility="{Binding Skipped}"
+                                               Style="{StaticResource ColumnLabel}" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Tag="up" Click="LocalAction" IsEnabled="{Binding CanMoveUp}"
+                                        AutomationProperties.Name="上移" ToolTipService.ToolTip="上移" Width="34" Padding="0">
+                                    <FontIcon Glyph="&#xE74A;" FontSize="14" />
+                                </Button>
+                                <Button Grid.Column="2" Tag="down" Click="LocalAction" IsEnabled="{Binding CanMoveDown}"
+                                        AutomationProperties.Name="下移" ToolTipService.ToolTip="下移" Width="34" Padding="0">
+                                    <FontIcon Glyph="&#xE74B;" FontSize="14" />
+                                </Button>
+                                <Button Grid.Column="3" Content="编辑" Tag="edit" Click="LocalAction" />
+                                <Button Grid.Column="4" Content="删除" Tag="delete" Click="LocalAction"
+                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                <ToggleSwitch Grid.Column="5" MinWidth="0" Width="48" OnContent="" OffContent=""
+                                              IsOn="{Binding Enabled, Mode=OneWay}" Toggled="LocalToggled"
+                                              AutomationProperties.Name="{Binding Line}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
+        </Border>
+        <Grid Grid.Row="2" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="CountLabel" Style="{StaticResource SecondaryLabel}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="规则从上至下依次匹配" Style="{StaticResource ColumnLabel}" />
+        </Grid>
+        <Grid Grid.Row="3" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="Filter" AutomationProperties.Name="搜索规则" PlaceholderText="搜索类型、内容或策略" />
-            <TextBlock x:Name="CountLabel" Grid.Column="1" Style="{StaticResource ColumnLabel}" />
+            <StackPanel Grid.Column="1" x:Name="RuleTools" Orientation="Horizontal" Spacing="8" />
         </Grid>
-        <StackPanel Grid.Row="1" x:Name="RuleTools" Spacing="8">
-            <TextBlock Text="顺序列是内核实际匹配顺序。调整排序只影响显示，横线表示内核未提供命中次数。"
-                       TextWrapping="Wrap" Style="{StaticResource ColumnLabel}" />
-        </StackPanel>
-        <Border Grid.Row="2" Style="{StaticResource PanelCard}" Padding="0">
+        <Border Grid.Row="4" Style="{StaticResource PanelCard}" Padding="0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -45,12 +114,13 @@
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="12,6" />
+                            <Setter Property="Padding" Value="0" />
                         </Style>
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Grid ColumnSpacing="12">
+                            <Grid ColumnSpacing="12" Padding="12,9" BorderThickness="0,0,0,1"
+                                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />
                                     <ColumnDefinition Width="1.15*" />

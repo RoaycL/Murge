@@ -1,8 +1,5 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using static Client.Views.LocalForms;
 
@@ -63,13 +60,23 @@ internal sealed partial class LocalRulesPage : NativePage
 
     private async Task ChangeRule(JsonElement row, string action)
     {
+        var warning = await MutateRule(row, action);
+        if (warning == null) return;
+        await LoadAsync(default);
+        await LocalStore.Feedback(warning);
+    }
+
+    internal static async Task<string?> MutateRule(JsonElement row, string action, Action<JsonElement>? readBack = null)
+    {
         string id = row.Str("id");
-        if (action == "delete" && !await Confirm("删除本地规则", row.Str("rule"))) return;
-        string warning = await LocalStore.Change(s =>
+        if (action == "delete" && !await Confirm("删除本地规则", row.Str("rule"))) return null;
+        return await LocalStore.Change(s =>
         {
             var list = LocalStore.Array(s, "rules");
             int index = LocalStore.Find(list, id);
             var rule = list[index]!;
+            if (rule["rule"]?.ToString() != row.Str("rule"))
+                throw new InvalidOperationException("规则已被修改，请刷新后重试。");
             if (action == "toggle") rule["enabled"] = !row.Bool("enabled");
             else if (action == "delete") list.RemoveAt(index);
             else
@@ -78,9 +85,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 list.RemoveAt(index);
                 list.Insert(target, rule);
             }
-        });
-        await LoadAsync(default);
-        await LocalStore.Feedback(warning);
+        }, state => { readBack?.Invoke(state); return true; });
     }
 
     private async Task EditRule(JsonElement row)
@@ -115,9 +120,10 @@ internal sealed partial class LocalRulesPage : NativePage
         return line;
     }
 
-    private static async Task<bool> WriteRule(FrameworkElement owner, JsonElement existing)
+    internal static async Task<bool> WriteRule(FrameworkElement owner, JsonElement existing,
+        JsonElement state = default, Action<JsonElement>? readBack = null)
     {
-        var state = await Call("local:get-state");
+        if (state.ValueKind != JsonValueKind.Object) state = await Call("local:get-state");
         var line = Field("规则内容（可直接修改）", existing.Str("rule"));
         line.PlaceholderText = "DOMAIN,example.com,DIRECT";
         var (parts, index) = SplitRule(line.Text);
@@ -145,13 +151,13 @@ internal sealed partial class LocalRulesPage : NativePage
         bool ok = await Edit(owner, existing.Str("id").Length == 0 ? "添加本地规则" : "编辑本地规则", "保存", async () =>
         {
             var text = Required(line.Text, "规则内容");
-            warning = await SaveLine(existing, text);
+            warning = await SaveLine(existing, text, readBack);
         }, kind, payload, target, line, Label("以上方规则内容为准。新规则放在首位。", true));
         if (ok) await LocalStore.Feedback(warning);
         return ok;
     }
 
-    internal static async Task<string> SaveLine(JsonElement existing, string line)
+    internal static async Task<string> SaveLine(JsonElement existing, string line, Action<JsonElement>? readBack = null)
     {
         CheckRule(line);
         string id = existing.Str("id");
@@ -177,6 +183,7 @@ internal sealed partial class LocalRulesPage : NativePage
             }
         }, read =>
         {
+            readBack?.Invoke(read);
             skipped = Strings(read.Get("skippedRules")).Contains(id);
             inactive = read.Get("profile").Str("id").Length == 0;
             var rules = read.Get("settings").Get("rules").Rows();
@@ -188,62 +195,18 @@ internal sealed partial class LocalRulesPage : NativePage
         return skipped ? "规则已保存。当前配置缺少所选策略，内核已跳过这条规则。" : "";
     }
 
-    internal static async Task FromConnection(FrameworkElement owner, string host)
+    private static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
     {
-        var state = await Call("local:get-state");
-        string normalized = host.Trim().TrimEnd('.');
-        string type;
-        if (IPAddress.TryParse(normalized, out var ip))
-        {
-            bool v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
-            type = v6 ? "IP-CIDR6" : "IP-CIDR";
-            normalized = $"{ip}/{(v6 ? 128 : 32)}";
-        }
-        else
-        {
-            if (Uri.CheckHostName(normalized) != UriHostNameType.Dns)
-                throw new InvalidOperationException("这条连接没有可用的域名或 IP 地址。");
-            normalized = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(normalized).ToLowerInvariant();
-            type = "DOMAIN";
-        }
-        var scope = Choice("匹配范围", type == "DOMAIN" ? new[] { "仅此域名", "包含子域名" } : new[] { "仅此 IP 地址" });
-        var target = Choice("出站策略", LocalStore.Targets(state), "DIRECT");
-        var preview = Label("");
-        string Rule() => $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{target.SelectedItem}{(type == "DOMAIN" ? "" : ",no-resolve")}";
-        scope.SelectionChanged += (_, _) => preview.Text = Rule();
-        target.SelectionChanged += (_, _) => preview.Text = Rule();
-        preview.Text = Rule();
-        var warning = "";
-        if (!await Edit(owner, "添加本地分流规则", "保存", async () =>
-        {
-            if (target.SelectedItem is null) throw new InvalidOperationException("请选择出站策略。");
-            warning = await SaveLine(default, Rule());
-        }, Label("新增规则将排在本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
-            scope, target, preview)) return;
-        if (warning.Length != 0)
-        {
-            await LocalStore.Feedback(warning);
-            return;
-        }
-        string result;
-        try
-        {
-            result = await CheckRuntime(preview.Text);
-        }
-        catch (Exception error)
-        {
-            result = $"尚未确认内核是否加载。{error.Message}";
-        }
-        await Notice("本地规则已保存", $"{preview.Text}\n{result}\n已建立的连接保留原策略。可在“规则 → 本地规则”调整顺序。");
-    }
+        "IPCIDR6" => "IPCIDR", "SRCIPCIDR6" => "SRCIPCIDR", "FINAL" => "MATCH", var key => key
+    };
 
     internal static async Task<string> CheckRuntime(string line)
     {
         var (fields, index) = SplitRule(line);
-        var type = fields[0].Replace("-", "");
+        var type = TypeKey(fields[0]);
         var target = fields[index];
         var rules = await Core.RulesAsync(default);
-        var match = rules.FirstOrDefault(r => r.Type.Replace("-", "").Equals(type, StringComparison.OrdinalIgnoreCase)
+        var match = rules.FirstOrDefault(r => TypeKey(r.Type) == type
             && r.Payload.Equals(fields[1], StringComparison.OrdinalIgnoreCase) && r.Proxy == target);
         if (match == null) return "当前内核没有这条规则。请检查策略是否可用，并在重载配置后核对。";
         var config = await Call("mihomo:get-config");
@@ -275,10 +238,6 @@ internal sealed partial class LocalRulesPage : NativePage
         {
             var (parts, index) = SplitRule(line);
             if (parts.Length <= index || parts[index] != row.Proxy) return false;
-            static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
-            {
-                "IPCIDR6" => "IPCIDR", "SRCIPCIDR6" => "SRCIPCIDR", "FINAL" => "MATCH", var key => key
-            };
             return TypeKey(parts[0]) == TypeKey(row.Type) &&
                 (index == 1 || parts[1].Equals(row.Payload.Trim(), StringComparison.OrdinalIgnoreCase));
         }
@@ -286,7 +245,7 @@ internal sealed partial class LocalRulesPage : NativePage
         var local = settings.Get("rules").Rows().FirstOrDefault(r => r.Bool("enabled") && Matches(r.Str("rule"), row));
         if (local.ValueKind == JsonValueKind.Object)
         {
-            await WriteRule(owner, local);
+            await WriteRule(owner, local, state);
             return;
         }
         string profile = state.Get("profile").Str("id");

@@ -1,0 +1,218 @@
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.UI;
+using Windows.UI.ViewManagement;
+using Colors = Microsoft.UI.Colors;
+
+namespace Client;
+
+internal sealed record DesktopAppearance(string Theme = "system", bool Translucent = true,
+    bool HighContrast = false, bool ReduceMotion = false)
+{
+    private static string FileName => Path.Combine(Ui.DataDirectory, "winui-appearance.json");
+
+    internal static DesktopAppearance Read()
+    {
+        try
+        {
+            var value = File.Exists(FileName)
+                ? JsonSerializer.Deserialize<DesktopAppearance>(File.ReadAllText(FileName)) ?? new()
+                : new DesktopAppearance(File.ReadAllText(Path.Combine(Ui.DataDirectory, "winui-theme.txt")).Trim());
+            return value.Theme is "light" or "dark" or "system" ? value : value with { Theme = "system" };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    internal void Save()
+    {
+        var folder = Directory.CreateDirectory(Ui.DataDirectory);
+        var temp = Path.Combine(folder.FullName, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(this));
+            File.Move(temp, FileName, true);
+        }
+        finally { File.Delete(temp); }
+    }
+}
+
+public sealed partial class MainWindow
+{
+    private readonly UISettings _systemUi = new();
+    private readonly AccessibilitySettings _accessibility = new();
+    private readonly bool _customTitle = AppWindowTitleBar.IsCustomizationSupported();
+    private Color? _customAccent;
+    internal DesktopAppearance Appearance { get; private set; } = new();
+    internal bool ContrastEnabled => _accessibility.HighContrast || Appearance.HighContrast;
+    internal bool MotionEnabled => !Appearance.ReduceMotion && _systemUi.AnimationsEnabled;
+    internal string Material { get; private set; } = "";
+    internal event Action? AppearanceChanged;
+
+    private void InitializeAppearance()
+    {
+        if (_customTitle)
+        {
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(DragRegion);
+        }
+        else
+        {
+            DragRegion.Visibility = Visibility.Collapsed;
+            PageLayout.Padding = new Thickness(24, 24, 20, 16);
+        }
+        void ArrangeNavigation()
+        {
+            bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
+            Navigation.IsPaneToggleButtonVisible = compact;
+            PaneSpace.Height = compact ? 0 : _customTitle ? 52 : 26;
+            DragRegion.Margin = new Thickness(compact ? 56 : 0, 0, 0, 0);
+        }
+        Navigation.DisplayModeChanged += (_, _) => ArrangeNavigation();
+        Navigation.Loaded += (_, _) => ArrangeNavigation();
+        Surface.ActualThemeChanged += (_, _) => UpdateMaterials();
+        var queue = DispatcherQueue;
+        void SystemChanged(object sender, object args) =>
+            queue.TryEnqueue(() => { if (!_closed) UpdateMaterials(); });
+        _accessibility.HighContrastChanged += SystemChanged;
+        _systemUi.AdvancedEffectsEnabledChanged += SystemChanged;
+        _systemUi.AnimationsEnabledChanged += SystemChanged;
+        _systemUi.ColorValuesChanged += SystemChanged;
+        Closed += (_, _) =>
+        {
+            _accessibility.HighContrastChanged -= SystemChanged;
+            _systemUi.AdvancedEffectsEnabledChanged -= SystemChanged;
+            _systemUi.AnimationsEnabledChanged -= SystemChanged;
+            _systemUi.ColorValuesChanged -= SystemChanged;
+        };
+        UpdateMaterials();
+    }
+
+    internal void SetAppearance(DesktopAppearance appearance)
+    {
+        Appearance = appearance;
+        Surface.RequestedTheme = appearance.Theme switch
+        {
+            "light" => ElementTheme.Light,
+            "dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        UpdateMaterials();
+    }
+
+    internal void SetTextStyle(FontFamily font, double size, Color? accent)
+    {
+        var resources = Application.Current.Resources;
+        resources["ContentControlThemeFontFamily"] = font;
+        resources["ControlContentThemeFontSize"] = size;
+        Navigation.FontFamily = font;
+        Navigation.FontSize = size;
+        Heading.FontSize = size * 2;
+        _customAccent = accent;
+        UpdateMaterials();
+    }
+
+    // Windows still owns the final material (battery saver, remote sessions, inactive windows).
+    private bool SetBackdrop(bool enabled)
+    {
+        if (enabled)
+        {
+            try
+            {
+                if (DesktopAcrylicController.IsSupported())
+                {
+                    if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
+                    Material = "Acrylic";
+                    return true;
+                }
+            }
+            catch (System.Runtime.InteropServices.COMException) { /* Try the wallpaper-backed material. */ }
+            try
+            {
+                if (MicaController.IsSupported())
+                {
+                    if (SystemBackdrop is not MicaBackdrop) SystemBackdrop = new MicaBackdrop();
+                    Material = "Mica";
+                    return true;
+                }
+            }
+            catch (System.Runtime.InteropServices.COMException) { /* The opaque palette remains usable. */ }
+        }
+        if (SystemBackdrop != null) SystemBackdrop = null;
+        Material = "";
+        return false;
+    }
+
+    // Keep the original tokens.css distinction between the window, inset content and cards.
+    private void UpdateMaterials()
+    {
+        bool systemContrast = _accessibility.HighContrast;
+        bool contrast = systemContrast || Appearance.HighContrast;
+        bool dark = Surface.ActualTheme == ElementTheme.Dark;
+        bool translucent = !contrast && Appearance.Translucent && _systemUi.AdvancedEffectsEnabled;
+        bool glass = SetBackdrop(translucent);
+        Color Tone(uint light, uint night) => Argb(dark ? night : light);
+        Color SystemTone(UIElementType type, Color fallback) => systemContrast ? _systemUi.UIElementColor(type) : fallback;
+        var paper = SystemTone(UIElementType.Window, Tone(0xFFFFFFFF, 0xFF111318));
+        var ink = SystemTone(UIElementType.WindowText, Tone(0xFF000000, 0xFFFFFFFF));
+        var accent = SystemTone(UIElementType.Highlight, contrast ? Tone(0xFF0054A6, 0xFF8AC9FF) : _customAccent ?? Argb(0xFF1587F8));
+        var onAccent = SystemTone(UIElementType.HighlightText, Bright(accent) ? Colors.Black : Colors.White);
+        var start = Tone(0xFFEDF3F9, 0xFF171B23);
+        var end = Tone(0xFFF7F4FB, 0xFF201E29);
+        if (contrast)
+            Surface.Background = new SolidColorBrush(paper);
+        else if (glass && !Smoke.Enabled)
+            Surface.Background = new SolidColorBrush(Tone(0xA8F2F4F8, 0x381C1E26));
+        else
+            Surface.Background = new LinearGradientBrush
+            {
+                StartPoint = new(0, 0), EndPoint = new(1, 1),
+                GradientStops = { new GradientStop { Color = start }, new GradientStop { Color = end, Offset = 1 } }
+            };
+
+        void Paint(string key, Color color) => ((SolidColorBrush)Application.Current.Resources[key]).Color = color;
+        Paint("ContentPanelBrush", contrast ? paper : glass ? Tone(0xBDFAFBFD, 0x6B1A1C24) : Tone(0xE6FBFCFE, 0xDB20232C));
+        Paint("ContentEdgeBrush", contrast ? ink : glass ? Tone(0xBFFFFFFF, 0x12FFFFFF) : Tone(0xE6FFFFFF, 0x0FFFFFFF));
+        Paint("CardBackgroundFillColorDefaultBrush", contrast ? paper : glass ? Tone(0xF0FFFFFF, 0x8C14161D) : Tone(0xD1FFFFFF, 0xF0272A33));
+        Paint("CardStrokeColorDefaultBrush", contrast ? ink : glass ? Tone(0xE6FFFFFF, 0x0FFFFFFF) : Tone(0xD1FFFFFF, 0x0DFFFFFF));
+        Paint("DividerStrokeColorDefaultBrush", contrast ? ink : Tone(0x33828892, 0x29BEC4CE));
+        Paint("TextFillColorPrimaryBrush", contrast ? ink : Tone(0xFF191A1D, 0xFFF1F3F6));
+        Paint("TextFillColorSecondaryBrush", contrast ? ink : Tone(0xFF626B78, 0xFFA7AFBB));
+        Paint("SectionBrush", contrast ? ink : Tone(0xFFA825A4, 0xFFE580E1));
+        Paint("NavigationViewItemBackgroundSelected", contrast ? accent : Tone(0xC2D7DCE4, 0xB8444954));
+        Paint("NavigationViewItemForegroundSelected", contrast ? onAccent : ink);
+        Paint("NavigationViewSelectionIndicatorForeground", contrast ? onAccent : Colors.Transparent);
+        Paint("ButtonBackground", contrast ? paper : Argb(0x207F7F7F));
+        Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
+        Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));
+        Paint("AccentFillColorDefaultBrush", accent);
+        Paint("AccentFillColorSecondaryBrush", Color.FromArgb(230, accent.R, accent.G, accent.B));
+        Paint("AccentFillColorTertiaryBrush", Color.FromArgb(194, accent.R, accent.G, accent.B));
+        Paint("TextOnAccentFillColorPrimaryBrush", onAccent);
+        Paint("AccentTextFillColorPrimaryBrush", contrast ? ink : _customAccent is { } custom && Bright(custom) == dark
+            ? custom : Tone(0xFF1164B9, 0xFF71B8FF));
+        var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
+        popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
+        popover.AlwaysUseFallback = !translucent;
+        if (_customTitle)
+        {
+            var caption = AppWindow.TitleBar;
+            caption.PreferredTheme = dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
+            caption.ButtonBackgroundColor = caption.ButtonInactiveBackgroundColor = Colors.Transparent;
+            caption.ButtonForegroundColor = ink;
+        }
+        Host.ChildrenTransitions = MotionEnabled && !Smoke.Enabled
+            ? new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 8 } } : null;
+        AppearanceChanged?.Invoke();
+    }
+
+    private static bool Bright(Color color) => color.R * 299 + color.G * 587 + color.B * 114 > 148000;
+    private static Color Argb(uint color) =>
+        Color.FromArgb((byte)(color >> 24), (byte)(color >> 16), (byte)(color >> 8), (byte)color);
+}

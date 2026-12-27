@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Net;
 using System.Net.Sockets;
@@ -15,7 +16,7 @@ public sealed partial class MainWindow
         try
         {
             Smoke.Record("Reading product name");
-            Title = Navigation.PaneTitle = Core.ProductName();
+            Title = Core.ProductName();
             foreach (var id in new[] { "overview", "connections", "policies", "rules" })
             {
                 Smoke.Record($"Loading {id}");
@@ -123,9 +124,12 @@ public sealed partial class MainWindow
                 || !rows.Any(r => r.Host == "other.example.test" && r.Rule == "DomainSuffix example.test" && r.Chain == "DIRECT"))
                 throw new InvalidOperationException("Unexpected live routes: " + string.Join(", ", rows
                     .Where(r => r.Host.EndsWith(".example.test")).Select(r => $"{r.Host} / {r.Rule} / {r.Chain}")));
+            stage = "verify native appearance preferences and opaque fallback";
+            Smoke.Record(stage);
+            CheckAppearance();
             foreach (var theme in new[] { "light", "dark" })
             {
-                ApplyAppearance(theme);
+                SetAppearance(Appearance with { Theme = theme });
                 var suffixName = theme == "dark" ? "-dark" : "";
                 foreach (var route in Route.All)
                 {
@@ -138,8 +142,16 @@ public sealed partial class MainWindow
                         var list = (ListView)connections.FindName("ConnectionList");
                         list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
                     }
-                    await Task.Delay(150);
+                    await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
                     Surface.UpdateLayout();
+                    if (page is Views.ConnectionsPage &&
+                        (((Page)page).FindName("Drawer") is not SplitView { IsPaneOpen: true } ||
+                         ((Page)page).FindName("Details") is not Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } }))
+                        throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
+                    if (page is Views.RulesPage &&
+                        ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
+                            is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
+                        throw new InvalidOperationException("The enabled exact rule did not reach the local rules panel.");
                     if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
                         throw new InvalidOperationException("The current theme or page header was not applied.");
                     await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
@@ -156,6 +168,24 @@ public sealed partial class MainWindow
             // Use normal shutdown to exercise service teardown and network restoration.
             await Ui.Call("winui:quit");
         }
+    }
+
+    private void CheckAppearance()
+    {
+        var original = Appearance;
+        var reduced = new DesktopAppearance("dark", HighContrast: true, ReduceMotion: true);
+        reduced.Save();
+        SetAppearance(DesktopAppearance.Read());
+        var popup = (AcrylicBrush)Microsoft.UI.Xaml.Application.Current.Resources["DesktopPopoverBrush"];
+        if (Appearance != reduced || MotionEnabled || SystemBackdrop != null || !popup.AlwaysUseFallback ||
+            Surface.Background is not SolidColorBrush { Color.A: 255 })
+            throw new InvalidOperationException("High contrast must keep content opaque and reduced motion must disable transitions.");
+        SetAppearance(original with { Translucent = false });
+        if (SystemBackdrop != null || !popup.AlwaysUseFallback)
+            throw new InvalidOperationException("Disabling transparency left a window or popup material active.");
+        original.Save();
+        SetAppearance(DesktopAppearance.Read());
+        if (Appearance != original) throw new InvalidOperationException("Failed to restore original appearance.");
     }
 
     private static async Task<TcpClient> ConnectAsync(TcpListener listener, TcpClient client, int port, string host)

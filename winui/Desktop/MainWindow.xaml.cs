@@ -29,11 +29,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Smoke.Record("Loading MainWindow.xaml");
         InitializeComponent();
         Ui.Window = this;
-        if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
-        {
-            SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
-            if (!Smoke.Enabled) Surface.Background = null;
-        }
+        InitializeAppearance();
         SizeToDisplay();
         foreach (var bar in new[] { Problem, ActionProblem })
             bar.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) =>
@@ -88,12 +84,6 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
     private static extern uint GetDpiForWindow(IntPtr window);
 
-    internal void SetTypography(Microsoft.UI.Xaml.Media.FontFamily font, double size)
-    {
-        Navigation.FontFamily = font;
-        Navigation.FontSize = size;
-    }
-
     internal async void StartHidden() => await StartAsync();
 
     private async void Start(object sender, RoutedEventArgs args) => await StartAsync();
@@ -113,13 +103,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Heading.Text = "正在启动";
         try
         {
-            Title = Navigation.PaneTitle = Core.ProductName();
+            Title = Core.ProductName();
             Smoke.Record("Starting desktop backend");
             var initial = await Core.StartAsync(this);
             Ui.DataDirectory = Path.Combine(Smoke.Enabled ? Environment.GetEnvironmentVariable("APPDATA")! :
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 (await Ui.Call("app:get-brand")).GetProperty("appId").GetString()!);
-            ApplyAppearance(Smoke.Enabled ? "light" : AppearancePage.ReadTheme());
+            SetAppearance(Smoke.Enabled ? new DesktopAppearance("light") : DesktopAppearance.Read());
             ApplyStyle(await Ui.Call("ui-style:get"));
             UpdateSidebar(Smoke.Enabled ? SidebarEntry.Defaults() : SidebarEntry.Read());
             _timer.Tick += async (_, _) => await RefreshAsync();
@@ -160,7 +150,12 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         NavigationViewItem Make(string id)
         {
             var route = Route.Find(id);
-            var item = new NavigationViewItem { Content = route.Title, Tag = route.Id, Icon = new FontIcon { Glyph = route.Glyph } };
+            var item = new NavigationViewItem
+            {
+                Content = route.Title, Tag = route.Id, CornerRadius = new CornerRadius(10),
+                Icon = new FontIcon { Glyph = route.Glyph, FontSize = 17,
+                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] }
+            };
             _items.Add(id, item);
             return item;
         }
@@ -169,6 +164,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = group.Key });
             foreach (var entry in group) Navigation.MenuItems.Add(Make(entry.Id));
         }
+        Navigation.FooterMenuItems.Add(new NavigationViewItemSeparator());
         Navigation.FooterMenuItems.Add(Make("more"));
         Navigation.SelectedItem = _items.GetValueOrDefault(_current ?? "overview") ?? _items["more"];
     }
@@ -212,6 +208,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         var route = Route.Find(id);
         var page = route.Create();
         _current = id;
+        ContentPanel.Visibility = id is "activity" or "overview" or "profiles"
+            ? Visibility.Collapsed : Visibility.Visible;
         Navigation.SelectedItem = _items.GetValueOrDefault(id) ?? _items["more"];
         Heading.Text = route.Title;
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

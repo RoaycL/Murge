@@ -12,6 +12,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private PolicyGroup[] _groups = [];
     private readonly LocalIcon _groupIcon;
     private readonly Dictionary<string, int> _order = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PolicyGroup> _byName = new(StringComparer.Ordinal);
+    private readonly HashSet<Border> _tiles = [];
+    private readonly Panel _modes = Row();
+    private string? _mode;
+    private bool _changingMode;
     private long _nextOrderRead;
     private PolicyGroup? _active;
     private string? _preferredGroup;
@@ -28,8 +33,10 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (Core.IsStandalone)
         {
             var progress = Label("", true);
-            PolicyTools.Children.Add(Row(
-                ActionButton("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }, true),
+            PolicyTools.Children.Add(Row(_modes,
+                ActionButton("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }),
+                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; })));
+            MemberTools.Children.Add(Row(
                 ActionButton("节点测速", async () =>
                 {
                     if (_active is not { } group || MemberList.SelectedItem is not string member)
@@ -38,8 +45,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                     if (IsLoaded && _active?.Name == group.Name && MemberList.SelectedItem as string == member)
                         await Notice(member, text);
                 }),
-                ActionButton("整组测速", ProbeGroup),
-                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; }), progress));
+                ActionButton("整组测速", ProbeGroup), progress));
 
             async Task ProbeGroup()
             {
@@ -83,6 +89,75 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         };
     }
 
+    private void ResizeGroups(object sender, SizeChangedEventArgs args)
+    {
+        if (GroupList != null) GroupList.MaxHeight = args.NewSize.Height >= 550 ? 206 : 104;
+    }
+
+    private void ResizeTiles(object sender, SizeChangedEventArgs args)
+    {
+        if (sender is not ListView list || list.ItemsPanelRoot is not ItemsWrapGrid grid) return;
+        double width = Math.Max(1, args.NewSize.Width - 12);
+        int columns = Math.Max(1, (int)(width / (list == GroupList ? 172 : 218)));
+        grid.ItemWidth = Math.Floor(width / columns);
+    }
+
+    private static string KindName(string type) => type switch
+    {
+        "Selector" => "手动选择", "URLTest" => "自动测速", "Fallback" => "故障转移",
+        "LoadBalance" => "负载均衡", "Relay" => "链式代理", _ => type
+    };
+
+    // Keep string items for native selection and only update the realized tiles.
+    private void TileLoaded(object sender, RoutedEventArgs args)
+    {
+        var tile = (Border)sender;
+        _tiles.Add(tile);
+        DisplayTile(tile);
+    }
+
+    private void TileUnloaded(object sender, RoutedEventArgs args) => _tiles.Remove((Border)sender);
+
+    private void TileChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is Border { IsLoaded: true } tile) DisplayTile(tile);
+    }
+
+    private void DisplayTile(Border tile)
+    {
+        if (tile.DataContext is not string name || !_byName.TryGetValue(name, out var group)) return;
+        if (tile.FindName("Kind") is TextBlock kind) kind.Text = KindName(group.Type);
+        if (tile.FindName("Using") is TextBlock current)
+        {
+            current.Text = string.IsNullOrEmpty(group.Current) ? $"{group.Members.Length} 个节点" : group.Current;
+            ToolTipService.SetToolTip(current, current.Text);
+        }
+    }
+
+    private void ShowMode(string value)
+    {
+        if (_mode == value) return;
+        _mode = value;
+        _modes.Children.Clear();
+        foreach (var (mode, label) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
+            _modes.Children.Add(ActionButton(label, () => ChangeMode(mode), mode == value));
+    }
+
+    private async Task ChangeMode(string mode)
+    {
+        if (_mode == mode || _changingMode || _switch != null) return;
+        _changingMode = true;
+        ++_refresh;
+        try
+        {
+            await Call("mihomo:patch-config", new { mode });
+            var actual = (await Call("mihomo:get-config")).Str("mode").ToLowerInvariant();
+            if (IsLoaded) ShowMode(actual);
+            if (actual != mode) throw new InvalidOperationException("内核未应用所选出站模式，请刷新确认。");
+        }
+        finally { _changingMode = false; }
+    }
+
     private static async Task<string> Probe(string group, string member)
     {
         var result = await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 });
@@ -93,11 +168,18 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     public async Task RefreshAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_switch is not null) return;
+        if (_switch is not null || _changingMode) return;
         var request = ++_refresh;
         var groups = await Core.PoliciesAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (request != _refresh) return;
+        if (Core.IsStandalone)
+        {
+            var config = await Call("mihomo:get-config");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (request != _refresh) return;
+            ShowMode(config.Str("mode").ToLowerInvariant());
+        }
 
         if (Core.IsStandalone && (Environment.TickCount64 >= _nextOrderRead ||
             !_groups.Select(g => g.Name).ToHashSet().SetEquals(groups.Select(g => g.Name))))
@@ -115,6 +197,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         }
         _groups = _order.Count == 0 ? groups :
             groups.OrderBy(group => _order.GetValueOrDefault(group.Name, int.MaxValue)).ToArray();
+        _byName.Clear();
+        foreach (var group in _groups) _byName[group.Name] = group;
         Render();
     }
 
@@ -147,6 +231,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             GroupHeading.Text = $"策略组  {groups.Length}";
             ShowList(GroupList, groups.Select(g => g.Name).ToArray(), group?.Name);
+            foreach (var tile in _tiles) DisplayTile(tile);
             EmptyGroups.Text = _groups.Length == 0 ? "暂无策略组" : "无匹配的策略组";
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -158,16 +243,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
             ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
-            MemberHeading.Text = $"节点  {members.Length}";
-            GroupType.Text = group?.Type switch
-            {
-                "Selector" => "手动选择",
-                "URLTest" => "自动测速",
-                "Fallback" => "故障转移",
-                "LoadBalance" => "负载均衡",
-                "Relay" => "链式代理",
-                _ => group?.Type ?? ""
-            };
+            MemberHeading.Text = group == null ? "节点" : $"{group.Name} · {members.Length} 个节点";
+            GroupType.Text = group == null ? "" : KindName(group.Type);
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? "暂无当前节点" : $"当前使用  {group.Current}";
             if (group is { CanPin: true })
@@ -244,6 +321,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             }
             if (operation.IsCancellationRequested) return;
             _groups[Array.IndexOf(_groups, group)] = updated;
+            _byName[group.Name] = updated;
         }
         catch (Exception ex)
         {

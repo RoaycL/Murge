@@ -2,11 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.System;
 
 namespace Client.Views;
 
@@ -15,7 +20,9 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private readonly ObservableCollection<ConnectionItem> _visible = [];
     private readonly SemaphoreSlim _reader = new(1, 1);
     private readonly LocalIcon _processIcon;
-    private readonly ContentControl? _bulkClose;
+    private int _selection;
+    private bool _rendering;
+    private bool _saving;
     private ConnectionRow[] _rows = [];
     private CancellationTokenSource? _closing;
     private int _revision;
@@ -25,34 +32,29 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     public ConnectionsPage()
     {
         InitializeComponent();
+        // Incoming snapshots should not replay item entrance or reordering effects.
+        ConnectionList.ItemContainerTransitions = new TransitionCollection();
+        if (!Ui.Window.MotionEnabled || Smoke.Enabled)
+        {
+            Drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
+            Drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
+            Drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
+        }
         _processIcon = new(ProcessIcon);
         ConnectionList.ItemsSource = _visible;
         Filter.TextChanged += (_, _) => ApplyFilter();
+        Order.ItemsSource = new[] { "默认顺序", "开始时间", "流量最多", "进程名称", "目标地址" };
+        Order.SelectedIndex = 0;
+        Order.SelectionChanged += (_, _) => { _sort = Order.SelectedIndex; ApplyFilter(); };
+        Mode.SelectedItem = Active;
         if (Core.IsStandalone)
         {
-            AddRule.Content = Row(
-                ActionButton("添加本地规则", async () =>
-                {
-                    if (ConnectionList.SelectedItem is ConnectionItem item)
-                        await LocalRulesPage.FromConnection(this, item.Host);
-                }),
-                ActionButton("网络诊断", DiagnoseAsync));
-            var mode = new ComboBox { ItemsSource = new[] { "活动连接", "已关闭（最近 500 条）" }, SelectedIndex = 0 };
-            var sort = new ComboBox { ItemsSource = new[] { "默认顺序", "开始时间", "流量最多", "进程名称", "目标地址" }, SelectedIndex = 0 };
-            var closeMany = ActionButton("关闭筛选结果", async () =>
+            Diagnose.Content = ActionButton("检查当前网络", DiagnoseAsync, true);
+            Mode.SelectionChanged += async (_, _) =>
             {
-                var items = _visible.ToArray();
-                if (_history || _closing != null || items.Length == 0) return;
-                if (await Confirm("关闭连接", $"关闭当前列表中的 {items.Length} 个活动连接？"))
-                    await CloseItemsAsync(items);
-            });
-            // The action button resets itself after a click. Keep availability on
-            // its parent so an empty refreshed list stays disabled after closing.
-            _bulkClose = new ContentControl { Content = closeMany, IsEnabled = false };
-            mode.SelectionChanged += async (_, _) =>
-            {
-                bool history = _history = mode.SelectedIndex == 1;
-                _bulkClose.Visibility = CloseConnection.Visibility = _history ? Visibility.Collapsed : Visibility.Visible;
+                if (Mode.SelectedItem == null || _history == (Mode.SelectedItem == Closed)) return;
+                bool history = _history = Mode.SelectedItem == Closed;
+                BulkClose.Visibility = _history ? Visibility.Collapsed : Visibility.Visible;
                 _rows = [];
                 ApplyFilter();
                 ActionError.IsOpen = false;
@@ -65,15 +67,170 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     ActionError.IsOpen = true;
                 }
             };
-            sort.SelectionChanged += (_, _) => { _sort = sort.SelectedIndex; ApplyFilter(); };
-            ConnectionTools.Content = Row(mode, sort, _bulkClose);
-            ConnectionTools.Margin = new Thickness(0, 0, 0, 8);
+        }
+        else Closed.Visibility = Visibility.Collapsed;
+        Drawer.SizeChanged += (_, args) =>
+            Drawer.OpenPaneLength = Math.Min(args.NewSize.Width, Math.Clamp(args.NewSize.Width * 0.48, 374, 440));
+        Drawer.PaneOpened += (_, _) => Dismiss.Focus(FocusState.Programmatic);
+        Drawer.PaneClosed += (_, _) =>
+        {
+            if (Drawer.IsPaneOpen) return;
+            ++_selection;
+            ConnectionList.SelectedItem = null;
+            Details.DataContext = null;
+            AddRule.Content = null;
+            _processIcon.Clear();
+            if (IsLoaded) ConnectionList.Focus(FocusState.Programmatic);
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape && Drawer.IsPaneOpen)
+            {
+                Drawer.IsPaneOpen = false;
+                e.Handled = true;
+            }
+        };
+    }
+
+    private async void BulkClicked(object sender, RoutedEventArgs e)
+    {
+        var items = _visible.ToArray();
+        if (_history || _closing != null || items.Length == 0) return;
+        try
+        {
+            if (await Confirm("关闭连接", $"关闭当前列表中的 {items.Length} 个活动连接？应用可能会自动重连。"))
+                await CloseItemsAsync(items);
+        }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "无法关闭连接"); }
+    }
+
+    private void IconLoaded(object sender, RoutedEventArgs e)
+    {
+        var grid = (Grid)sender;
+        grid.Tag ??= new LocalIcon((Image)grid.Children[2], grid.Children[1]);
+        ((LocalIcon)grid.Tag).Show((grid.DataContext as ConnectionItem)?.ProcessPath ?? "");
+    }
+
+    private void IconChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender.IsLoaded && sender.Tag is LocalIcon icon)
+            icon.Show((args.NewValue as ConnectionItem)?.ProcessPath ?? "");
+    }
+
+    private void IconUnloaded(object sender, RoutedEventArgs e) => (((Grid)sender).Tag as LocalIcon)?.Clear();
+
+    private async Task LoadRuleAsync(string host, int revision)
+    {
+        try
+        {
+            AddRule.Content = Label("正在读取可用策略…", true);
+            var state = await Call("local:get-state");
+            if (revision != _selection || !Drawer.IsPaneOpen) return;
+            string normalized = host.Trim().TrimEnd('.');
+            string type;
+            if (IPAddress.TryParse(normalized, out var ip))
+            {
+                bool v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
+                type = v6 ? "IP-CIDR6" : "IP-CIDR";
+                normalized = $"{ip}/{(v6 ? 128 : 32)}";
+            }
+            else
+            {
+                if (Uri.CheckHostName(normalized) != UriHostNameType.Dns)
+                    throw new InvalidOperationException("这条连接没有可用的域名或 IP 地址。");
+                normalized = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(normalized).ToLowerInvariant();
+                type = "DOMAIN";
+            }
+            var scope = LocalForms.Choice("", type == "DOMAIN" ? new[] { "仅此域名", "包含子域名" } : new[] { "仅此 IP 地址" });
+            var target = LocalForms.Choice("", LocalStore.Targets(state), "DIRECT");
+            var preview = Label("");
+            var message = new InfoBar { IsClosable = false };
+            string Rule() => $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{target.SelectedItem}{(type == "DOMAIN" ? "" : ",no-resolve")}";
+            void RefreshPreview()
+            {
+                preview.Text = Rule();
+                message.IsOpen = false;
+            }
+            scope.SelectionChanged += (_, _) => RefreshPreview();
+            target.SelectionChanged += (_, _) => RefreshPreview();
+            RefreshPreview();
+            Grid Field(string title, ComboBox input)
+            {
+                var grid = new Grid { ColumnSpacing = 12 };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                grid.Children.Add(Label(title));
+                input.Header = null;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(input, title);
+                Grid.SetColumn(input, 1);
+                grid.Children.Add(input);
+                return grid;
+            }
+            var save = ActionButton("保存规则", async () =>
+            {
+                if (revision != _selection || !Drawer.IsPaneOpen) return;
+                if (_saving)
+                {
+                    message.Severity = InfoBarSeverity.Informational;
+                    message.Message = "上一条规则还在保存，请稍后重试。";
+                    message.IsOpen = true;
+                    return;
+                }
+                string line = Rule();
+                _saving = true;
+                scope.IsEnabled = target.IsEnabled = false;
+                message.IsOpen = false;
+                try
+                {
+                    if (target.SelectedItem is null) throw new InvalidOperationException("请选择出站策略。");
+                    var warning = await LocalRulesPage.SaveLine(default, line);
+                    if (warning.Length > 0)
+                    {
+                        message.Severity = InfoBarSeverity.Warning;
+                        message.Message = warning;
+                    }
+                    else
+                    {
+                        string result;
+                        try { result = await LocalRulesPage.CheckRuntime(line); }
+                        catch (Exception error) { result = $"尚未确认内核是否加载。{error.Message}"; }
+                        message.Severity = InfoBarSeverity.Informational;
+                        message.Message = $"本地规则已保存。{result} 可在“规则 → 本地规则”调整顺序。";
+                    }
+                }
+                catch (Exception error)
+                {
+                    message.Severity = InfoBarSeverity.Error;
+                    message.Message = error.Message;
+                }
+                finally
+                {
+                    _saving = false;
+                    scope.IsEnabled = target.IsEnabled = true;
+                }
+                if (revision != _selection || !Drawer.IsPaneOpen) return;
+                message.IsOpen = true;
+                message.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+            }, true);
+            AddRule.Content = Card("", new TextBlock
+                {
+                    Text = type == "DOMAIN" ? "为此域名创建分流规则" : "为此 IP 地址创建分流规则",
+                    Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = 16, TextWrapping = TextWrapping.Wrap
+                },
+                Label("规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
+                Field("匹配范围", scope), Field("出站策略", target),
+                Card("", Label("保存前预览", true), preview), save, message);
+        }
+        catch (Exception error)
+        {
+            if (revision == _selection && Drawer.IsPaneOpen)
+                AddRule.Content = Card("添加本地规则", Label(error.Message));
         }
     }
 
     private async Task DiagnoseAsync()
     {
-        if (ConnectionList.SelectedItem is not ConnectionItem item) return;
+        if (Details.DataContext is not ConnectionItem item) return;
         static string Latency(JsonElement row, string key) =>
             row.Get(key).ValueKind == JsonValueKind.Number ? $"{row.Get(key)} 毫秒" : "未测得";
         static async Task<string> Probe(string title, Task<JsonElement> operation, Func<JsonElement, string> display)
@@ -94,7 +251,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 probes.Add(Probe(type, Call("mihomo:dns-query", item.Host, type), result =>
                     string.Join("、", result.Get("Answer").Rows().Select(a => a.Str("data")).DefaultIfEmpty("没有应答"))));
         string text = string.Join("\n", await Task.WhenAll(probes));
-        if (IsLoaded && ConnectionList.SelectedItem == item)
+        if (IsLoaded && Drawer.IsPaneOpen && Details.DataContext == item)
             await Notice($"网络诊断 · {item.Host}", $"{item.Rule}\n{item.Chain}\n\n{text}\n\n检测结果反映当前网络状态，不能还原建立连接时的网络环境。");
     }
 
@@ -109,9 +266,18 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         try
         {
             if (revision != _revision) return;
-            var rows = _history ? await Core.ClosedConnectionsAsync(token) : await Core.ConnectionsAsync(token);
+            bool history = _history;
+            async Task<ConnectionRow[]?> Read(bool closed)
+            {
+                if (closed && !Core.IsStandalone) return null;
+                try { return closed ? await Core.ClosedConnectionsAsync(token) : await Core.ConnectionsAsync(token); }
+                catch (CoreException) when (closed != history) { return null; }
+            }
+            var snapshots = await Task.WhenAll(Read(false), Read(true));
             if (token.IsCancellationRequested || revision != _revision) return;
-            _rows = rows;
+            _rows = snapshots[history ? 1 : 0]!;
+            Active.Text = $"活动中   {snapshots[0]?.Length.ToString("N0") ?? "—"}";
+            Closed.Text = $"已关闭   {snapshots[1]?.Length.ToString("N0") ?? "—"}";
             ApplyFilter();
             ShowProcessIcon();
         }
@@ -128,7 +294,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         var next = new Dictionary<string, ConnectionRow>(StringComparer.Ordinal);
         foreach (var row in _rows)
         {
-            if (query.Length == 0 || Match(row.Host) || Match(row.Address) || Match(row.Process)
+            if (query.Length == 0 || Match(row.Host) || Match(row.Address) || Match(row.Process) || Match(row.ProcessPath)
                 || Match(row.Network) || Match(row.Rule) || Match(row.Chain))
                 next[row.Id] = row;
         }
@@ -143,48 +309,86 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             _ => null
         };
         var order = ordered?.ToArray() ?? (_history ? next.Values.ToArray() : null);
-        for (int i = _visible.Count - 1; i >= 0; --i)
+        _rendering = true;
+        try
         {
-            var item = _visible[i];
-            if (next.Remove(item.Id, out var row)) item.Update(row);
-            else _visible.RemoveAt(i);
-        }
-        foreach (var row in next.Values) _visible.Add(new ConnectionItem(row));
-        if (order != null)
-        {
-            for (int index = 0; index < order.Length; index++)
+            for (int i = _visible.Count - 1; i >= 0; --i)
             {
-                if (_visible[index].Id == order[index].Id) continue;
-                int position = index + 1;
-                while (position < _visible.Count && _visible[position].Id != order[index].Id) position++;
-                if (position < _visible.Count) _visible.Move(position, index);
+                var item = _visible[i];
+                if (next.Remove(item.Id, out var row)) item.Update(row);
+                else _visible.RemoveAt(i);
+            }
+            foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history));
+            if (order != null)
+            {
+                for (int index = 0; index < order.Length; index++)
+                {
+                    if (_visible[index].Id == order[index].Id) continue;
+                    int position = index + 1;
+                    while (position < _visible.Count && _visible[position].Id != order[index].Id) position++;
+                    if (position < _visible.Count) _visible.Move(position, index);
+                }
+            }
+            if (Drawer.IsPaneOpen && Details.DataContext is ConnectionItem selected)
+            {
+                var live = _visible.FirstOrDefault(item => item.Id == selected.Id);
+                if (live == null)
+                {
+                    // Keep the drawer and its draft available when the connection ends.
+                    if (!_rows.Any(row => row.Id == selected.Id)) selected.MarkClosed();
+                }
+                else if (ConnectionList.SelectedItem != live || Details.DataContext != live)
+                {
+                    ConnectionList.SelectedItem = live;
+                    Details.DataContext = live;
+                }
             }
         }
-        CountLabel.Text = query.Length == 0 ? $"{_visible.Count:N0} 个连接" : $"{_visible.Count:N0} / {_rows.Length:N0}";
+        finally { _rendering = false; }
+        CountLabel.Text = query.Length == 0 ? "" : $"匹配 {_visible.Count:N0} / {_rows.Length:N0}";
         EmptyState.Text = query.Length != 0 ? "没有匹配的连接" : _history ? "暂无已关闭连接" : "暂无活动连接";
-        EmptyState.Visibility = _visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_bulkClose != null) _bulkClose.IsEnabled = !_history && _visible.Count > 0;
+        EmptyHint.Text = query.Length != 0 ? "请调整筛选条件。" : _history ? "这里保留最近关闭的 500 条连接。" : "应用产生网络请求后，连接会实时显示在这里。";
+        Empty.Visibility = _visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BulkClose.IsEnabled = !_history && _visible.Count > 0 && _closing == null;
+        CloseLabel.Text = _closing != null ? "关闭中…" : query.Length == 0 ? "关闭全部" : "关闭筛选结果";
     }
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        Details.DataContext = ConnectionList.SelectedItem;
-        Details.Visibility = ConnectionList.SelectedItem is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
+        Details.DataContext = item;
+        Drawer.IsPaneOpen = true;
+        DetailScroll.ChangeView(null, 0, null, true);
+        DetailError.IsOpen = false;
         ShowProcessIcon();
+        if (Core.IsStandalone) _ = LoadRuleAsync(item.Host, ++_selection);
     }
 
     private void ShowProcessIcon()
     {
-        string path = (ConnectionList.SelectedItem as ConnectionItem)?.ProcessPath ?? "";
+        string path = (Details.DataContext as ConnectionItem)?.ProcessPath ?? "";
         _processIcon.Show(path);
         ToolTipService.SetToolTip(ProcessIcon, path);
     }
 
-    private void CollapseClicked(object sender, RoutedEventArgs args) => ConnectionList.SelectedItem = null;
+    private void CollapseClicked(object sender, RoutedEventArgs args) => Drawer.IsPaneOpen = false;
 
     private async void CloseClicked(object sender, RoutedEventArgs args)
     {
-        if (ConnectionList.SelectedItem is ConnectionItem item) await CloseItemsAsync(new[] { item });
+        if (sender is FrameworkElement { DataContext: ConnectionItem item } && !item.IsClosed)
+        {
+            await CloseItemsAsync(new[] { item });
+            if (Drawer.IsPaneOpen && Details.DataContext == item)
+            {
+                if (item.IsClosed) Drawer.IsPaneOpen = false;
+                else if (ActionError.IsOpen)
+                {
+                    DetailError.Message = ActionError.Message;
+                    DetailError.IsOpen = true;
+                    DetailError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+                }
+            }
+        }
     }
 
     private async Task CloseItemsAsync(ConnectionItem[] items)
@@ -194,7 +398,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         _closing = request;
         ++_revision;
         CloseConnection.IsEnabled = false;
-        ConnectionTools.IsEnabled = false;
+        Mode.IsEnabled = BulkClose.IsEnabled = false;
+        CloseLabel.Text = "关闭中…";
         ActionError.IsOpen = false;
         var closed = new HashSet<string>();
         var errors = new List<string>();
@@ -234,7 +439,9 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             {
                 _closing = null;
                 CloseConnection.IsEnabled = true;
-                ConnectionTools.IsEnabled = true;
+                Mode.IsEnabled = true;
+                BulkClose.IsEnabled = !_history && _visible.Count > 0;
+                CloseLabel.Text = Filter.Text.Trim().Length == 0 ? "关闭全部" : "关闭筛选结果";
             }
         }
     }
@@ -247,19 +454,34 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         _closing = null;
         request?.Cancel();
         CloseConnection.IsEnabled = true;
-        ConnectionTools.IsEnabled = true;
+        ++_selection;
+        Mode.IsEnabled = true;
     }
 }
 
 public sealed partial class ConnectionItem : INotifyPropertyChanged
 {
     private ConnectionRow _row;
-    internal ConnectionItem(ConnectionRow row) => _row = row;
+    internal ConnectionItem(ConnectionRow row, bool closed)
+    {
+        _row = row;
+        IsClosed = closed;
+    }
+    public bool IsClosed { get; private set; }
+    public string Status => IsClosed ? "已关闭" : "活动中";
+    public Visibility CloseVisibility => IsClosed ? Visibility.Collapsed : Visibility.Visible;
+    internal void MarkClosed()
+    {
+        if (IsClosed) return;
+        IsClosed = true;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
     private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
     public string Id => _row.Id;
     public string Host => Display(_row.Host);
     public string Address => Display(_row.Address);
-    public string Process => Display(_row.Process);
+    public string Process => string.IsNullOrWhiteSpace(_row.Process) ? "未知进程" : _row.Process;
+    public string Identity => $"{Process}  →  {Host}";
     internal string ProcessPath => _row.ProcessPath;
     public string Network => Display(_row.Network);
     public string ProcessInfo => $"{Process} · {Network}";
@@ -267,13 +489,29 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
     public string Chain => Display(_row.Chain);
     public string Upload => $"↑ {Format.Bytes(_row.Upload)}";
     public string Download => $"↓ {Format.Bytes(_row.Download)}";
-    public string Start => Display(_row.Start);
+    public string Traffic => $"{Upload}   {Download}";
+    public string Start => DateTimeOffset.TryParse(_row.Start, out var date) ? date.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff") : Display(_row.Start);
+    public string Elapsed
+    {
+        get
+        {
+            if (!DateTimeOffset.TryParse(_row.Start, out var start)) return "";
+            if (IsClosed) return start.ToLocalTime().ToString("MM-dd HH:mm");
+            var age = DateTimeOffset.Now - start;
+            return age.TotalHours >= 1 ? $"{(int)age.TotalHours} 小时前" :
+                age.TotalMinutes >= 1 ? $"{(int)age.TotalMinutes} 分钟前" : $"{Math.Max(1, age.Seconds)} 秒前";
+        }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void Update(ConnectionRow row)
     {
-        if (_row == row) return;
+        if (_row == row)
+        {
+            if (!IsClosed) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Elapsed)));
+            return;
+        }
         _row = row;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }

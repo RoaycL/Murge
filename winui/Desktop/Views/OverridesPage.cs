@@ -19,26 +19,73 @@ internal sealed partial class OverridesPage : NativePage
         var validate = ActionButton("校验", ValidateOverrides);
         var preview = ActionButton("预演", Preview);
         validate.IsEnabled = preview.IsEnabled = items.Length > 0;
-        Body.Children.Clear();
-        Body.Children.Add(Card("配置覆写", Label("按列表顺序合入配置。全局覆写作用于所有配置，也可仅绑定到一份配置。", true),
-            Row(ActionButton("新增覆写", () => Editor(default, profiles), true), validate, preview),
-            Browse(items, "搜索名称、作用范围或类型",
-                o => $"{o.Int("order") + 1}.  {o.Str("name")}    {o.Str("kind").ToUpperInvariant()}  ·  {Scope(o)}  ·  {(o.Bool("enabled") ? "已启用" : "已停用")}",
-                o =>
+        var search = new TextBox { PlaceholderText = "搜索名称、作用范围或类型" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索覆写");
+        var list = Stack();
+        var count = Label("", true);
+        var enabled = items.Count(o => o.Bool("enabled"));
+
+        Grid Item(JsonElement item)
+        {
+            var id = item.Str("id");
+            var name = item.Str("name");
+            var index = item.Int("order");
+            var active = item.Bool("enabled");
+            var up = Dashboard.Quiet("上移", () => Write("overrides:move", id, "up"), "\uE74A");
+            var down = Dashboard.Quiet("下移", () => Write("overrides:move", id, "down"), "\uE74B");
+            up.IsEnabled = index > 0;
+            down.IsEnabled = index < items.Length - 1;
+            var toggle = new ToggleSwitch
+            {
+                IsOn = active, Width = 52, MinWidth = 0, OnContent = "", OffContent = "",
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"启用{name}");
+            ToolTipService.SetToolTip(toggle, active ? "停用" : "启用");
+            toggle.Toggled += async (_, _) =>
+            {
+                if (!toggle.IsEnabled || toggle.IsOn == active) return;
+                toggle.IsEnabled = false;
+                try { await Write("overrides:set-enabled", id, !active); }
+                catch (Exception error)
                 {
-                    var id = o.Str("id");
-                    var up = ActionButton("上移", () => Write("overrides:move", id, "up"));
-                    var down = ActionButton("下移", () => Write("overrides:move", id, "down"));
-                    up.IsEnabled = o.Int("order") > 0;
-                    down.IsEnabled = o.Int("order") < items.Length - 1;
-                    return Stack(Label(o.Str("name")), Row(
-                        ActionButton("编辑", () => Editor(o, profiles)),
-                        ActionButton(o.Bool("enabled") ? "停用" : "启用", () => Write("overrides:set-enabled", id, !o.Bool("enabled"))),
-                        up, down, ActionButton("删除", async () =>
-                        {
-                            if (await Confirm("删除覆写", o.Str("name"))) await Write("overrides:remove", id);
-                        })));
-                }, "尚未添加覆写。")));
+                    toggle.IsOn = active;
+                    Ui.Window.Report(error, "切换覆写失败");
+                }
+                finally { toggle.IsEnabled = true; }
+            };
+            var edit = Dashboard.Quiet("编辑", () => Editor(item, profiles), "\uE70F");
+            var remove = Dashboard.Quiet("删除", async () =>
+            {
+                if (await Confirm("删除覆写", name)) await Write("overrides:remove", id);
+            }, "\uE74D");
+            var info = new StackPanel { Spacing = 4 };
+            info.Children.Add(Dashboard.Heading($"{index + 1}.  {name}"));
+            info.Children.Add(Row(Dashboard.Heading(item.Str("kind").ToUpperInvariant(), true), Label(Scope(item), true)));
+            return Dashboard.Line(info, Row(up, down, edit, remove, toggle));
+        }
+
+        void Render()
+        {
+            var term = search.Text.Trim();
+            list.Children.Clear();
+            foreach (var item in items)
+            {
+                var caption = $"{item.Int("order") + 1}. {item.Str("name")} {item.Str("kind")} {Scope(item)} {(item.Bool("enabled") ? "已启用" : "已停用")}";
+                if (caption.Contains(term, StringComparison.OrdinalIgnoreCase)) list.Children.Add(Item(item));
+            }
+            count.Text = term.Length == 0 ? $"共 {items.Length} 项，已启用 {enabled} 项" : $"匹配 {list.Children.Count} / {items.Length} 项";
+            if (list.Children.Count == 0)
+                list.Children.Add(Label(items.Length == 0 ? "尚未添加覆写。可添加 YAML 或 JavaScript 来调整现有配置。" : "没有匹配的覆写。", true));
+        }
+
+        search.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        search.TextChanged += (_, _) => Render();
+        Render();
+        Body.Children.Clear();
+        Body.Children.Add(Label("覆写按顺序合入配置。可全局生效，也可仅绑定到一份配置。", true));
+        Body.Children.Add(Card("", Dashboard.Line(Row(Dashboard.Heading("配置覆写", true), count),
+            ActionButton("新增覆写", () => Editor(default, profiles), true)), search, list, Row(validate, preview)));
         if (last.ValueKind == JsonValueKind.Object)
         {
             int savedCount = last.Get("snapshot").Rows().Count();
@@ -51,7 +98,8 @@ internal sealed partial class OverridesPage : NativePage
                 await Write("overrides:reset-to-last-good");
             });
             restore.IsEnabled = items.Length > 0 || savedCount > 0;
-            Body.Children.Add(Card("上次可用的覆写", Label($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项", true), restore));
+            Body.Children.Add(Card("", Dashboard.Line(Stack(Dashboard.Heading("上次可用的覆写", true),
+                Label($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项", true)), restore)));
         }
     }
 

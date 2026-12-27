@@ -13,42 +13,74 @@ internal sealed partial class ProfilesPage : NativePage
         token.ThrowIfCancellationRequested();
         var airports = Strings(local.Get("settings").Get("airports")).ToHashSet();
         Body.Children.Clear();
-        Body.Children.Add(Card("导入配置",
-            Row(ActionButton("订阅链接", ImportUrl, true), ActionButton("选择文件", ImportFile),
-                ActionButton("编写 YAML", () => DocumentEditor(default)),
-                ActionButton("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }))));
-        var ordered = profiles.Rows().OrderByDescending(p => p.Bool("active")).ThenBy(p => p.Int("createdAt"));
-        Body.Children.Add(Card("我的配置", Browse(ordered, "搜索配置", p =>
-            $"{(p.Bool("active") ? "正在使用  ·  " : "")}{p.Str("name")}    {Format.Bytes(p.Int("size"))}    {Time(p.Int("updatedAt"))}",
-            p => ProfileActions(p, airports.Contains(p.Str("id"))), "还没有配置。可导入订阅、选择本地文件，或直接编写 YAML。")));
+        var ordered = profiles.Rows().OrderByDescending(p => p.Bool("active")).ThenBy(p => p.Int("createdAt")).ToArray();
+        var add = new MenuFlyout();
+        add.Items.Add(Option("订阅链接", ImportUrl));
+        add.Items.Add(Option("选择文件", ImportFile));
+        add.Items.Add(Option("编写 YAML", () => DocumentEditor(default)));
+        var search = new TextBox { PlaceholderText = "搜索配置", MinWidth = 144 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索配置");
+        var import = new Button { Content = "添加配置  ▾", Style = StyleFor("AccentButtonStyle"), Flyout = add };
+        Body.Children.Add(Dashboard.Line(search, Row(
+            Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import)));
+        var panel = new StackPanel { Spacing = 14 };
+        Body.Children.Add(panel);
+        void Render()
+        {
+            panel.Children.Clear();
+            var term = search.Text.Trim();
+            var rows = ordered.Where(p =>
+                $"{(p.Bool("active") ? "正在使用" : "")} {p.Str("name")} {Kind(p)} {Format.Bytes(p.Int("size"))} {Time(p.Int("updatedAt"))}"
+                    .Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (rows.Length == 0)
+            {
+                panel.Children.Add(Card("我的配置", Label(ordered.Length == 0
+                    ? "还没有配置。点击“添加配置”导入订阅、选择本地文件或编写 YAML。"
+                    : "没有匹配的配置，请调整搜索条件。", true)));
+                return;
+            }
+            Border Tile(JsonElement p) => ProfileActions(p, airports.Contains(p.Str("id")));
+            foreach (var pair in rows.Chunk(2))
+                panel.Children.Add(pair.Length == 1 ? Tile(pair[0]) : Dashboard.Pair(Tile(pair[0]), Tile(pair[1])));
+        }
+        search.TextChanged += (_, _) => Render();
+        Render();
     }
 
-    private UIElement ProfileActions(JsonElement profile, bool airport)
+    private static MenuFlyoutItem Option(string title, Func<Task> action)
+    {
+        var option = new MenuFlyoutItem { Text = title };
+        option.Click += async (_, _) =>
+        {
+            option.IsEnabled = false;
+            try { await action(); }
+            catch (Exception error) { Ui.Window.Report(error, $"{title}失败"); }
+            finally { option.IsEnabled = true; }
+        };
+        return option;
+    }
+
+    private static string Kind(JsonElement profile) => profile.Get("source").Str("type") switch
+    {
+        "url" => "订阅", "file" => "本地文件", _ => "手动配置"
+    };
+
+    private Border ProfileActions(JsonElement profile, bool airport)
     {
         var source = profile.Get("source");
         string id = profile.Str("id"), name = profile.Str("name");
-        string kind = source.Str("type") switch { "url" => "订阅", "file" => "本地文件", _ => "手动配置" };
-        var info = Stack(Label($"{name}   ·   {kind}{(airport ? "   ·   已用作机场" : "")}"));
-        var usage = source.Get("usage");
-        if (usage.ValueKind == JsonValueKind.Object)
-            info.Children.Add(Label($"已用 {Format.Bytes(usage.Int("download") + usage.Int("upload"))} / {Format.Bytes(usage.Int("total"))}", true));
-        if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
-
-        var actions = new List<UIElement>();
-        if (!profile.Bool("active"))
-            actions.Add(ActionButton("使用此配置", () => Mutate("profiles:activate", id), true));
-        else
-            actions.Add(ActionButton("模式与端口", () => EditScalars(id, name)));
-        actions.Add(ActionButton("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id))));
-        actions.Add(ActionButton("重命名", async () =>
+        var active = profile.Bool("active");
+        var menu = new MenuFlyout();
+        var actions = menu.Items;
+        if (active) actions.Add(Option("模式与端口", () => EditScalars(id, name)));
+        actions.Add(Option("重命名", async () =>
         {
             if (await Prompt("重命名配置", "配置名称", name) is { } text)
                 await Mutate("profiles:rename", id, Required(text, "名称"));
         }));
         if (source.Str("type") == "url")
         {
-            actions.Add(ActionButton("更新订阅", () => Mutate("profiles:update-from-source", id)));
-            actions.Add(ActionButton("订阅地址", async () =>
+            actions.Add(Option("订阅地址", async () =>
             {
                 var old = await Call("profiles:get-source-url", id);
                 var input = new PasswordBox { Header = "订阅地址", Password = old.ValueKind == JsonValueKind.String ? old.GetString()! : "" };
@@ -58,7 +90,7 @@ internal sealed partial class ProfilesPage : NativePage
                 }, input, Label("保存后可点击“更新订阅”获取新配置。", true))) await LoadAsync(default);
             }));
         }
-        actions.Add(ActionButton(airport ? "取消作为机场" : "用作机场", async () =>
+        actions.Add(Option(airport ? "取消作为机场" : "用作机场", async () =>
         {
             if (!await Confirm(airport ? "取消作为机场" : "用作机场",
                 airport ? "移除该订阅为其他配置提供的节点？" : "将这份配置的节点作为同名代理集合，供其他配置中的策略组使用？")) return;
@@ -72,25 +104,54 @@ internal sealed partial class ProfilesPage : NativePage
             await LoadAsync(default);
             await LocalStore.Feedback(warning);
         }));
-        actions.Add(ActionButton("外部编辑", async () =>
+        actions.Add(Option("外部编辑", async () =>
         {
             var opened = await Call("profiles:open-file", id);
             await Notice("编辑工作副本", (opened.Bool("keptUnapplied") ? "保留了此前尚未应用的工作副本。\n" : "") +
                 "在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。");
         }));
-        actions.Add(ActionButton("读取工作副本", async () =>
+        actions.Add(Option("读取工作副本", async () =>
         {
             var temporary = await Call("profiles:read-external", id);
             if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException("该配置没有工作副本。");
             await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
         }));
         if (!profile.Bool("active"))
-            actions.Add(ActionButton("删除", async () =>
+            actions.Add(Option("删除", async () =>
             {
                 if (await Confirm("删除配置", $"确定删除“{name}”？")) await Mutate("profiles:delete", id);
             }));
-        info.Children.Add(Row(actions.ToArray()));
-        return info;
+        var more = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu,
+            Style = StyleFor("SubtleButtonStyle")
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"{name} 的更多操作");
+        ToolTipService.SetToolTip(more, "更多操作");
+        var buttons = Row();
+        if (source.Str("type") == "url")
+            buttons.Children.Add(Dashboard.Quiet("更新订阅", () => Mutate("profiles:update-from-source", id), "\uE72C"));
+        buttons.Children.Add(Dashboard.Quiet("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id)), "\uE70F"));
+        buttons.Children.Add(more);
+        var title = Dashboard.Heading(name, active);
+        title.FontSize = 17;
+        var status = Row(Label(Kind(profile), true));
+        if (active) status.Children.Add(Dashboard.Heading("正在使用", true));
+        if (airport) status.Children.Add(Label("已用作机场", true));
+        var info = Stack(Dashboard.Line(title, buttons), status);
+        var usage = source.Get("usage");
+        if (usage.ValueKind == JsonValueKind.Object)
+        {
+            var used = usage.Int("download") + usage.Int("upload");
+            var total = usage.Int("total");
+            if (total > 0) info.Children.Add(new ProgressBar { Maximum = total, Value = Math.Min(used, total) });
+            info.Children.Add(Label($"已用 {Format.Bytes(used)} / {Format.Bytes(total)}", true));
+        }
+        if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
+        var updated = Label($"{Format.Bytes(profile.Int("size"))}   ·   {Time(profile.Int("updatedAt"))}", true);
+        if (active) info.Children.Add(updated);
+        else info.Children.Add(Dashboard.Line(updated, ActionButton("使用此配置", () => Mutate("profiles:activate", id), true)));
+        return Card("", info);
     }
 
     private async Task Mutate(string channel, params object?[] args)

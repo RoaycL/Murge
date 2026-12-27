@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text.Json;
 
 namespace Client;
 
@@ -7,10 +6,10 @@ internal sealed record Overview(string Version, string Mode, int MixedPort, int 
     bool Tun, int Connections, long Upload, long Download, long Memory);
 
 internal sealed record ConnectionRow(string Id, string Host, string Address, string Process,
-    string Network, string Rule, string Chain, long Upload, long Download, string Start);
+    string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "");
 
 public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits);
-public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members);
+public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members, string Icon = "");
 
 internal sealed class CoreException(string code, string message) : Exception(message)
 {
@@ -33,6 +32,36 @@ internal static class Core
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true
     };
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void Listener(IntPtr text);
+
+    [DllImport("desktop_core", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    private static extern void desktop_listen_v1(Listener listener);
+
+    private static Listener? _listener;
+    public static bool IsStandalone { get; private set; }
+
+    public static async Task<JsonElement> StartAsync(MainWindow window)
+    {
+        var queue = window.DispatcherQueue;
+        _listener = pointer =>
+        {
+            var message = Marshal.PtrToStringUTF8(pointer);
+            if (message != null) queue.TryEnqueue(() => window.Receive(message));
+        };
+        desktop_listen_v1(_listener);
+        var result = await RunAsync<JsonElement>(new { op = "start" }, default);
+        IsStandalone = true;
+        return result;
+    }
+
+    public static int Installer() => Call<int>(new { op = "installer" });
+    public static Task<JsonElement> InvokeAsync(string channel, object?[] args) =>
+        RunAsync<JsonElement>(new { op = "invoke", channel, payload = args }, default);
+    public static Task<ConnectionRow[]> ClosedConnectionsAsync(CancellationToken token) =>
+        RunAsync<ConnectionRow[]>(new { op = "invoke", channel = "winui:closed", payload = Array.Empty<object>() }, token);
 
     public static string ProductName() => Call<string>(new { op = "brand" });
     public static Task<Overview> OverviewAsync(CancellationToken token) =>
@@ -62,6 +91,7 @@ internal static class Core
     private static T Call<T>(object request)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request, Json);
+        if (bytes.Length > 32 * 1024 * 1024) throw new ArgumentException("请求内容超过 32 MiB，请缩小配置后重试。");
         IntPtr ptr = desktop_call_v1(bytes, (nuint)bytes.Length);
         if (ptr == IntPtr.Zero) throw new InvalidOperationException("原生组件未能处理请求。");
         try
@@ -73,9 +103,9 @@ internal static class Core
                 var code = error.GetProperty("code").GetString()!;
                 var message = code switch
                 {
-                    "UPSTREAM_UNREACHABLE" => "无法连接本地内核，请确认桌面版已启动内核。",
+                    "UPSTREAM_UNREACHABLE" => "无法连接本地内核，请在概览检查内核状态。",
                     "UPSTREAM_TIMEOUT" => "等待内核响应超时，请稍后刷新。",
-                    "UNAUTHORIZED" => "控制器认证失败，请在桌面版检查内核设置。",
+                    "UNAUTHORIZED" => "控制器认证失败，请在内核设置中检查控制器。",
                     _ => error.GetProperty("message").GetString()!
                 };
                 throw new CoreException(code, message);

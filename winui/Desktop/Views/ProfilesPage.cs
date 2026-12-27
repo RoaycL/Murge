@@ -1,0 +1,200 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using static Client.Views.LocalForms;
+
+namespace Client.Views;
+
+internal sealed partial class ProfilesPage : NativePage
+{
+    protected override async Task LoadAsync(CancellationToken token)
+    {
+        var profiles = await Call("profiles:list");
+        var local = await Call("local:get-state");
+        token.ThrowIfCancellationRequested();
+        var airports = Strings(local.Get("settings").Get("airports")).ToHashSet();
+        Body.Children.Clear();
+        Body.Children.Add(Card("导入配置",
+            Row(ActionButton("订阅链接", ImportUrl, true), ActionButton("选择文件", ImportFile),
+                ActionButton("编写 YAML", () => DocumentEditor(default)),
+                ActionButton("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }))));
+        var ordered = profiles.Rows().OrderByDescending(p => p.Bool("active")).ThenBy(p => p.Int("createdAt"));
+        Body.Children.Add(Card("我的配置", Browse(ordered, "搜索配置", p =>
+            $"{(p.Bool("active") ? "正在使用  ·  " : "")}{p.Str("name")}    {Format.Bytes(p.Int("size"))}    {Time(p.Int("updatedAt"))}",
+            p => ProfileActions(p, airports.Contains(p.Str("id"))), "还没有配置。可导入订阅、选择本地文件，或直接编写 YAML。")));
+    }
+
+    private UIElement ProfileActions(JsonElement profile, bool airport)
+    {
+        var source = profile.Get("source");
+        string id = profile.Str("id"), name = profile.Str("name");
+        string kind = source.Str("type") switch { "url" => "订阅", "file" => "本地文件", _ => "手动配置" };
+        var info = Stack(Label($"{name}   ·   {kind}{(airport ? "   ·   已用作机场" : "")}"));
+        var usage = source.Get("usage");
+        if (usage.ValueKind == JsonValueKind.Object)
+            info.Children.Add(Label($"已用 {Format.Bytes(usage.Int("download") + usage.Int("upload"))} / {Format.Bytes(usage.Int("total"))}", true));
+        if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
+
+        var actions = new List<UIElement>();
+        if (!profile.Bool("active"))
+            actions.Add(ActionButton("使用此配置", () => Mutate("profiles:activate", id), true));
+        else
+            actions.Add(ActionButton("模式与端口", () => EditScalars(id, name)));
+        actions.Add(ActionButton("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id))));
+        actions.Add(ActionButton("重命名", async () =>
+        {
+            if (await Prompt("重命名配置", "配置名称", name) is { } text)
+                await Mutate("profiles:rename", id, Required(text, "名称"));
+        }));
+        if (source.Str("type") == "url")
+        {
+            actions.Add(ActionButton("更新订阅", () => Mutate("profiles:update-from-source", id)));
+            actions.Add(ActionButton("订阅地址", async () =>
+            {
+                var old = await Call("profiles:get-source-url", id);
+                var input = new PasswordBox { Header = "订阅地址", Password = old.ValueKind == JsonValueKind.String ? old.GetString()! : "" };
+                if (await Edit(this, "编辑订阅地址", "保存", async () =>
+                {
+                    await Call("profiles:set-source-url", id, Required(input.Password, "地址"));
+                }, input, Label("保存后可点击“更新订阅”获取新配置。", true))) await LoadAsync(default);
+            }));
+        }
+        actions.Add(ActionButton(airport ? "取消作为机场" : "用作机场", async () =>
+        {
+            if (!await Confirm(airport ? "取消作为机场" : "用作机场",
+                airport ? "移除该订阅为其他配置提供的节点？" : "将这份配置的节点作为同名代理集合，供其他配置中的策略组使用？")) return;
+            string warning = await LocalStore.Change(settings =>
+            {
+                var ids = LocalStore.Array(settings, "airports");
+                var current = ids.FirstOrDefault(v => v?.ToString() == id);
+                if (airport && current != null) ids.Remove(current);
+                else if (!airport && current == null) ids.Add(id);
+            });
+            await LoadAsync(default);
+            await LocalStore.Feedback(warning);
+        }));
+        actions.Add(ActionButton("外部编辑", async () =>
+        {
+            var opened = await Call("profiles:open-file", id);
+            await Notice("编辑工作副本", (opened.Bool("keptUnapplied") ? "保留了此前尚未应用的工作副本。\n" : "") +
+                "在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。");
+        }));
+        actions.Add(ActionButton("读取工作副本", async () =>
+        {
+            var temporary = await Call("profiles:read-external", id);
+            if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException("该配置没有工作副本。");
+            await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
+        }));
+        if (!profile.Bool("active"))
+            actions.Add(ActionButton("删除", async () =>
+            {
+                if (await Confirm("删除配置", $"确定删除“{name}”？")) await Mutate("profiles:delete", id);
+            }));
+        info.Children.Add(Row(actions.ToArray()));
+        return info;
+    }
+
+    private async Task Mutate(string channel, params object?[] args)
+    {
+        await Call(channel, args);
+        await LoadAsync(default);
+    }
+
+    private async Task EditScalars(string id, string name)
+    {
+        var original = await Call("profiles:get", id);
+        var document = original.Str("document");
+        // Match the top-level scalar lines supported by profiles:edit-document.
+        string Scalar(string key)
+        {
+            var line = document.Split('\n').FirstOrDefault(s => s.StartsWith(key + ":", StringComparison.Ordinal));
+            return line == null ? "" : line[(key.Length + 1)..].Split('#', 2)[0].Trim().Trim('\'', '"');
+        }
+        string[] values = ["", "rule", "global", "direct"];
+        var mode = Choice("配置模式", ["保持原值", "规则", "全局", "直连"]);
+        mode.SelectedIndex = Math.Max(0, Array.IndexOf(values, Scalar("mode").ToLowerInvariant()));
+        var port = Field("混合端口（留空保持原值）", Scalar("mixed-port"));
+        var initial = (mode.SelectedIndex, port.Text);
+        if (await Edit(this, $"模式与端口 · {name}", "保存", async () =>
+        {
+            var edits = new List<object>();
+            if (mode.SelectedIndex > 0 && mode.SelectedIndex != initial.SelectedIndex)
+                edits.Add(new { key = "mode", value = values[mode.SelectedIndex] });
+            if (!string.IsNullOrWhiteSpace(port.Text) && port.Text.Trim() != initial.Text)
+            {
+                if (!ushort.TryParse(port.Text, out var number))
+                    throw new InvalidOperationException("混合端口应为 0 至 65535 之间的整数。");
+                edits.Add(new { key = "mixed-port", value = number.ToString() });
+            }
+            if (edits.Count == 0) return;
+            var current = await Call("profiles:get", id);
+            if (!current.Get("meta").Bool("active") || current.Str("document") != document)
+                throw new InvalidOperationException("使用中的配置已更改，请刷新后重试。");
+            await Call("profiles:edit-document", id, edits);
+        }, Label("只修改当前配置文档中的相应字段，保留其他内容与注释。运行端口由“内核设置”接管。", true),
+            mode, port)) await LoadAsync(default);
+    }
+
+    private async Task ImportUrl()
+    {
+        var name = Field("名称（可选）");
+        var url = new PasswordBox { Header = "订阅地址", PlaceholderText = "https://" };
+        var activate = new CheckBox { Content = "导入后立即使用" };
+        if (await Edit(this, "从订阅链接导入", "导入", async () =>
+        {
+            await Call("profiles:import-from-url", name.Text.Trim(), Required(url.Password, "订阅地址"), activate.IsChecked == true);
+        }, name, url, activate)) await LoadAsync(default);
+    }
+
+    private async Task ImportFile()
+    {
+        var file = await PickConfigFile();
+        if (file != null) await DocumentEditor(default, await Windows.Storage.FileIO.ReadTextAsync(file), file.Path);
+    }
+
+    private async Task DocumentEditor(JsonElement profile, string? initial = null, string? file = null)
+    {
+        var meta = profile.Get("meta");
+        string id = meta.Str("id"), original = profile.Str("document");
+        bool create = id.Length == 0;
+        var name = Field("配置名称", file == null ? meta.Str("name") : System.IO.Path.GetFileNameWithoutExtension(file));
+        var editor = Field("YAML 文档", initial ?? original, 12);
+        var activate = new CheckBox { Content = "导入后立即使用" };
+        var status = Label("", true);
+        var validate = new Button { Content = "检查配置" };
+        validate.Click += async (_, _) =>
+        {
+            validate.IsEnabled = false;
+            var text = editor.Text;
+            try
+            {
+                var report = await Call("profiles:validate", Document(editor, initial ?? original));
+                var issues = report.Get("issues").Rows().Select(i =>
+                    (i.Int("line") > 0 ? $"第 {i.Int("line")} 行  " : "") + i.Str("message"));
+                if (text == editor.Text)
+                    status.Text = (report.Bool("ok") ? "校验通过" : "校验未通过") + "\n" + string.Join("\n", issues);
+            }
+            catch (Exception error) { status.Text = error.Message; }
+            finally { validate.IsEnabled = true; }
+        };
+        editor.TextChanged += (_, _) => status.Text = "";
+        var fields = new List<UIElement>();
+        if (create) fields.Add(name);
+        fields.AddRange([editor, validate, status]);
+        if (create) fields.Add(activate);
+        if (await Edit(this, create ? "导入配置" : $"编辑 · {name.Text}", create ? "导入" : "保存", async () =>
+        {
+            string document = Document(editor, initial ?? original);
+            if (create)
+            {
+                object source = file == null ? new { type = "manual" } : new { type = "file", path = file };
+                await Call("profiles:import", new { name = Required(name.Text, "配置名称"), document, source, activate = activate.IsChecked == true });
+            }
+            else
+            {
+                if ((await Call("profiles:get", id)).Str("document") != original)
+                    throw new InvalidOperationException("配置已更改。请保留本次修改并重新打开文档核对。");
+                await Call("profiles:replace-document", id, document);
+            }
+        }, fields.ToArray())) await LoadAsync(default);
+    }
+}

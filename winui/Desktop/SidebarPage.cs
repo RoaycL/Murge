@@ -1,0 +1,100 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Client;
+
+internal sealed record SidebarEntry(string Id, bool Visible)
+{
+    public string Group => Route.Find(Id).Group;
+
+    private static string FileName => Path.Combine(Ui.DataDirectory, "winui-sidebar.json");
+
+    internal static List<SidebarEntry> Defaults() =>
+        Route.All.Where(r => r.Group.Length != 0).Select(r => new SidebarEntry(r.Id, !r.Hidden)).ToList();
+
+    internal static List<SidebarEntry> Read()
+    {
+        try
+        {
+            var stored = JsonSerializer.Deserialize<SidebarEntry[]>(File.ReadAllText(FileName)) ?? [];
+            var result = new List<SidebarEntry>();
+            foreach (var group in Defaults().GroupBy(item => item.Group))
+            {
+                var remaining = group.ToDictionary(item => item.Id);
+                foreach (var item in stored)
+                    if (item?.Id != null && remaining.Remove(item.Id)) result.Add(item);
+                result.AddRange(remaining.Values);
+            }
+            return result;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return Defaults();
+        }
+    }
+
+    internal static void Save(List<SidebarEntry> entries)
+    {
+        var folder = Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
+        var temp = Path.Combine(folder.FullName, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(entries));
+            File.Move(temp, FileName, true);
+        }
+        finally { File.Delete(temp); }
+    }
+}
+
+internal sealed partial class SidebarPage : NativePage
+{
+    protected override Task LoadAsync(CancellationToken token)
+    {
+        void Apply(List<SidebarEntry> layout)
+        {
+            SidebarEntry.Save(layout);
+            Ui.Window.UpdateSidebar(layout);
+            Render(layout);
+        }
+
+        void Render(List<SidebarEntry> layout)
+        {
+            Body.Children.Clear();
+            Body.Children.Add(Label("更改立即生效。隐藏的页面仍可在“更多”中打开。", true));
+            foreach (var group in layout.GroupBy(entry => entry.Group))
+            {
+                var rows = new List<UIElement>();
+                foreach (var entry in group)
+                {
+                    int index = layout.IndexOf(entry);
+                    var toggle = new CheckBox { IsChecked = entry.Visible, Content = Route.Find(entry.Id).Title, MinWidth = 150 };
+                    toggle.Click += (_, _) =>
+                    {
+                        var next = layout.ToList();
+                        next[index] = entry with { Visible = toggle.IsChecked == true };
+                        try { Apply(next); }
+                        catch (Exception e) { toggle.IsChecked = entry.Visible; Ui.Window.Report(e, "无法保存侧边栏"); }
+                    };
+                    Button Move(string title, int offset)
+                    {
+                        int target = index + offset;
+                        var action = ActionButton(title, () =>
+                        {
+                            var next = layout.ToList();
+                            (next[index], next[target]) = (next[target], next[index]);
+                            Apply(next);
+                            return Task.CompletedTask;
+                        });
+                        action.IsEnabled = target >= 0 && target < layout.Count && layout[target].Group == entry.Group;
+                        return action;
+                    }
+                    rows.Add(Row(toggle, Move("上移", -1), Move("下移", 1)));
+                }
+                Body.Children.Add(Card(group.Key, rows.ToArray()));
+            }
+            Body.Children.Add(ActionButton("恢复默认布局", () => { Apply(SidebarEntry.Defaults()); return Task.CompletedTask; }));
+        }
+        Render(Ui.Window.Layout);
+        return Task.CompletedTask;
+    }
+}

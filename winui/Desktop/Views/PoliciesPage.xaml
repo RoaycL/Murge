@@ -21,8 +21,10 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <TextBlock Text="切换节点仅影响当前运行的内核，不会改写配置文件。"
-                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        <StackPanel x:Name="PolicyTools" Spacing="8">
+            <TextBlock Text="选择手动策略组后可切换节点。节点选择会按配置记住。"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="2*" MaxWidth="340" />
@@ -58,7 +60,11 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="MemberHeading" Text="节点" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        <StackPanel Orientation="Horizontal">
+                            <Image x:Name="GroupIcon" Visibility="Collapsed" Width="20" Height="20" Margin="0,0,8,0" />
+                            <TextBlock x:Name="MemberHeading" Text="节点" VerticalAlignment="Center"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        </StackPanel>
                         <TextBlock Grid.Column="1" x:Name="GroupType" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
                     <TextBox Grid.Row="1" x:Name="MemberSearch" PlaceholderText="搜索节点"

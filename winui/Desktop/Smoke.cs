@@ -13,11 +13,10 @@ public sealed partial class MainWindow
         {
             Smoke.Record("Reading product name");
             Title = Navigation.PaneTitle = Core.ProductName();
-            foreach (NavigationViewItem item in Navigation.MenuItems)
+            foreach (var id in new[] { "overview", "connections", "policies", "rules" })
             {
-                Smoke.Record($"Loading {item.Tag}");
-                Navigation.SelectedItem = item;
-                var page = ShowPage(item);
+                Smoke.Record($"Loading {id}");
+                var page = ShowPage(id);
                 try
                 {
                     await page.RefreshAsync(CancellationToken.None);
@@ -32,8 +31,8 @@ public sealed partial class MainWindow
                 Surface.UpdateLayout();
                 if (live)
                 {
-                    Smoke.Record($"Rendering {item.Tag}");
-                    await CaptureAsync(Smoke.ScreenshotPath(item.Tag.ToString()!));
+                    Smoke.Record($"Rendering {id}");
+                    await CaptureAsync(Smoke.ScreenshotPath(id));
                 }
             }
             Smoke.Record("ok");
@@ -46,6 +45,73 @@ public sealed partial class MainWindow
         finally
         {
             Close();
+        }
+    }
+
+    private async Task HostTestAsync()
+    {
+        string stage = "kernel startup";
+        try
+        {
+            Reload.IsEnabled = true;
+            Progress.IsActive = false;
+            Smoke.Record(stage);
+            var status = await Ui.Call("kernel:get-status");
+            for (int i = 0; i < 80 && status.Str("phase") != "running"; ++i)
+            {
+                await Task.Delay(500);
+                status = await Ui.Call("kernel:get-status");
+                if (i == 30 && status.Str("phase") is "stopped" or "failed")
+                    status = await Ui.Call("kernel:start");
+            }
+            if (status.Str("phase") != "running")
+                throw new InvalidOperationException($"Kernel {status.Str("phase")}: {status.Str("errorMessage")}");
+            stage = "import and activate a local configuration";
+            Smoke.Record(stage);
+            await Ui.Call("profiles:import", new
+            {
+                name = "WinUI",
+                source = new { type = "manual" }, activate = true,
+                document = "proxy-groups:\n  - name: Smoke\n    type: select\n    proxies: [DIRECT, REJECT]\nrules:\n  - DOMAIN-SUFFIX,example.test,DIRECT\n  - MATCH,REJECT\n"
+            });
+            stage = "persist and verify an exact local rule before the broader suffix";
+            Smoke.Record(stage);
+            var warning = await Views.LocalRulesPage.SaveLine(default, "DOMAIN,app.example.test,Smoke");
+            if (warning != "") throw new InvalidOperationException(warning);
+            var rules = await Core.RulesAsync(default);
+            int exact = Array.FindIndex(rules, r => r.Payload == "app.example.test" && r.Proxy == "Smoke");
+            int suffix = Array.FindIndex(rules, r => r.Payload == "example.test" && r.Proxy == "DIRECT");
+            if (exact < 0 || suffix <= exact) throw new InvalidOperationException($"Rule priority mismatch: {exact}, {suffix}");
+            stage = "select and confirm a policy";
+            Smoke.Record(stage);
+            await Core.SelectAsync("Smoke", "REJECT", default);
+            await Core.SelectAsync("Smoke", "DIRECT", default);
+            foreach (var route in Route.All)
+            {
+                stage = $"render {route.Id}";
+                Smoke.Record(stage);
+                var page = ShowPage(route.Id);
+                await page.RefreshAsync(default);
+                await Task.Yield();
+                Surface.UpdateLayout();
+                await CaptureAsync(Smoke.ScreenshotPath(route.Id));
+            }
+            stage = "dark theme";
+            Smoke.Record(stage);
+            ApplyAppearance("dark");
+            await ShowPage("overview").RefreshAsync(default);
+            Surface.UpdateLayout();
+            await CaptureAsync(Smoke.ScreenshotPath("overview-dark"));
+            Smoke.Record("ok");
+        }
+        catch (Exception error)
+        {
+            Smoke.Record($"{stage}: {error}");
+        }
+        finally
+        {
+            // Use normal shutdown to exercise service teardown and network restoration.
+            await Ui.Call("winui:quit");
         }
     }
 
@@ -109,9 +175,14 @@ internal static class Smoke
 
     private static string? GetResultFile()
     {
-        if (Command is not ("--smoke-test" or "--smoke-live")) return null;
+        if (Command is not ("--smoke-test" or "--smoke-live" or "--smoke-host")) return null;
+        if (Command == "--smoke-host" && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")) return null;
         var data = Environment.GetEnvironmentVariable("APPDATA");
         var path = Environment.GetEnvironmentVariable("DESKTOP_SMOKE_RESULT");
+        if (Command == "--smoke-host" && (data == null || !Directory.Exists(data) ||
+            Directory.EnumerateFileSystemEntries(data).Any() ||
+            !Path.GetFullPath(data).StartsWith(Path.Combine(Path.GetTempPath(), "winui smoke "), StringComparison.OrdinalIgnoreCase))) return null;
         return data != null && Path.IsPathFullyQualified(data) && path == Path.Combine(data, "smoke-result.txt")
             ? path : null;
     }

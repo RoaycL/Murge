@@ -148,3 +148,33 @@ fn abi_rejects_bad_buffers_and_unrecognized_requests_before_loading_settings() {
         assert!(response.get("data").is_none());
     }
 }
+
+#[test]
+fn closed_connections_ignore_incomplete_snapshots_and_keep_last_totals() {
+    let mut history = ConnectionHistory::default();
+    for bytes in [10, 99] {
+        history.observe(
+            &json!({"connections":[{"id":"a","upload":bytes,"download":0,
+            "metadata":{"host":"example.test"},"chains":["DIRECT","Test"]}]}),
+        );
+    }
+    history.observe(&json!({"connections":[{}]}));
+    history.observe(&json!({}));
+    assert!(history.closed.is_empty());
+    history.observe(&json!({"connections":[]}));
+    history.observe(&json!({"connections":[]}));
+    assert_eq!(history.closed.len(), 1);
+    assert_eq!(history.closed[0]["upload"], 99);
+    assert_eq!(history.closed[0]["chain"], "Test → DIRECT");
+}
+
+#[test]
+fn node_import_rejects_partial_lists() {
+    for input in [
+        "proxies:\n  - name: Test\n    type: direct",
+        r#"{"name":"Test","type":"direct"}"#,
+    ] {
+        assert_eq!(parse_nodes(&[json!(input)]).unwrap()[0]["name"], "Test");
+    }
+    assert!(parse_nodes(&[json!("[{name: A, type: direct}, {name: B}]")]).is_err());
+}

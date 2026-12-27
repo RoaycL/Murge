@@ -27,8 +27,10 @@
             <TextBox x:Name="Filter" AutomationProperties.Name="搜索规则" PlaceholderText="搜索类型、内容或策略" />
             <TextBlock x:Name="CountLabel" Grid.Column="1" Style="{StaticResource ColumnLabel}" />
         </Grid>
-        <TextBlock Grid.Row="1" Text="按内核实际匹配顺序显示已加载的规则。横线表示内核未提供命中次数。"
-                   TextWrapping="Wrap" Style="{StaticResource ColumnLabel}" />
+        <StackPanel Grid.Row="1" x:Name="RuleTools" Spacing="8">
+            <TextBlock Text="顺序列是内核实际匹配顺序。调整排序只影响显示，横线表示内核未提供命中次数。"
+                       TextWrapping="Wrap" Style="{StaticResource ColumnLabel}" />
+        </StackPanel>
         <Border Grid.Row="2" CornerRadius="8" BorderThickness="1"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">

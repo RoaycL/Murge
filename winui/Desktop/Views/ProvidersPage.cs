@@ -1,0 +1,161 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using static Client.Views.LocalForms;
+
+namespace Client.Views;
+
+internal sealed partial class ProvidersPage : NativePage
+{
+    protected override async Task LoadAsync(CancellationToken token)
+    {
+        var panel = await Build(this, false, () => LoadAsync(default), token);
+        token.ThrowIfCancellationRequested();
+        Body.Children.Clear();
+        Body.Children.Add(panel);
+    }
+
+    private sealed record Entry(string Kind, string Name, string Count, string TimeText, string Error,
+        bool Remote, JsonElement Data, JsonElement Config)
+    {
+        public string State => Error.Length != 0 ? "失败" : TimeText.Length == 0 ? "未加载" : "就绪";
+        public string Label => Kind switch { "proxy" => "代理集合", "rule" => "规则集合", "module" => "模块", _ => "脚本" };
+
+        public async Task Update()
+        {
+            switch (Kind)
+            {
+                case "proxy": await Call("mihomo:refresh-proxy-provider", Name); break;
+                case "rule": await Call("mihomo:refresh-rule-provider", Name); break;
+                case "module": await Call("mitm:update-module", Data.Str("id")); break;
+                case "script": await Call("mitm:update-script", Data.Str("url")); break;
+            }
+        }
+    }
+
+    internal static async Task<UIElement> Build(FrameworkElement owner, bool remoteOnly, Func<Task> reload, CancellationToken token)
+    {
+        var warnings = new List<string>();
+        var entries = new List<Entry>();
+        async Task<JsonElement> Read(string channel, string label)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return await Call(channel); }
+            catch (Exception error) { warnings.Add($"{label}读取失败。{error.Message}"); return default; }
+        }
+        var catalog = await Read("profiles:get-active-provider-catalog", "配置声明");
+        void AddProviders(string kind, JsonElement response)
+        {
+            var map = response.Get("providers");
+            if (map.ValueKind != JsonValueKind.Object) return;
+            var config = catalog.Get(kind).Rows().ToDictionary(x => x.Str("name"), StringComparer.Ordinal);
+            foreach (var property in map.EnumerateObject())
+            {
+                var value = property.Value;
+                string name = value.Str("name", property.Name);
+                bool remote = value.Str("vehicleType").Equals("http", StringComparison.OrdinalIgnoreCase) || value.Str("url").Length > 0;
+                if (remoteOnly && !remote) continue;
+                string count = kind == "proxy" ? $"{value.Get("proxies").Rows().Count()} 个节点" : $"{value.Int("ruleCount")} 条规则";
+                var time = DateTimeOffset.TryParse(value.Str("updatedAt"), out var date) && date.Year > 1
+                    ? date.ToLocalTime().ToString("g") : "";
+                entries.Add(new(kind, name, count, time, "", remote, value, config.GetValueOrDefault(name)));
+            }
+        }
+        AddProviders("proxy", await Read("mihomo:get-proxy-providers", "代理集合"));
+        AddProviders("rule", await Read("mihomo:get-rule-providers", "规则集合"));
+        if (remoteOnly)
+        {
+            var mitm = await Read("mitm:get-state", "模块和脚本");
+            foreach (var item in mitm.Get("modules").Rows().Where(m => m.Str("url").Length > 0))
+                entries.Add(new("module", item.Str("name"), $"{item.Int("ruleCount")} 条规则",
+                    Time(item.Int("updatedAt")), item.Str("error"), true, item, default));
+            foreach (var item in mitm.Get("scriptResources").Rows())
+            {
+                string name = item.Str("name");
+                if (name.Length == 0 && Uri.TryCreate(item.Str("url"), UriKind.Absolute, out var uri))
+                    name = System.IO.Path.GetFileName(uri.AbsolutePath);
+                entries.Add(new("script", name, string.Join("、", Strings(item.Get("sources"))),
+                    item.Bool("cached") ? Time(item.Int("updatedAt")) : "", item.Str("error"), true, item, default));
+            }
+        }
+        token.ThrowIfCancellationRequested();
+
+        var filter = Choice("类型", remoteOnly ? ["全部", "代理集合", "规则集合", "模块", "脚本"] : ["全部", "代理集合", "规则集合"]);
+        filter.MinWidth = 142;
+        var pending = new CheckBox { Content = "仅未就绪" };
+        var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var root = Stack();
+        foreach (var warning in warnings) root.Children.Add(Label(warning, true));
+
+        IEnumerable<Entry> Filtered() => entries.Where(e =>
+            (filter.SelectedIndex == 0 || e.Label == (string)filter.SelectedItem) &&
+            (pending.IsChecked != true || e.State != "就绪"));
+
+        async Task Update(IEnumerable<Entry> selected)
+        {
+            var items = selected.Where(e => e.Remote).ToArray();
+            if (items.Length == 0) { await Notice("没有可更新的资源", "仅支持更新远程资源。"); return; }
+            root.IsHitTestVisible = false;
+            var errors = new List<string>();
+            try
+            {
+                foreach (var item in items)
+                {
+                    if (!owner.IsLoaded) return;
+                    try { await item.Update(); }
+                    catch (Exception e) { errors.Add($"{item.Name}   {e.Message}"); }
+                }
+                if (!owner.IsLoaded) return;
+                await reload();
+                await Notice($"已更新 {items.Length - errors.Count} / {items.Length} 项", errors.Count > 0
+                    ? string.Join("\n", errors) : "资源已刷新。");
+            }
+            finally { root.IsHitTestVisible = true; }
+        }
+
+        UIElement Detail(Entry item)
+        {
+            var stack = Stack(Label(item.Name), Label($"{item.Count}   ·   最近更新  {(item.TimeText.Length > 0 ? item.TimeText : "—")}", true));
+            if (item.Error.Length > 0) stack.Children.Add(Label(item.Error));
+            var tools = new List<UIElement>();
+            if (item.Remote) tools.Add(ActionButton("更新", () => Update([item])));
+            if (item.Kind is "proxy" or "rule")
+            {
+                stack.Children.Add(Label($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  " +
+                    (item.Config.Int("interval") > 0 ? $"{item.Config.Int("interval")} 秒" : "未指定"), true));
+                tools.Add(ActionButton("查看配置", () =>
+                {
+                    var config = item.Config;
+                    string text = config.ValueKind != JsonValueKind.Object ? "当前配置未单独声明该集合。"
+                        : JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+                    return View(owner, item.Name, text);
+                }));
+                tools.Add(ActionButton("查看内容", async () =>
+                {
+                    var result = await Call("profiles:get-provider-content", item.Kind, item.Name);
+                    await View(owner, $"{item.Name} · {result.Str("format")}", result.Str("content"));
+                }));
+                if (item.Kind == "proxy") tools.Add(ActionButton("健康检查", async () =>
+                {
+                    await Call("mihomo:health-check-proxy-provider", item.Name);
+                    var data = (await Call("mihomo:get-proxy-providers")).Get("providers").Get(item.Name);
+                    var rows = data.Get("proxies").Rows().Select(node =>
+                    {
+                        long delay = node.Get("history").Rows().LastOrDefault().Int("delay");
+                        return $"{node.Str("name")}    {(delay > 0 ? $"{delay} 毫秒" : "未测得")}";
+                    });
+                    await View(owner, item.Name, string.Join("\n", rows));
+                }));
+            }
+            if (tools.Count > 0) stack.Children.Add(Row(tools.ToArray()));
+            return stack;
+        }
+        void Render() => list.Content = Browse(Filtered(), "搜索资源",
+            e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail, "没有符合条件的资源。");
+        filter.SelectionChanged += (_, _) => Render();
+        pending.Click += (_, _) => Render();
+        Render();
+        root.Children.Add(Row(filter, pending, ActionButton("更新此分类", () => Update(Filtered()))));
+        root.Children.Add(list);
+        return Card(remoteOnly ? "远程资源" : "内核集合", root);
+    }
+}

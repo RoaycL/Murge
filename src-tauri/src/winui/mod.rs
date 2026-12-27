@@ -8,10 +8,11 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, CString};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use tauri::{Listener, Manager};
 
 #[derive(Deserialize)]
@@ -114,7 +115,7 @@ fn connection_row(connection: &Value) -> Result<Value, IpcError> {
         .join(" → ");
     Ok(json!({
         "id": id, "host": if host.is_empty() { ip } else { host }, "address": address,
-        "process": text(meta, "process"), "network": text(meta, "network"),
+        "process": text(meta, "process"), "processPath": text(meta, "processPath"), "network": text(meta, "network"),
         "rule": format!("{} {}",text(connection, "rule"),text(connection, "rulePayload")).trim(),
         "chain": chain, "start": text(connection,"start"),
         "upload": connection["upload"].as_i64().ok_or_else(invalid_response)?,
@@ -133,7 +134,7 @@ fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
             continue;
         }
         groups.push(json!({
-            "name": proxy["name"], "type": proxy["type"], "current": text(proxy,"now"), "members": proxy["all"]
+            "name": proxy["name"], "type": proxy["type"], "current": text(proxy,"now"), "members": proxy["all"], "icon": text(proxy,"icon")
         }));
     }
     Ok(Value::Array(groups))
@@ -261,7 +262,73 @@ pub(crate) fn notify(message: &str) {
     }
 }
 
+#[derive(Default)]
+struct ConnectionHistory {
+    active: HashMap<String, Value>,
+    closed: VecDeque<Value>,
+}
+
+impl ConnectionHistory {
+    fn observe(&mut self, snapshot: &Value) {
+        let Some(rows) = snapshot["connections"].as_array() else {
+            return;
+        };
+        let mut next = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id = text(row, "id");
+            if id.is_empty() {
+                return;
+            }
+            next.insert(id.to_owned(), row.clone());
+        }
+        for (id, row) in self.active.drain() {
+            if !next.contains_key(&id) {
+                if let Ok(compact) = connection_row(&row) {
+                    self.closed.push_front(compact);
+                    self.closed.truncate(500);
+                }
+            }
+        }
+        self.active = next;
+    }
+}
+
+fn parse_nodes(payload: &[Value]) -> Result<Value, IpcError> {
+    let [Value::String(source)] = payload else {
+        return Err(IpcError::invalid_argument(
+            "需要一段 YAML 或 JSON 节点配置。",
+        ));
+    };
+    let mut value = crate::yaml_value::parse_value(source)
+        .map_err(|_| IpcError::invalid_argument("无法解析节点配置，请检查 YAML 或 JSON 格式。"))?;
+    if let Some(proxies) = value.get_mut("proxies") {
+        value = proxies.take();
+    }
+    if value.is_object() {
+        value = Value::Array(vec![value]);
+    }
+    if !value.as_array().is_some_and(|nodes| {
+        !nodes.is_empty()
+            && nodes.iter().all(|node| {
+                !text(node, "name").trim().is_empty() && !text(node, "type").trim().is_empty()
+            })
+    }) {
+        return Err(IpcError::invalid_argument("每个节点都需要 name 和 type。"));
+    }
+    Ok(value)
+}
+
 pub(crate) fn ready(app: &tauri::AppHandle) {
+    let history = Arc::new(Mutex::new(ConnectionHistory::default()));
+    app.manage(history.clone());
+    app.state::<crate::events::MihomoStreams>().subscribe(
+        crate::events::StreamKind::Connections,
+        Arc::new(move |value| {
+            if let Ok(mut guard) = history.lock() {
+                guard.observe(value);
+            }
+        }),
+    );
     app.listen("app:navigate-event", |event| {
         if let Ok(route) = serde_json::from_str::<String>(event.payload()) {
             notify(&route);
@@ -302,6 +369,14 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
         .get()
         .ok_or_else(|| IpcError::internal("桌面服务尚未就绪。"))?;
     match channel.as_str() {
+        "winui:parse-nodes" => parse_nodes(&payload),
+        "winui:closed" => {
+            let history = app.state::<Arc<Mutex<ConnectionHistory>>>();
+            let guard = history
+                .lock()
+                .map_err(|_| IpcError::internal("无法读取已关闭连接。"))?;
+            Ok(Value::Array(guard.closed.iter().cloned().collect()))
+        }
         "winui:close" | "winui:quit" => {
             let settings = app.state::<Arc<crate::settings::SettingsStore>>().get();
             if channel == "winui:close" && lifecycle::tray_ready() && settings.close_to_tray {

@@ -1,0 +1,69 @@
+using System.Net;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Client.Views;
+
+internal sealed partial class DevicesPage : NativePage
+{
+    private readonly ActiveConnections groups;
+    private readonly TextBlock adapters = Label("", true);
+    private bool closing;
+    private int generation;
+    public override bool AutoRefresh => true;
+
+    public DevicesPage()
+    {
+        groups = new ActiveConnections(false, "断开所选设备的连接", CloseDevice);
+        Body.Children.Add(groups.View);
+        Body.Children.Add(Card("本机地址", adapters,
+            Label("设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。", true)));
+    }
+
+    protected override async Task LoadAsync(CancellationToken token)
+    {
+        if (closing) return;
+        var version = ++generation;
+        var local = await Call("app:list-local-addresses");
+        if (token.IsCancellationRequested || version != generation) return;
+        var addresses = local.Rows().Select(a => a.Str("address")).ToHashSet();
+        adapters.Text = addresses.Count == 0 ? "未发现本机网卡地址。" :
+            string.Join("\n", local.Rows().Select(a => $"{a.Str("name")}   {a.Str("address")}"));
+        if (!await groups.Ready(token)) return;
+        var snapshot = await Call("mihomo:get-connections");
+        if (token.IsCancellationRequested || version != generation) return;
+        groups.Update(snapshot, address =>
+        {
+            if (!IPAddress.TryParse(address, out var ip)) return address;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip)) return $"{address} · 本机回环";
+            if (ip.GetAddressBytes() is [198, 18 or 19, _, _]) return $"{address} · 本机 TUN";
+            return addresses.Contains(ip.ToString()) ? $"{address} · 本机" : address;
+        });
+    }
+
+    private async Task CloseDevice(ActiveConnections.Group group)
+    {
+        var ids = group.Items.Select(c => c.Str("id")).ToHashSet();
+        if (!IPAddress.TryParse(group.Name, out _) || ids.Contains(""))
+            throw new InvalidOperationException("缺少有效来源地址或连接标识，无法断开。");
+        if (!await Confirm("断开设备连接", $"仅断开 {group.Name} 的这 {ids.Count} 条连接，不影响新建连接。确定继续吗？")) return;
+        closing = true;
+        generation++;
+        string? error = null;
+        try
+        {
+            foreach (var batch in ids.Chunk(4))
+            {
+                try { await Task.WhenAll(batch.Select(id => Call("mihomo:close-connection", id))); }
+                catch (Exception ex) { error ??= ex.Message; }
+            }
+            var snapshot = await Call("mihomo:get-connections");
+            var remaining = snapshot.Get("connections").Rows().Count(c => ids.Contains(c.Str("id")));
+            if (remaining > 0)
+                throw new InvalidOperationException($"已核对 {ids.Count} 条连接，仍有 {remaining} 条未断开。{error}");
+            await Notice("设备连接已断开", $"{group.Name} 原有的 {ids.Count} 条连接均已结束。");
+        }
+        finally { closing = false; }
+        if (IsLoaded) await Ui.Window.RefreshAsync();
+    }
+}

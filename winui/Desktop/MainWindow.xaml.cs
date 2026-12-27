@@ -1,6 +1,8 @@
 using Client.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Windowing;
+using WinSize = Windows.Graphics.SizeInt32;
 
 namespace Client;
 
@@ -9,26 +11,45 @@ public interface IRefreshPage
     Task RefreshAsync(CancellationToken cancellationToken);
 }
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 {
     private readonly DispatcherTimer _timer = new();
+    private readonly Dictionary<string, NavigationViewItem> _items = [];
+    private readonly Stack<string> _history = new();
     private CancellationTokenSource? _request;
     private IRefreshPage? _page;
+    private string? _current;
     private bool _closed;
+    private bool _starting;
+    private bool _closing;
+    internal List<SidebarEntry> Layout { get; private set; } = [];
 
     public MainWindow()
     {
         Smoke.Record("Loading MainWindow.xaml");
         InitializeComponent();
-        Smoke.Record("Configuring window");
+        Ui.Window = this;
         if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
         {
             SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
-            // A RenderTargetBitmap excludes the compositor's window backdrop.
             if (!Smoke.Enabled) Surface.Background = null;
         }
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1040, 744));
+        AppWindow.Resize(new WinSize(1100, 800));
         Navigation.Loaded += Start;
+        Navigation.ItemInvoked += (_, e) =>
+        {
+            if (e.InvokedItemContainer is NavigationViewItem { Tag: string id }) Navigate(id);
+        };
+        AppWindow.Closing += async (_, e) =>
+        {
+            if (Smoke.Enabled || (!Core.IsStandalone && !_starting)) return;
+            e.Cancel = true;
+            if (_starting || _closing) return;
+            _closing = true;
+            try { await Ui.Call("winui:close"); }
+            catch (Exception error) { Report(error, "无法关闭应用"); }
+            finally { _closing = false; }
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -37,53 +58,133 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    private async void Start(object sender, RoutedEventArgs args)
+    internal void SetTypography(Microsoft.UI.Xaml.Media.FontFamily font, double size)
+    {
+        Navigation.FontFamily = font;
+        Navigation.FontSize = size;
+    }
+
+    internal async void StartHidden() => await StartAsync();
+
+    private async void Start(object sender, RoutedEventArgs args) => await StartAsync();
+
+    private async Task StartAsync()
     {
         Navigation.Loaded -= Start;
-        if (Smoke.Enabled)
+        if (Smoke.Enabled && Smoke.Command != "--smoke-host")
         {
+            UpdateSidebar(SidebarEntry.Defaults());
             await SmokeTestAsync(Smoke.Command == "--smoke-live");
             return;
         }
-
+        _starting = true;
+        Reload.IsEnabled = false;
+        Progress.IsActive = true;
+        Heading.Text = "正在启动";
         try
         {
-            Navigation.PaneTitle = Core.ProductName();
-            Title = $"{Navigation.PaneTitle} · 原生预览";
+            Title = Navigation.PaneTitle = Core.ProductName();
+            Smoke.Record("Starting desktop backend");
+            var initial = await Core.StartAsync(this);
+            Ui.DataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                (await Ui.Call("app:get-brand")).GetProperty("appId").GetString()!);
+            ApplyAppearance(Smoke.Enabled ? "light" : AppearancePage.ReadTheme());
+            ApplyStyle(await Ui.Call("ui-style:get"));
+            UpdateSidebar(Smoke.Enabled ? SidebarEntry.Defaults() : SidebarEntry.Read());
             _timer.Tick += async (_, _) => await RefreshAsync();
-            Navigation.SelectedItem = Navigation.MenuItems[0];
-            Navigation.SelectionChanged += async (_, e) =>
+            _starting = false;
+            if (Smoke.Enabled)
             {
-                if (e.SelectedItem is NavigationViewItem item)
-                    await NavigateAsync(item);
-            };
-            await NavigateAsync((NavigationViewItem)Navigation.SelectedItem);
+                await HostTestAsync();
+                return;
+            }
+            if (!initial.Bool("show", true)) AppWindow.Hide();
+            else if (!AppWindow.IsVisible) Activate();
+            Navigate(_items.ContainsKey("activity") ? "activity" : _items.Keys.First());
         }
         catch (Exception error)
         {
-            Report(error);
+            _starting = false;
+            Smoke.Record(error.ToString());
+            if (!AppWindow.IsVisible) Activate();
+            Progress.IsActive = false;
+            Heading.Text = "启动失败";
+            Report(error, "无法启动桌面服务");
         }
     }
 
-    private IRefreshPage ShowPage(NavigationViewItem item)
+    internal void UpdateSidebar(List<SidebarEntry> entries)
     {
-        Page page = item.Tag switch
+        Layout = entries;
+        Navigation.MenuItems.Clear();
+        Navigation.FooterMenuItems.Clear();
+        _items.Clear();
+        NavigationViewItem Make(string id)
         {
-            "overview" => new OverviewPage(),
-            "connections" => new ConnectionsPage(),
-            "policies" => new PoliciesPage(),
-            "rules" => new RulesPage(),
-            _ => throw new InvalidOperationException("找不到此页面。")
-        };
-        Heading.Text = item.Content.ToString();
-        Problem.IsOpen = false;
+            var route = Route.Find(id);
+            var item = new NavigationViewItem { Content = route.Title, Tag = route.Id, Icon = new FontIcon { Glyph = route.Glyph } };
+            _items.Add(id, item);
+            return item;
+        }
+        foreach (var group in entries.Where(i => i.Visible).GroupBy(i => i.Group))
+        {
+            if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = group.Key });
+            foreach (var entry in group) Navigation.MenuItems.Add(Make(entry.Id));
+        }
+        Navigation.FooterMenuItems.Add(Make("more"));
+        Navigation.SelectedItem = _items.GetValueOrDefault(_current ?? "overview") ?? _items["more"];
+    }
+
+    internal void Receive(string message)
+    {
+        if (_closed) return;
+        if (message == "hide")
+        {
+            _timer.Stop();
+            AppWindow.Hide();
+            return;
+        }
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
+        AppWindow.Show();
+        Activate();
+        if (message == "restore-failed")
+            Report(new InvalidOperationException("系统网络设置未能恢复，应用已保持运行。请检查系统代理和 TUN 后重试。"), "退出已取消");
+        else if (message.StartsWith('/')) Navigate(message);
+        else if (_page is not NativePage { AutoRefresh: false }) _ = RefreshAsync();
+    }
+
+    internal async void Navigate(string route)
+    {
+        var id = route.TrimStart('/').Split('?', '#')[0];
+        if (id == "config") id = "profiles";
+        if (id == _current || _starting || _closed) return;
+        if (!_items.ContainsKey(id) && _current != null) _history.Push(_current);
+        else _history.Clear();
+        await NavigateAsync(id);
+    }
+
+    private async void BackClicked(object sender, RoutedEventArgs args)
+    {
+        if (_history.TryPop(out var id)) await NavigateAsync(id);
+    }
+
+    private IRefreshPage ShowPage(string id)
+    {
+        var route = Route.Find(id);
+        var page = route.Create();
+        _current = id;
+        Navigation.SelectedItem = _items.GetValueOrDefault(id) ?? _items["more"];
+        Heading.Text = route.Title;
+        Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Problem.IsOpen = ActionProblem.IsOpen = false;
         Status.Text = "";
         Host.Children.Clear();
         Host.Children.Add(page);
         return (IRefreshPage)page;
     }
 
-    private async Task NavigateAsync(NavigationViewItem item)
+    private async Task NavigateAsync(string id)
     {
         _timer.Stop();
         _request?.Cancel();
@@ -91,18 +192,19 @@ public sealed partial class MainWindow : Window
         _page = null;
         try
         {
-            _page = ShowPage(item);
+            _page = ShowPage(id);
             await RefreshAsync();
         }
-        catch (Exception error)
-        {
-            Report(error);
-        }
+        catch (Exception error) { Report(error); }
     }
 
-    private async void ReloadClicked(object sender, RoutedEventArgs args) => await RefreshAsync();
+    private async void ReloadClicked(object sender, RoutedEventArgs args)
+    {
+        ActionProblem.IsOpen = false;
+        await RefreshAsync();
+    }
 
-    private async Task RefreshAsync()
+    internal async Task RefreshAsync()
     {
         if (_closed || _request != null || _page == null) return;
         _timer.Stop();
@@ -128,21 +230,24 @@ public sealed partial class MainWindow : Window
                 _request = null;
                 Reload.IsEnabled = true;
                 Progress.IsActive = false;
-                // Schedule after completion. A slow controller cannot pile up requests.
-                var seconds = Problem.IsOpen ? 10 : _page is RulesPage ? 15 : _page is PoliciesPage ? 5 : 2;
-                _timer.Interval = TimeSpan.FromSeconds(seconds);
-                _timer.Start();
+                if (AppWindow.IsVisible && _page is not NativePage { AutoRefresh: false })
+                {
+                    var seconds = Problem.IsOpen ? 10 : _page is RulesPage ? 15 : _page is PoliciesPage ? 5 : 2;
+                    _timer.Interval = TimeSpan.FromSeconds(seconds);
+                    _timer.Start();
+                }
             }
         }
     }
 
-    private void Report(Exception error)
+    internal void Report(Exception error, string? title = null)
     {
-        Status.Text = "未更新";
-        Problem.Title = error is CoreException { Code: "NOT_FOUND" } ? "还没有内核配置" : "无法获取运行状态";
-        Problem.Message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
-            ? "原生组件缺失或架构不匹配，请完整解压对应架构的预览包。"
+        var bar = title == null ? Problem : ActionProblem;
+        if (title == null) Status.Text = "未更新";
+        bar.Title = title ?? (error is CoreException { Code: "NOT_FOUND" } ? "还没有内核配置" : "无法获取运行状态");
+        bar.Message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
+            ? "原生组件缺失或架构不匹配，请重新安装对应架构的版本。"
             : error.Message;
-        Problem.IsOpen = true;
+        bar.IsOpen = true;
     }
 }

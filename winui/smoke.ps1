@@ -1,11 +1,12 @@
 #Requires -Version 7.4
-param([string] $EvidenceDirectory)
+param([string] $EvidenceDirectory, [switch] $HostOnly, [string] $DesktopPath)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $root = Split-Path -Parent $PSScriptRoot
-$desktop = Join-Path $root 'out/winui/x64/Desktop.exe'
+$brand = Get-Content -LiteralPath (Join-Path $root 'brand.config.json') -Raw | ConvertFrom-Json
+$desktop = if ($DesktopPath) { $DesktopPath } else { Join-Path $root "out/winui/x64/$($brand.executableName).exe" }
 
 function Stop-SmokeProcess([Diagnostics.Process]$Process) {
     try {
@@ -19,14 +20,17 @@ function Stop-SmokeProcess([Diagnostics.Process]$Process) {
 }
 
 function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
-    Write-Host "Running Desktop.exe $Mode"
+    Write-Host "Running $($brand.executableName).exe $Mode"
     $resultFile = Join-Path $DataDir 'smoke-result.txt'
     $app = Start-Process -FilePath $desktop -WorkingDirectory (Split-Path -Parent $desktop) -ArgumentList $Mode -PassThru -Environment @{
         APPDATA = $DataDir
         DESKTOP_SMOKE_RESULT = $resultFile
     }
     try {
-        if (-not $app.WaitForExit(90000)) { throw "$Mode timed out after 90 seconds" }
+        if (-not $app.WaitForExit(150000)) {
+            $lastStep = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'before startup' }
+            throw "$Mode timed out during $lastStep"
+        }
         $result = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'Missing smoke result' }
         if ($app.ExitCode -ne 0 -or $result -cne 'ok') {
             $reason = $result -replace '[a-f0-9]{64}', '[redacted]'
@@ -35,7 +39,7 @@ function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
                 Get-ChildItem (Split-Path -Parent $desktop) -Recurse -Include *.pri, *.xbf, Microsoft.UI.Xaml.dll |
                     ForEach-Object { Write-Host $_.FullName $_.Length }
                 Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=$app.StartTime; Level=2 } -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Message -match 'Desktop\.exe' } |
+                    Where-Object { $_.Message -like "*$($brand.executableName).exe*" } |
                     ForEach-Object { Write-Host ($_.Message -replace '[a-f0-9]{64}', '[redacted]') }
             }
             throw ("{0} failed (exit 0x{1:X8})" -f $Mode, $app.ExitCode)
@@ -92,6 +96,20 @@ function Wait-Controller([Diagnostics.Process]$Core, [int]$Port, [string]$Secret
 $work = [IO.Directory]::CreateTempSubdirectory('winui smoke ')
 $core = $null
 try {
+    if ($HostOnly) {
+        if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Installed-service smoke requires a disposable GitHub-hosted Windows runner'
+        }
+        $data = $work.CreateSubdirectory('host')
+        Invoke-DesktopSmoke '--smoke-host' $data.FullName
+        $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
+        if ($shots.Count -lt 27) { throw "Expected all WinUI pages and dark theme, got $($shots.Count) images" }
+        if ($EvidenceDirectory) {
+            [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
+            $shots | Copy-Item -Destination $EvidenceDirectory
+        }
+        return
+    }
     Invoke-DesktopSmoke '--smoke-test' ($work.CreateSubdirectory('empty').FullName)
 
     $exe = Get-PinnedCore $work.FullName

@@ -10,6 +10,9 @@ namespace Client.Views;
 public sealed partial class PoliciesPage : Page, IRefreshPage
 {
     private PolicyGroup[] _groups = [];
+    private readonly LocalIcon _groupIcon;
+    private readonly Dictionary<string, int> _order = new(StringComparer.Ordinal);
+    private long _nextOrderRead;
     private PolicyGroup? _active;
     private string? _preferredGroup;
     private string? _pending;
@@ -20,9 +23,33 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     public PoliciesPage()
     {
         InitializeComponent();
+        _groupIcon = new(GroupIcon);
+        if (Core.IsStandalone)
+        {
+            PolicyTools.Children.Add(Row(
+                ActionButton("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }, true),
+                ActionButton("节点测速", async () =>
+                {
+                    if (_active is not { } group || MemberList.SelectedItem is not string member)
+                        throw new InvalidOperationException("请先选择要测试的节点。");
+                    var result = await Call("mihomo:group-member-delay-test", group.Name, member);
+                    if (!IsLoaded || _active?.Name != group.Name) return;
+                    long delay = result.Int("delay");
+                    await Notice(member, delay > 0 ? $"{delay} 毫秒" : "未测得有效延迟。");
+                }),
+                ActionButton("整组测速", async () =>
+                {
+                    if (_active is not { } group) throw new InvalidOperationException("请先选择策略组。");
+                    var result = await Call("mihomo:group-delay-test", group.Name);
+                    string Describe(string name) => result.Int(name) is > 0 and var delay ? $"{delay} 毫秒" : "未测得";
+                    await LocalForms.View(this, group.Name, string.Join("\n", group.Members.Select(name => $"{name}    {Describe(name)}")));
+                }),
+                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; })));
+        }
         Unloaded += (_, _) =>
         {
             ++_refresh;
+            _groupIcon.Clear();
             var operation = _switch;
             _switch = null;
             operation?.Cancel();
@@ -38,7 +65,22 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         cancellationToken.ThrowIfCancellationRequested();
         if (request != _refresh) return;
 
-        _groups = groups;
+        if (Core.IsStandalone && (Environment.TickCount64 >= _nextOrderRead ||
+            !_groups.Select(g => g.Name).ToHashSet().SetEquals(groups.Select(g => g.Name))))
+        {
+            // The order is parsed from the profile document, not the controller.
+            // Avoid reparsing a large subscription on every five-second poll.
+            string[] names;
+            try { names = LocalForms.Strings(await Call("profiles:get-active-group-order")); }
+            catch (CoreException) { names = []; }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (request != _refresh) return;
+            _order.Clear();
+            foreach (var name in names) _order.TryAdd(name, _order.Count);
+            _nextOrderRead = Environment.TickCount64 + 60_000;
+        }
+        _groups = _order.Count == 0 ? groups :
+            groups.OrderBy(group => _order.GetValueOrDefault(group.Name, int.MaxValue)).ToArray();
         Render();
     }
 
@@ -66,18 +108,22 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (_pending is not null && (group is null || group.Name != _active?.Name ||
                 group.Type != "Selector" || _pending == group.Current || !group.Members.Contains(_pending)))
                 _pending = null;
+            bool sameGroup = _active?.Name == group?.Name;
             _active = group;
+            _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             GroupHeading.Text = $"策略组  {groups.Length}";
             ShowList(GroupList, groups.Select(g => g.Name).ToArray(), group?.Name);
             EmptyGroups.Text = _groups.Length == 0 ? "暂无策略组" : "无匹配的策略组";
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
             var selectable = group?.Type == "Selector";
-            MemberList.SelectionMode = selectable ? ListViewSelectionMode.Single : ListViewSelectionMode.None;
+            var testable = Core.IsStandalone && group != null;
+            MemberList.SelectionMode = selectable || testable ? ListViewSelectionMode.Single : ListViewSelectionMode.None;
             var search = MemberSearch.Text.Trim();
             var members = group?.Members ?? [];
             if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
-            ShowList(MemberList, members, selectable ? _pending ?? group?.Current : null);
+            ShowList(MemberList, members, selectable ? _pending ?? group?.Current :
+                testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
             MemberHeading.Text = $"节点  {members.Length}";
             GroupType.Text = group?.Type switch
             {

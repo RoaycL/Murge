@@ -1,0 +1,148 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Client.Views;
+
+internal sealed partial class ProcessesPage : NativePage
+{
+    private readonly ActiveConnections groups;
+    public override bool AutoRefresh => true;
+
+    public ProcessesPage()
+    {
+        groups = new ActiveConnections(true, "新增进程规则", AddRule);
+        Body.Children.Add(groups.View);
+    }
+
+    protected override async Task LoadAsync(CancellationToken token)
+    {
+        if (!await groups.Ready(token)) return;
+        var snapshot = await Call("mihomo:get-connections");
+        token.ThrowIfCancellationRequested();
+        groups.Update(snapshot);
+    }
+
+    private async Task AddRule(ActiveConnections.Group group)
+    {
+        static bool Valid(string value) => value.Length > 0 && value.IndexOfAny([',', '\r', '\n']) < 0;
+        var options = new Dictionary<string, string>();
+        if (Valid(group.Path)) options.Add("完整路径", $"PROCESS-PATH,{group.Path}");
+        if (Valid(group.Name)) options.Add("进程名称", $"PROCESS-NAME,{group.Name}");
+        if (options.Count == 0)
+            throw new InvalidOperationException("无法创建规则。进程名或路径为空，或包含逗号、换行符。");
+        var targets = LocalStore.Targets(await Call("local:get-state"));
+        var match = LocalForms.Choice("匹配方式", options.Keys);
+        var route = LocalForms.Choice("目标策略", targets, "DIRECT");
+        var preview = Label("");
+        void Preview() => preview.Text = $"{options[(string)match.SelectedItem]},{route.SelectedItem}";
+        match.SelectionChanged += (_, _) => Preview();
+        route.SelectionChanged += (_, _) => Preview();
+        Preview();
+        string warning = "";
+        if (!await LocalForms.Edit(this, "新增进程规则", "保存", async () =>
+        {
+            if (route.SelectedItem == null) throw new InvalidOperationException("请选择出站策略。");
+            warning = await LocalRulesPage.SaveLine(default, preview.Text);
+        }, Label("新增规则将排在本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
+            match, route, preview)) return;
+        if (warning.Length != 0) await LocalStore.Feedback(warning);
+        else await Notice("本地规则已保存并回读确认", $"{preview.Text}\n可在“规则”中的“本地规则”查看、调整顺序或删除。");
+    }
+}
+
+// Both pages aggregate the same live snapshot. Never use the display label as an action target.
+internal sealed class ActiveConnections
+{
+    internal sealed record Group(string Name, string Path, string Title, JsonElement[] Items, long Up, long Down);
+
+    private readonly TextBox search = new() { Width = 225 };
+    private readonly ComboBox order = new() { ItemsSource = new[] { "流量从高到低", "连接数从多到少", "名称顺序" }, SelectedIndex = 0 };
+    private readonly ListView list = new() { Height = 300 };
+    private readonly TextBlock status = Label("正在检查内核状态…", true);
+    private readonly StackPanel content;
+    private readonly TextBlock detail = Label("");
+    private readonly bool byProcess;
+    private Group[] groups = [], filtered = [];
+    private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
+    internal Border View { get; }
+
+    internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run)
+    {
+        this.byProcess = byProcess;
+        search.PlaceholderText = byProcess ? "筛选进程名或路径" : "筛选来源地址";
+        var button = ActionButton(action, async () =>
+        {
+            var group = Selected ?? throw new InvalidOperationException(byProcess ? "请先选择一个进程。" : "请先选择一台设备。");
+            await run(group);
+        });
+        list.SelectionChanged += (_, _) => Describe();
+        search.TextChanged += (_, _) => Filter();
+        order.SelectionChanged += (_, _) => Filter();
+        content = Stack(Row(search, order), list, detail, button);
+        content.Visibility = Visibility.Collapsed;
+        View = Card(byProcess ? "活跃进程" : "已连接设备", Row(status, ActivityPage.Link("前往概览", "/overview")), content);
+    }
+
+    internal async Task<bool> Ready(CancellationToken token)
+    {
+        var kernel = await Call("kernel:get-status");
+        token.ThrowIfCancellationRequested();
+        if (ActivityPage.Unavailable(kernel) is not { } message) return true;
+        groups = filtered = [];
+        list.ItemsSource = null;
+        content.Visibility = Visibility.Collapsed;
+        status.Text = message;
+        return false;
+    }
+
+    internal void Update(JsonElement snapshot, Func<string, string>? describeAddress = null)
+    {
+        content.Visibility = Visibility.Visible;
+        groups = snapshot.Get("connections").Rows().GroupBy(connection =>
+        {
+            var meta = connection.Get("metadata");
+            return byProcess ? (meta.Str("process").Trim(), meta.Str("processPath").Trim()) : (meta.Str("sourceIP"), "");
+        }).Select(group =>
+        {
+            var (name, path) = group.Key;
+            var title = name.Length == 0 ? (byProcess ? "未知进程" : "未知来源") : describeAddress?.Invoke(name) ?? name;
+            return new Group(name, path, title, group.ToArray(), group.Sum(c => c.Int("upload")), group.Sum(c => c.Int("download")));
+        }).ToArray();
+        Filter();
+    }
+
+    private void Filter()
+    {
+        var previous = Selected;
+        var term = search.Text.Trim();
+        var matches = groups.Where(g => g.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || g.Path.Contains(term, StringComparison.OrdinalIgnoreCase));
+        filtered = (order.SelectedIndex switch
+        {
+            1 => matches.OrderByDescending(g => g.Items.Length),
+            2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
+            _ => matches.OrderByDescending(g => g.Up + g.Down)
+        }).ToArray();
+        status.Text = $"当前 {filtered.Length} / {groups.Length} 项   ·   仅统计活跃连接的累计流量";
+        list.ItemsSource = filtered.Select(g =>
+            $"{g.Title}   ·   {g.Items.Length} 条   ↑ {Format.Bytes(g.Up)}   ↓ {Format.Bytes(g.Down)}").ToArray();
+        list.SelectedIndex = previous == null ? -1 : Array.FindIndex(filtered, g => g.Name == previous.Name && g.Path == previous.Path);
+        Describe();
+    }
+
+    private void Describe()
+    {
+        if (Selected is not { } group)
+        {
+            detail.Text = filtered.Length == 0 ? "暂无匹配的连接。" : "选择一项查看连接详情。";
+            return;
+        }
+        var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();
+        var types = metadata.Select(m => m.Str("type")).Where(t => t.Length > 0).Distinct();
+        var peers = metadata.Select(m => m.Str(byProcess ? "sourceIP" : "process")).Where(p => p.Length > 0).Distinct().Take(6);
+        var hosts = metadata.Select(m => m.Str("host") is { Length: > 0 } host ? host : m.Str("destinationIP"))
+            .Where(h => h.Length > 0).GroupBy(h => h).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
+        detail.Text = $"{group.Title}   {group.Path}\n入站  {string.Join("、", types)}\n" +
+            $"{(byProcess ? "来源" : "进程")}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}";
+    }
+}

@@ -1,0 +1,132 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Client.Views;
+
+internal sealed partial class LogsPage : NativePage
+{
+    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块", Width = 220 };
+    private readonly ComboBox level = new()
+    {
+        ItemsSource = new[] { "全部级别", "调试", "信息", "警告", "错误" }, SelectedIndex = 0
+    };
+    private readonly CheckBox pause = new() { Content = "暂停刷新" };
+    private readonly TextBlock count = Label("", true);
+    private readonly TextBlock detail = Label("");
+    private readonly ListView list = new() { Height = 340 };
+    private readonly List<(string Level, string Text)> lines = [];
+    private readonly Button clear, source;
+    private bool app, switching;
+    private string[] visible = [];
+    private long cursor, generation;
+
+    public override bool AutoRefresh => !app && !switching && pause.IsChecked != true;
+
+    public LogsPage()
+    {
+        detail.IsTextSelectionEnabled = true;
+        list.SelectionChanged += (_, _) =>
+        {
+            if (list.SelectedItem is string text) detail.Text = text;
+        };
+        level.SelectionChanged += (_, _) => Filter();
+        search.TextChanged += (_, _) => Filter();
+        pause.Unchecked += async (_, _) =>
+        {
+            if (IsLoaded) await Ui.Window.RefreshAsync();
+        };
+        source = ActionButton("查看应用日志", async () =>
+        {
+            switching = true;
+            try { await LoadSource(!app, CancellationToken.None); }
+            finally
+            {
+                switching = false;
+                if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
+            }
+        });
+        clear = ActionButton("清空内核日志", async () =>
+        {
+            if (!await Confirm("清空内核日志", "只清空内存中的内核日志，不会删除磁盘文件。")) return;
+            var seq = (await Call("mihomo:clear-logs")).GetInt64();
+            if (app) return;
+            generation++;
+            cursor = seq;
+            lines.Clear();
+            detail.Text = "";
+            Filter();
+        });
+        Body.Children.Add(Card("日志浏览", Row(source, level, search, pause), count, list, detail,
+            Row(clear, ActionButton("导出筛选结果", async () =>
+            {
+                if (visible.Length == 0)
+                    throw new InvalidOperationException("没有可导出的日志。");
+                await Save(await Call("logs:save-text", $"logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+                    string.Join(Environment.NewLine, visible)));
+            }))));
+        Body.Children.Add(Card("排查问题", Label("日志包包含近期日志和诊断信息。发送给他人之前请检查内容。", true),
+            Row(ActionButton("打开日志目录", () => Call("logs:open-folder")),
+                ActionButton("导出日志包", async () => await Save(await Call("logs:export-bundle"))),
+                ActionButton("导出诊断报告", ExportDiagnostics))));
+    }
+
+    protected override Task LoadAsync(CancellationToken token) =>
+        switching || (!app && pause.IsChecked == true) ? Task.CompletedTask : LoadSource(app, token);
+
+    private async Task LoadSource(bool next, CancellationToken token)
+    {
+        var version = ++generation;
+        var after = next == app ? cursor : 0;
+        var snapshot = next ? await Call("logs:read-app") : await Call("mihomo:logs-snapshot", after);
+        if (token.IsCancellationRequested || version != generation || (switching && !IsLoaded)) return;
+        if (!next && !app && after > 0 && snapshot.Int("lastSeq") == after) return;
+        if (next || app != next)
+        {
+            lines.Clear();
+            detail.Text = "";
+        }
+        app = next;
+        source.Content = app ? "查看内核日志" : "查看应用日志";
+        clear.Visibility = pause.Visibility = app ? Visibility.Collapsed : Visibility.Visible;
+        cursor = snapshot.Int("lastSeq");
+        foreach (var row in snapshot.Get("entries").Rows())
+        {
+            var severity = row.Str("type", row.Str("level", "info")).ToLowerInvariant() switch
+            {
+                "warn" => "warning",
+                "fatal" => "error",
+                var other => other
+            };
+            var time = row.Str("time", $"#{row.Int("seq")}");
+            if (DateTimeOffset.TryParse(time, out var parsed)) time = parsed.ToLocalTime().ToString("MM-dd HH:mm:ss");
+            var module = app ? $"[{row.Str("module")}] " : "";
+            lines.Add((severity, $"{time}   {severity.ToUpperInvariant()}   {module}{row.Str("payload", row.Str("message"))}"));
+        }
+        if (!app && lines.Count > 2000) lines.RemoveRange(0, lines.Count - 2000);
+        Filter();
+    }
+
+    private void Filter()
+    {
+        string[] levels = ["", "debug", "info", "warning", "error"];
+        var selected = levels[Math.Max(0, level.SelectedIndex)];
+        var term = search.Text.Trim();
+        visible = lines.Where(l => (selected == "" || selected == l.Level)
+            && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
+        count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {visible.Length} / {lines.Count} 条   ·   最新在前";
+        if (!visible.Contains(detail.Text)) detail.Text = "";
+        list.ItemsSource = visible;
+    }
+
+    internal static async Task ExportDiagnostics()
+    {
+        var report = await Call("diagnostics:collect");
+        var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+        await Save(await Call("logs:save-text", $"diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.json", json));
+    }
+
+    private static async Task Save(JsonElement result)
+    {
+        if (result.Bool("saved")) await Notice("文件已导出", result.Str("path"));
+    }
+}

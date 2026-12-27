@@ -1,0 +1,93 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
+
+namespace Client.Views;
+
+// Only the selected detail needs an icon. Keep slow lookups off the list refresh
+// path and never give an untrusted URL to the platform's image loader.
+internal sealed class LocalIcon(Image view)
+{
+    private readonly Dictionary<(string, string), ImageSource?> _icons = [];
+    private (string, string) _current = ("", "");
+    private int _revision;
+
+    public void Clear() => Show("");
+
+    public async void Show(string source, string group = "")
+    {
+        var key = (group, source);
+        if (_current == key) return;
+        _current = key;
+        var revision = ++_revision;
+        view.Visibility = Visibility.Collapsed;
+        view.Source = null;
+        if (source.Length == 0 || !Core.IsStandalone) return;
+        void Display(ImageSource? icon)
+        {
+            if (revision != _revision || icon == null) return;
+            view.Source = icon;
+            view.Visibility = Visibility.Visible;
+        }
+        if (_icons.TryGetValue(key, out var previous))
+        {
+            Display(previous);
+            return;
+        }
+        ImageSource? result = null;
+        try
+        {
+            await Task.Delay(180);
+            if (revision != _revision) return;
+            if (group.Length == 0)
+            {
+                if (!source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+                result = await Decode((await Call("app:get-process-icon", source)).GetString());
+            }
+            else if (source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                result = await Decode(source);
+            else
+            {
+                var name = "policy:" + group;
+                var cached = (await Call("app:get-cached-icon", name, null, false)).GetString();
+                result = await Decode(cached);
+                Display(result);
+                if (revision != _revision) return;
+                if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    var fresh = (await Call("app:get-cached-icon", name, source, true)).GetString();
+                    if (fresh != cached) result = await Decode(fresh) ?? result;
+                }
+            }
+        }
+        catch (Exception) { /* Icons are optional. Retain the cached image if available. */ }
+        if (_icons.Count >= 32) _icons.Remove(_icons.Keys.First());
+        _icons[key] = result;
+        Display(result);
+    }
+
+    private static async Task<ImageSource?> Decode(string? data)
+    {
+        if (data is not { Length: > 0 and <= 700000 } || !data.StartsWith("data:image/")) return null;
+        var comma = data.IndexOf(',');
+        if (comma < 0 || !data[..comma].EndsWith(";base64", StringComparison.OrdinalIgnoreCase)) return null;
+        using var stream = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(stream))
+        {
+            writer.WriteBytes(Convert.FromBase64String(data[(comma + 1)..]));
+            await writer.StoreAsync();
+            writer.DetachStream();
+        }
+        stream.Seek(0);
+        if (data.StartsWith("data:image/svg+xml", StringComparison.OrdinalIgnoreCase))
+        {
+            var svg = new SvgImageSource { RasterizePixelWidth = 48, RasterizePixelHeight = 48 };
+            return await svg.SetSourceAsync(stream) == SvgImageSourceLoadStatus.Success ? svg : null;
+        }
+        var image = new BitmapImage { DecodePixelWidth = 48 };
+        await image.SetSourceAsync(stream);
+        return image;
+    }
+}

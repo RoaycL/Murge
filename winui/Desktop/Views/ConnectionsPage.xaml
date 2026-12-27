@@ -24,6 +24,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <StackPanel>
+            <ContentControl x:Name="ConnectionTools" />
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -112,8 +113,10 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"
-                               Text="连接详情" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" Text="连接详情" />
+                        <ContentControl x:Name="AddRule" />
+                    </StackPanel>
                     <Button x:Name="CloseConnection" Grid.Column="1" Content="关闭连接" Click="CloseClicked" />
                     <Button Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" Click="CollapseClicked"
                             AutomationProperties.Name="收起详情" ToolTipService.ToolTip="收起详情">
@@ -139,7 +142,15 @@
                         <TextBlock Grid.Row="1" Text="地址" Style="{StaticResource ColumnLabel}" />
                         <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Address}" Style="{StaticResource DetailValue}" />
                         <TextBlock Grid.Row="2" Text="进程与网络" Style="{StaticResource ColumnLabel}" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding ProcessInfo}" Style="{StaticResource DetailValue}" />
+                        <Grid Grid.Row="2" Grid.Column="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Image x:Name="ProcessIcon" Visibility="Collapsed" Width="20" Height="20" Margin="0,0,8,0" />
+                            <TextBlock Grid.Column="1" Text="{Binding ProcessInfo}" Style="{StaticResource DetailValue}"
+                                       VerticalAlignment="Center" />
+                        </Grid>
                         <TextBlock Grid.Row="3" Text="命中规则" Style="{StaticResource ColumnLabel}" />
                         <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Rule}" Style="{StaticResource DetailValue}" />
                         <TextBlock Grid.Row="4" Text="策略链" Style="{StaticResource ColumnLabel}" />

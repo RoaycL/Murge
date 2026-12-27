@@ -8,6 +8,8 @@ public partial class App : Application
 
     public App()
     {
+        if (Environment.GetCommandLineArgs().Skip(1).Contains("--restore-system-proxy"))
+            Environment.Exit(Core.Installer());
         if (Smoke.Enabled)
         {
             Smoke.Record("Loading App.xaml");
@@ -24,7 +26,10 @@ public partial class App : Application
             Smoke.Record("Creating main window");
             _window = new MainWindow();
             Smoke.Record("Activating main window");
-            _window.Activate();
+            if (!Smoke.Enabled && Environment.GetCommandLineArgs().Skip(1).Contains("--hidden"))
+                _window.StartHidden();
+            else
+                _window.Activate();
         }
         catch (Exception error)
         {

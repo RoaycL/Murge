@@ -243,6 +243,7 @@ internal sealed partial class ActivityPage
         var occupied = new HashSet<int>();
         int slot = 0;
         var visible = order.Where(id => !id.StartsWith('-')).ToArray();
+        diagnose.Visibility = visible.Contains("latency") ? Visibility.Collapsed : Visibility.Visible;
         foreach (var id in visible)
         {
             while (occupied.Contains(slot)) slot++;

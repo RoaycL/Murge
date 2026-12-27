@@ -85,12 +85,13 @@ internal sealed partial class ProfilesPage : NativePage
         var elapsed = DateTimeOffset.UtcNow - timestamp;
         var relative = elapsed.TotalMinutes switch
         {
+            < -1 => timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
             < 1 => "刚刚",
             < 60 => $"{elapsed.Minutes} 分钟前",
             < 1440 => $"{elapsed.Hours} 小时前",
             _ when elapsed.Days < 30 => $"{elapsed.Days} 天前",
-            _ when elapsed.Days < 360 => $"{elapsed.Days / 30} 个月前",
-            _ => $"{elapsed.Days / 360} 年前"
+            _ when elapsed.Days < 365 => $"{elapsed.Days / 30} 个月前",
+            _ => $"{elapsed.Days / 365} 年前"
         };
         return (relative, timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", System.Globalization.CultureInfo.InvariantCulture));
     }

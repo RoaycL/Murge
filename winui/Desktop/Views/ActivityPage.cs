@@ -24,6 +24,7 @@ internal sealed partial class ActivityPage : NativePage
     private readonly TextBlock proxyDelay = Dashboard.Heading("—");
     private readonly TextBlock dnsDelay = Dashboard.Heading("—");
     private readonly TextBlock directLatency = Label("—");
+    private readonly Button diagnose;
     private readonly TextBlock node = Caption("当前策略");
     private readonly TextBlock gateway = Dashboard.Heading("—");
     private readonly TextBlock bandwidth = Label("");
@@ -86,8 +87,9 @@ internal sealed partial class ActivityPage : NativePage
         var hide = Dashboard.Quiet("隐藏出口 IP", HideIp, "\uED1A");
         hide.IsEnabled = false;
         ip.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => hide.IsEnabled = ip.Text.Length > 0);
+        diagnose = Dashboard.Quiet("网络诊断", TestLatency);
         AddCard("tools", "网络检测", Link("DNS 查询", "/dns"),
-            Dashboard.Line(Caption("直连延迟"), directLatency),
+            Dashboard.Line(Caption("直连延迟"), Row(directLatency, diagnose)),
             Dashboard.Line(Caption("带宽"), Dashboard.Quiet("带宽测速", TestBandwidth)), bandwidth,
             Row(service, ActionButton("检测可用性", TestServices)), services,
             Row(reveal, hide), ip);

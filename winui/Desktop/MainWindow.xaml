@@ -25,6 +25,15 @@
             <Grid>
                 <Border x:Name="ContentPanel" Margin="0,8,8,8" BorderThickness="1" CornerRadius="12"
                         Background="{ThemeResource ContentPanelBrush}" BorderBrush="{ThemeResource ContentEdgeBrush}" />
+                <Button x:Name="Back" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" Click="BackClicked"
+                    Height="32" Width="32" CornerRadius="16" Padding="0" Background="{ThemeResource DesktopPopoverBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                    AutomationProperties.Name="返回" ToolTipService.ToolTip="返回 (Alt+←)">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Left" Modifiers="Menu" />
+                    </Button.KeyboardAccelerators>
+                    <BitmapIcon UriSource="ms-appx:///Assets/Icons/ChevronLeft.png" Width="18" Height="18"/>
+                </Button>
                 <Grid x:Name="PageLayout" Padding="24,50,20,16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -38,23 +47,15 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Grid>
+                        <Grid HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Button x:Name="Back" Margin="0,0,10,0" Visibility="Collapsed" Click="BackClicked"
-                                Height="32" Width="32" CornerRadius="16" Padding="0" Background="{ThemeResource DesktopPopoverBrush}"
-                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                AutomationProperties.Name="返回" ToolTipService.ToolTip="返回 (Alt+←)">
-                                <Button.KeyboardAccelerators>
-                                    <KeyboardAccelerator Key="Left" Modifiers="Menu" />
-                                </Button.KeyboardAccelerators>
-                                <BitmapIcon UriSource="ms-appx:///Assets/Icons/ChevronLeft.png" Width="18" Height="18"/>
-                            </Button>
-                            <TextBlock x:Name="Heading" Grid.Column="1" Style="{ThemeResource TitleTextBlockStyle}"
+                            <TextBlock x:Name="Heading" Style="{ThemeResource TitleTextBlockStyle}"
                                        TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
                                        FontSize="28" FontWeight="Bold" CharacterSpacing="-22" VerticalAlignment="Center"/>
+                            <Border x:Name="TitleSwitch" Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed" />
                         </Grid>
                         <Border x:Name="HeaderAccessory" Grid.Column="2" VerticalAlignment="Center" />
                         <ProgressRing Grid.Column="1" Width="18" Height="18" x:Name="Progress" IsActive="False"/>

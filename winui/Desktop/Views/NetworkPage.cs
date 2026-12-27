@@ -13,25 +13,47 @@ internal sealed partial class NetworkPage : NativePage
         var bypass = await Call("system-proxy:get-proxy-bypass");
         token.ThrowIfCancellationRequested();
         Body.Children.Clear();
-        Body.Children.Add(_runtime.View);
+        Body.Children.Add(Caption("管理 TUN 虚拟网卡、网络接管、网关模式和系统代理绕过设置。也可在概览页快速切换。"));
+        Body.Children.Add(new Border
+        {
+            Height = 1, Margin = new Thickness(0, 8, 0, 0),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        });
 
         var tun = new SettingsForm(config, this);
+        var title = Dashboard.Heading("TUN 设置");
+        title.FontSize = Ui.Scale(15);
+        Body.Children.Add(new StackPanel { Spacing = 4, Children =
+        {
+            title, Caption("设置虚拟网卡的协议栈、设备名称、最大传输单元、自动路由和 DNS 劫持。保存后在下次启用 TUN 时生效。")
+        }});
+        var protocol = tun.Pick("stack", "协议栈", ("mixed", "mixed"), ("system", "system"), ("gvisor", "gVisor"));
+        protocol.HorizontalAlignment = HorizontalAlignment.Stretch;
         var device = tun.Input("device", "设备名称");
-        device.MaxWidth = 300;
+        device.MinWidth = 0;
         device.IsSpellCheckEnabled = false;
         device.IsTextPredictionEnabled = false;
-        Body.Children.Add(Card("TUN 网卡",
-            Row(tun.Pick("stack", "协议栈", ("mixed", "混合"), ("system", "系统"), ("gvisor", "gVisor")),
-                device, tun.Number("mtu", "MTU", 576)),
-            Row(tun.Flag("autoRoute", "自动路由"), tun.Flag("strictRoute", "严格路由"),
-                tun.Flag("autoDetectInterface", "自动检测出站网卡")),
-            SettingsForm.Group("路由与 DNS",
-                Label("每行一项。路由地址支持 IPv4、IPv6 和 CIDR 网段。", true),
-                tun.Lines("routeAddress", "包含的路由地址"),
-                tun.Lines("routeExcludeAddress", "排除的路由地址"),
-                tun.Lines("dnsHijack", "TUN DNS 端点")),
-            tun.Actions("tun-config:set", "已保存网卡参数，下次启动 TUN 时生效。", "tun-config:preview",
-                inspect: SettingsForm.Inspect("tun", "TUN"))));
+        var mtu = tun.Number("mtu", "最大传输单元", 576);
+        mtu.Width = double.NaN;
+        mtu.Header = Caption("最大传输单元（576–65535）");
+        protocol.Header = Caption("协议栈");
+        device.Header = Caption("设备名称");
+        Body.Children.Add(Group("栈与设备", TileGrid(new FrameworkElement[] { protocol, device, mtu }, 168, 10)));
+        Body.Children.Add(Group("路由行为", TileGrid(new FrameworkElement[]
+        {
+            tun.Flag("autoRoute", "自动设置路由"), tun.Flag("autoDetectInterface", "自动检测出口网卡"),
+            tun.Flag("strictRoute", "严格路由")
+        }, 168, 10)));
+        Body.Children.Add(Group("DNS 劫持", tun.Lines("dnsHijack", "劫持地址（每行一个）")));
+        var routes = tun.Lines("routeAddress", "接管地址（每行一个 IP 或 CIDR）");
+        var exclusions = tun.Lines("routeExcludeAddress", "排除地址（每行一个 IP 或 CIDR）");
+        routes.PlaceholderText = "192.168.0.0/16";
+        exclusions.PlaceholderText = "10.0.0.0/8";
+        Body.Children.Add(Group("路由地址", Dashboard.Pair(routes, exclusions, 460)));
+        var actions = tun.Actions("tun-config:set", "已保存网卡参数，下次启动 TUN 时生效。", "tun-config:preview",
+            inspect: SettingsForm.Inspect("tun", "TUN"));
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        Body.Children.Add(actions);
 
         var proxy = new SettingsForm(bypass, this);
         Body.Children.Add(Card("系统代理例外",
@@ -40,12 +62,26 @@ internal sealed partial class NetworkPage : NativePage
             proxy.Lines("customEntries", "例外地址（每行一项）"),
             proxy.Actions("system-proxy:set-proxy-bypass", "已保存系统代理例外。", "system-proxy:preview-proxy-bypass")));
 
+        Body.Children.Add(_runtime.View);
         await _runtime.RefreshAsync(token);
         var addresses = (await Call("app:list-local-addresses")).Rows()
             .Where(a => a.Bool("lan")).Select(a => $"{a.Str("name")} · {a.Str("address")}").ToArray();
         var state = await Call("lan-gateway:get-state");
         token.ThrowIfCancellationRequested();
-        Body.Children.Add(GatewayCard(state, addresses));
+        Body.Children.Insert(Body.Children.Count - 1, GatewayCard(state, addresses));
+    }
+
+    private static TextBlock Caption(string text) => new()
+    {
+        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
+    };
+
+    private static Border Group(string title, FrameworkElement fields)
+    {
+        var card = Card("", new StackPanel { Spacing = 5, Children = { Caption(title), fields } });
+        card.CornerRadius = new CornerRadius(10);
+        card.Padding = new Thickness(12, 8, 12, 12);
+        return card;
     }
 
     private static Border GatewayCard(JsonElement initial, string[] addresses)

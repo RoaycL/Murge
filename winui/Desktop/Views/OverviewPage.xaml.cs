@@ -151,7 +151,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
             new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap }
         }};
-        FrameworkElement control = restore is null ? toggle : restore;
+        FrameworkElement control = restore is null || state.Enabled ? toggle : restore;
         var header = Dashboard.Line(description, control);
         control.VerticalAlignment = description.VerticalAlignment = VerticalAlignment.Top;
         var action = Dashboard.Quiet($"打开{title}设置", () => { Navigate(route); return Task.CompletedTask; });
@@ -182,7 +182,9 @@ internal sealed class RuntimePanel(bool showSettings = false)
         if (!string.IsNullOrWhiteSpace(state.Detail)) ToolTipService.SetToolTip(text, state.Detail);
         Grid.SetColumn(text, 1);
         details.Children.Add(text);
-        var footer = Dashboard.Line(details, action);
+        // After a failed restore the coordinator accepts both a fresh enable
+        // and another restore. Keep both recovery paths available.
+        var footer = Dashboard.Line(details, restore != null && state.Enabled ? Row(restore, action) : action);
         footer.MinHeight = 22;
         var layout = new Grid { RowSpacing = 8 };
         layout.RowDefinitions.Add(new RowDefinition());
@@ -235,19 +237,28 @@ internal sealed class RuntimePanel(bool showSettings = false)
         bool hasTun = tunActive && gateway.Get("tunPresent").ValueKind != JsonValueKind.False;
         bool supported = gateway.Str("mode") != "unsupported";
         string error = gateway.Str("error");
+        // The service forwards on physical LAN adapters with a gateway, not
+        // necessarily the first private address (which may belong to a VM).
+        var interfaces = gateway.Get("interfaces").Rows().ToArray();
+        bool service = gateway.Str("mode") == "service";
+        var forwarded = interfaces.Where(i => i.Str("role") == "lan" && i.Bool("forwarding"))
+            .Select(i => i.Str("name")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string gatewayHost = service
+            ? addresses.FirstOrDefault(a => forwarded.Contains(a.Str("name"))).Str("address") : host;
         string status = !supported ? "当前平台不支持网关模式" :
             !tunSupported ? "当前平台不支持 TUN" :
             forwarding && error.Length > 0 ? $"网关状态异常 · {error}" :
             !forwarding ? (tunActive ? "未启用" : "未启用 · 需同时开启 TUN 模式") :
             !hasTun ? "已启用 · 等待 TUN 模式开启" :
             unverified ? "TUN 已启用 · 连通性未确认" :
-            host.Length == 0 ? "TUN 已启用 · 未检测到局域网地址" : $"网关地址 {host}";
-        var adapters = gateway.Get("interfaces").Rows().Select(i =>
+            service && forwarded.Count == 0 ? "已启用 · 尚未检测到转发中的局域网网卡" :
+            gatewayHost.Length == 0 ? "TUN 已启用 · 未确认网关地址" : $"网关地址 {gatewayHost}";
+        var adapters = interfaces.Select(i =>
             $"{i.Str("name")} · {(i.Bool("forwarding") ? "已开启转发" : "未开启转发")}");
         var route = gateway.Get("enabled").ValueKind is not (JsonValueKind.True or JsonValueKind.False)
             ? Unavailable(gateway)
             : new SwitchState(forwarding, supported && (tunSupported || forwarding), status,
-                supported && tunSupported && forwarding && hasTun && !unverified && host.Length > 0 && error.Length == 0,
+                supported && tunSupported && forwarding && hasTun && !unverified && gatewayHost.Length > 0 && error.Length == 0,
                 string.Join(Environment.NewLine, adapters.Prepend(error)).Trim());
         return new Extras(lan, route, Enhancement(data[3]), Enhancement(data[4]));
 
@@ -363,10 +374,11 @@ internal sealed class RuntimePanel(bool showSettings = false)
             "/network", () => Execute(proxyOwned ? "system-proxy:disable" : "system-proxy:enable",
                 proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null));
         string tunStatus = !tunSupported ? "当前平台不支持 TUN（需打包后的 Windows 版本）"
+            : tunPhase == "configured" && tun.Str("errorMessage").Length > 0 ? "TUN 未启用 · 网络设置已还原"
             : unverified ? "TUN 已启用（连通性未确认）" : Phase(tunPhase);
         var tunCard = SwitchCard("TUN 模式", "虚拟网卡接管全部流量，由系统服务负责运行。",
-            new SwitchState(tunOn, tunSupported && (tunOn || ready && tunPhase is "configured" or "failed"),
-                tunStatus, tunOn && !unverified, tun.Str("conflictDetail")),
+            new SwitchState(tunOn, tunSupported && (tunOn || ready && tunPhase is ("configured" or "failed" or "restore-failed")),
+                tunStatus, tunOn && !unverified, tun.Str("conflictDetail", tun.Str("errorMessage"))),
             "/network", () => Execute(tunOn ? "tun:disable" : "tun:enable", null),
             tunSupported && tunPhase is ("conflict" or "restore-failed" or "starting" or "restoring")
                 ? Command("还原 TUN", "tun:disable", true) : null);
@@ -437,6 +449,14 @@ internal sealed class RuntimePanel(bool showSettings = false)
                 "lan-gateway:set-enabled" => await SetGateway((bool)args[0]!),
                 _ => await Call(channel, args)
             };
+            if (channel is "tun:enable" or "tun:disable" or "system-proxy:enable" or "system-proxy:disable")
+            {
+                // A successful IPC call can return a rollback or conflict.
+                string phase = result.Str("phase");
+                if (phase is "failed" or "restore-failed" or "conflict" ||
+                    channel == "tun:enable" && phase == "configured" && result.Str("errorMessage").Length > 0)
+                    throw new InvalidOperationException(result.Str("conflictDetail", result.Str("errorMessage", Phase(phase))));
+            }
             if (channel is "core-recovery:retry" or "core-recovery:repair")
             {
                 var service = result.Get("service");

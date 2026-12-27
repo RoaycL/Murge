@@ -38,7 +38,7 @@ internal sealed partial class ProvidersPage : NativePage
 
     internal sealed class Filters
     {
-        internal int Type;
+        internal string Type = "全部";
         internal bool Pending;
         internal bool Updating;
     }
@@ -93,11 +93,26 @@ internal sealed partial class ProvidersPage : NativePage
         }
         token.ThrowIfCancellationRequested();
 
-        var filter = Choice("类型", remoteOnly ? new[] { "全部", "代理集合", "规则集合", "模块", "脚本" } :
-            new[] { "全部", "代理集合", "规则集合" });
-        filter.MinWidth = 142;
-        filter.SelectedIndex = filters.Type;
-        var pending = new CheckBox { Content = "仅未就绪", IsChecked = filters.Pending, VerticalAlignment = VerticalAlignment.Bottom };
+        var categories = new List<string> { "全部", "代理集合", "规则集合" };
+        if (remoteOnly)
+        {
+            if (entries.Any(e => e.Kind == "module") || filters.Type == "模块") categories.Add("模块");
+            if (entries.Any(e => e.Kind == "script") || filters.Type == "脚本") categories.Add("脚本");
+        }
+        var filter = new SelectorBar();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(filter, "资源类型");
+        foreach (var category in categories)
+        {
+            int total = category == "全部" ? entries.Count : entries.Count(e => e.Label == category);
+            filter.Items.Add(new SelectorBarItem { Text = $"{category}  {total}", Tag = category });
+        }
+        filter.SelectedItem = filter.Items.FirstOrDefault(i => (string)i.Tag == filters.Type) ?? filter.Items[0];
+        var pending = new ToggleSwitch
+        {
+            OnContent = "", OffContent = "", Width = 40, MinWidth = 0, IsOn = filters.Pending,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pending, "仅显示未就绪");
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
         var controls = new ContentControl { Content = root, HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -106,8 +121,7 @@ internal sealed partial class ProvidersPage : NativePage
         foreach (var warning in warnings) root.Children.Add(Label(warning, true));
 
         IEnumerable<Entry> Filtered() => entries.Where(e =>
-            (filter.SelectedIndex == 0 || e.Label == (string)filter.SelectedItem) &&
-            (pending.IsChecked != true || !e.Ready));
+            (filters.Type == "全部" || e.Label == filters.Type) && (!filters.Pending || !e.Ready));
 
         async Task Update(IEnumerable<Entry> selected)
         {
@@ -184,23 +198,32 @@ internal sealed partial class ProvidersPage : NativePage
         var scope = Label("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。", true);
         void Render()
         {
+            filters.Type = filter.SelectedItem?.Tag as string ?? "全部";
+            filters.Pending = pending.IsOn;
             var rows = Filtered().ToArray();
-            filters.Type = filter.SelectedIndex;
-            filters.Pending = pending.IsChecked == true;
             int count = rows.Count(e => e.Remote);
-            update.Content = $"更新远程资源（{count}）";
+            update.Content = filters.Type == "全部" && !filters.Pending ? "全部更新" : $"更新所选范围（{count}）";
             update.IsEnabled = count > 0;
             scope.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            list.Content = Browse(rows, "搜索资源",
-                e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail, "没有符合条件的资源。");
+            if (rows.Length == 0)
+            {
+                var empty = Label(entries.Count == 0 && warnings.Count == 0 ? "当前配置没有可显示的资源。" : "没有符合条件的资源。", true);
+                empty.TextAlignment = TextAlignment.Center;
+                empty.Margin = new Thickness(0, 14, 0, 14);
+                list.Content = Stack(Dashboard.Columns(Label("类型", true), Label("名称", true), Label("最后更新", true),
+                    Label("数量", true), Label("状态", true)), empty);
+            }
+            else list.Content = Browse(rows, "搜索资源",
+                e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail);
         }
         filter.SelectionChanged += (_, _) => Render();
-        pending.Click += (_, _) => Render();
+        pending.Toggled += (_, _) => Render();
         Render();
-        root.Children.Add(Row(filter, pending, update));
+        root.Children.Add(Dashboard.Line(filter, Row(Label("仅显示未就绪", true), pending, update),
+            stackBelow: categories.Count > 3 ? 850 : 620));
         root.Children.Add(scope);
         root.Children.Add(progress);
         root.Children.Add(list);
-        return Card(remoteOnly ? "远程资源" : "内核集合", controls);
+        return Card(remoteOnly ? "" : "内核集合", controls);
     }
 }

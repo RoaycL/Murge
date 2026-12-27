@@ -235,9 +235,10 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         ContentPanel.Visibility = id is "activity" or "overview" or "profiles"
             ? Visibility.Collapsed : Visibility.Visible;
         Navigation.SelectedItem = _items.GetValueOrDefault(id) ?? _items["more"];
-        Heading.Text = route.Title;
-        ToolTipService.SetToolTip(Heading, route.Title);
+        Heading.Text = route.PageTitle;
+        ToolTipService.SetToolTip(Heading, route.PageTitle);
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ArrangeNavigation();
         Problem.IsOpen = ActionProblem.IsOpen = false;
         SetHeaderAccessory(null);
         UpdateRefreshHint("");
@@ -312,7 +313,10 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 
     internal void SetHeaderAccessory(FrameworkElement? element, bool keepRefresh = false)
     {
-        HeaderAccessory.Child = element;
+        bool nextToTitle = element is ToggleSwitch;
+        TitleSwitch.Child = nextToTitle ? element : null;
+        TitleSwitch.Visibility = nextToTitle ? Visibility.Visible : Visibility.Collapsed;
+        HeaderAccessory.Child = nextToTitle ? null : element;
         Reload.Visibility = element == null || keepRefresh ? Visibility.Visible : Visibility.Collapsed;
     }
 

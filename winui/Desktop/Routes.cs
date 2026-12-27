@@ -18,6 +18,12 @@ internal static class AppIcons
 
 internal sealed record Route(string Id, string Title, string Icon, Func<Page> Create, string Group = "", bool Hidden = false)
 {
+    internal string PageTitle => Id switch
+    {
+        "devices" => "已发现设备", "mitm" => "HTTPS 解密", "rewrite" => "重写 & 映射",
+        "dns" => "DNS", "dns-sniffer" => "DNS 与嗅探", "kernel-settings" => "内核", _ => Title
+    };
+
     internal static readonly Route[] All =
     [
         new("activity", "活动", "Activity", () => new ActivityPage(), "客户端"),
@@ -127,9 +133,13 @@ internal sealed partial class MorePage : NativePage
 
         Body.Children.Clear();
         Body.Spacing = 22;
+        Body.Children.Add(new Border
+        {
+            Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        });
         Body.Children.Add(Menu(settings));
-        Section("常用工具", tools.Select(Route.Find));
         if (hidden.Length != 0) Section("已从侧边栏隐藏", hidden);
+        Section("常用工具", tools.Select(Route.Find));
         Body.Children.Add(Row(ActionButton("退出应用", () => Call("winui:quit"))));
         return Task.CompletedTask;
     }

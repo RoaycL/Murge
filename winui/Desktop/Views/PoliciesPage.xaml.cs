@@ -35,6 +35,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         InitializeComponent();
         _groupIcon = new(GroupIcon);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
+        Drawer.PaneClosing += (_, _) => ++_probe;
         Drawer.PaneClosed += (_, _) =>
         {
             if (Drawer.IsPaneOpen) return;
@@ -56,8 +57,12 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 {
                     if (_active is not { } group || MemberList.SelectedItem is not string member)
                         throw new InvalidOperationException("请先选择要测试的节点。");
-                    var text = await Probe(group.Name, member);
-                    if (IsLoaded && _active?.Name == group.Name && MemberList.SelectedItem as string == member)
+                    int revision = _probe;
+                    string text;
+                    try { text = await Probe(group.Name, member); }
+                    catch (CoreException) when (revision != _probe) { return; }
+                    if (revision == _probe && Drawer.IsPaneOpen && IsLoaded &&
+                        _active?.Name == group.Name && MemberList.SelectedItem as string == member)
                         await Notice("节点测速", $"{member}\n{text}");
                 }),
                 ActionButton("整组测速", ProbeGroup), progress));
@@ -88,7 +93,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 try
                 {
                     await Task.WhenAll(Enumerable.Range(0, Math.Min(8, results.Length)).Select(_ => Worker()));
-                    if (revision == _probe) await LocalForms.View(this, group.Name, string.Join("\n", results));
+                    if (revision == _probe && Drawer.IsPaneOpen && IsLoaded)
+                        await LocalForms.View(this, group.Name, string.Join("\n", results));
                 }
                 finally { progress.Text = ""; }
             }

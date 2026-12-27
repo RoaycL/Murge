@@ -1,11 +1,14 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
 
 namespace Client.Views;
 
 internal sealed partial class AboutPage : NativePage
 {
-    private readonly TextBlock status = Label("");
+    private readonly TextBlock status = Caption("");
     private readonly TextBlock notes = Label("", true);
     private readonly Button check, download, install, beta;
     private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
@@ -25,9 +28,42 @@ internal sealed partial class AboutPage : NativePage
                 await Update("updates:install");
         }, true);
         beta = ActionButton("包括 Beta 版本", () => Update("app-settings:set"));
-        actions.Content = Row(check, download, install, beta);
+        actions.Content = Row(beta, check, download, install);
         status.Text = "正在读取更新状态…";
         notes.Visibility = Visibility.Collapsed;
+    }
+
+    private static TextBlock Caption(string text) => new()
+    {
+        Text = text, TextWrapping = TextWrapping.Wrap, Style = StyleFor("ColumnLabel"),
+        FontSize = Ui.Scale(11), IsTextSelectionEnabled = true
+    };
+
+    // Same 64-unit mark as BrandMark.vue, drawn at native DPI.
+    private static Viewbox BrandMark()
+    {
+        var white = new SolidColorBrush(Microsoft.UI.Colors.White);
+        var ink = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 17, 18, 22));
+        static Polyline Stroke(Brush color, double width, params Point[] points)
+        {
+            var line = new Polyline
+            {
+                Stroke = color, StrokeThickness = width, StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                Points = new PointCollection()
+            };
+            foreach (var point in points) line.Points.Add(point);
+            return line;
+        }
+        var canvas = new Canvas { Width = 64, Height = 64, Children =
+        {
+            new Border { Width = 60, Height = 60, Margin = new Thickness(2), CornerRadius = new CornerRadius(14), Background = white },
+            Stroke(ink, 13, new(15, 48), new(15, 18), new(16, 15), new(19, 14), new(22, 15),
+                new(32, 25), new(42, 15), new(45, 14), new(48, 15), new(49, 18), new(49, 48)),
+            Stroke(white, 9, new(22, 35), new(29, 42), new(32, 43.5), new(35, 42), new(43, 35)),
+            Stroke(ink, 7, new(29.5, 47), new(39.5, 38))
+        }};
+        return new Viewbox { Width = 38, Height = 38, Child = canvas };
     }
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -39,19 +75,39 @@ internal sealed partial class AboutPage : NativePage
             var brand = await Call("app:get-brand");
             var info = await Call("app:get-info");
             token.ThrowIfCancellationRequested();
-            var links = Row();
-            foreach (var (key, title) in new[] { ("repositoryUrl", "项目主页"), ("supportUrl", "反馈问题") })
-                if (Uri.TryCreate(brand.Str(key), UriKind.Absolute, out var url) && url.Scheme == "https")
-                    links.Children.Add(new HyperlinkButton { Content = title, NavigateUri = url });
             var platform = info.Str("platform") == "win32" ? "Windows" : info.Str("platform");
-            Body.Children.Add(Card(brand.Str("productName"), Label("基于 mihomo 内核的桌面网络客户端。"),
-                Label($"版本 {info.Str("version")}   ·   {platform} {info.Str("arch")}", true), links));
-            Body.Children.Add(Card("应用更新", Label("当前使用 WinUI 3 预览版。更新通道中的安装包可能使用原版界面。", true),
-                status, actions, notes));
-            Body.Children.Add(Card("故障诊断", Label("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。", true),
-                Row(ActionButton("导出诊断报告", LogsPage.ExportDiagnostics),
+            var name = Dashboard.Heading(brand.Str("productName"));
+            name.FontSize = Ui.Scale(20);
+            var identity = Card("", new StackPanel { Spacing = 4, Children =
+            {
+                Row(BrandMark(), name), Caption($"版本 {info.Str("version")} · {platform} / {info.Str("arch")}")
+            }});
+            identity.Padding = new Thickness(18, 20, 18, 24);
+            Body.Children.Add(identity);
+
+            var updates = new StackPanel { Spacing = 6, Children =
+            {
+                Dashboard.Heading("检查并安装更新"),
+                Caption("当前使用 WinUI 3 预览版。更新通道中的安装包可能使用原版界面。"), status
+            }};
+            Body.Children.Add(Card("更新", Dashboard.Line(updates, actions, stackBelow: 560), notes));
+
+            var links = Row();
+            if (Uri.TryCreate(brand.Str("supportUrl"), UriKind.Absolute, out var support) && support.Scheme == "https")
+                links.Children.Add(new HyperlinkButton { Content = "反馈问题", NavigateUri = support });
+            if (Uri.TryCreate(brand.Str("repositoryUrl"), UriKind.Absolute, out var repo) && repo.Scheme == "https")
+            {
+                var open = new HyperlinkButton { Content = "打开", NavigateUri = repo };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "打开源代码仓库");
+                links.Children.Add(open);
+                var project = new StackPanel { Spacing = 4, Children = { Dashboard.Heading("源代码仓库"), Caption(repo.AbsoluteUri) } };
+                Body.Children.Add(Card("支持", Dashboard.Line(project, links, stackBelow: 420)));
+            }
+            else if (links.Children.Count > 0) Body.Children.Add(Card("支持", links));
+            Body.Children.Add(Card("诊断", Caption("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。"),
+                Row(ActionButton("导出诊断报告", LogsPage.ExportDiagnostics, true),
                     ActionButton("打开日志目录", () => Call("logs:open-folder")))));
-            Body.Children.Add(Label(brand.Str("copyright"), true));
+            Body.Children.Add(Caption(brand.Str("copyright")));
         }
         var settings = await Call("app-settings:get");
         var state = await Call("updates:get-state");

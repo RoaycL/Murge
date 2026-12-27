@@ -9,7 +9,7 @@ namespace Client.Views;
 
 internal sealed partial class LogsPage : NativePage
 {
-    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块 (Ctrl+F)", IsSpellCheckEnabled = false };
+    private readonly TextBox search = new() { PlaceholderText = "筛选日志", IsSpellCheckEnabled = false };
     private readonly ComboBox level = new()
     {
         ItemsSource = new[] { "全部级别", "调试", "信息", "警告", "错误" }, SelectedIndex = 0
@@ -17,25 +17,82 @@ internal sealed partial class LogsPage : NativePage
     private readonly CheckBox pause = new() { Content = "暂停刷新" };
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
-    private readonly ListView list = new()
+    private readonly ListView list = new() { Height = 240, Padding = new Thickness(0) };
+    private sealed record Entry(string Time, string Level, string Module, string Message)
     {
-        MaxHeight = 240, ItemTemplate = (DataTemplate)Application.Current.Resources["LogRow"]
-    };
-    private readonly List<(string Level, string Module, string Text)> lines = [];
+        public string Text { get; } = $"{Time}   {Level.ToUpperInvariant()}   {Message}";
+    }
+    private readonly List<Entry> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
     private readonly ContentControl clear = new(), export = new();
     private bool app, switching;
-    private string[] visible = [];
+    private Entry[] visible = [];
     private long cursor, generation;
 
     public override bool AutoRefresh => !app && !switching && pause.IsChecked != true;
 
+    private static Brush Ink(string key) =>
+        Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
+            ? brush : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+
+    // Only construct cells for realized ListView rows. The source strings remain
+    // usable as full-text selections when a long message wraps or is truncated.
+    private void ShowEntry(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || (uint)args.ItemIndex >= visible.Length) return;
+        var entry = visible[args.ItemIndex];
+        var item = args.ItemContainer;
+        item.MinHeight = 29;
+        item.Padding = new Thickness(0);
+        item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        AutomationProperties.SetName(item, entry.Text);
+        var row = new Grid
+        {
+            Padding = new Thickness(10, 6, 10, 6), ColumnSpacing = 8,
+            BorderBrush = Ink("DividerStrokeColorDefaultBrush"), BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Scale(entry.Time.StartsWith('#') ? 58 : 128)) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Scale(55)) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        var time = new TextBlock
+        {
+            Text = entry.Time, FontSize = Ui.Scale(11), Foreground = Ink("TextFillColorSecondaryBrush"),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var severity = new TextBlock
+        {
+            Text = entry.Level.ToUpperInvariant(), FontSize = Ui.Scale(10),
+            Foreground = Ink(entry.Level switch
+            {
+                "error" => "SystemFillColorCriticalBrush",
+                "warning" => "SystemFillColorCautionBrush",
+                "info" => "AccentTextFillColorPrimaryBrush",
+                _ => "TextFillColorSecondaryBrush"
+            })
+        };
+        var message = new TextBlock
+        {
+            Text = entry.Message, FontFamily = detail.FontFamily, FontSize = Ui.Scale(11),
+            TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        Grid.SetColumn(severity, 1);
+        Grid.SetColumn(message, 2);
+        row.Children.Add(time);
+        row.Children.Add(severity);
+        row.Children.Add(message);
+        item.Content = row;
+        args.Handled = true;
+    }
+
     public LogsPage()
     {
-        detail.Visibility = Visibility.Collapsed;
+        var details = new ScrollViewer { Content = detail, MaxHeight = 112, Visibility = Visibility.Collapsed };
         detail.FontFamily = new FontFamily("Consolas");
         detail.FontSize = Ui.Scale(12);
+        count.FontSize = Ui.Scale(11);
+        list.ContainerContentChanging += ShowEntry;
         AutomationProperties.SetName(search, "筛选消息或模块");
+        ToolTipService.SetToolTip(search, "筛选消息或模块 (Ctrl+F)");
         AutomationProperties.SetName(level, "日志级别");
         AutomationProperties.SetName(modules, "日志模块");
         AutomationProperties.SetName(list, "日志列表");
@@ -50,17 +107,19 @@ internal sealed partial class LogsPage : NativePage
         list.SelectionChanged += (_, _) =>
         {
             detail.Text = list.SelectedItem as string ?? "";
-            detail.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            details.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
         level.SelectionChanged += (_, _) => Filter();
         modules.SelectionChanged += (_, _) => Filter();
         search.TextChanged += (_, _) => Filter();
+        pause.Checked += (_, _) => Filter();
         pause.Unchecked += async (_, _) =>
         {
+            Filter();
             if (IsLoaded) await Ui.Window.RefreshAsync();
         };
-        var core = new SelectorBarItem { Text = "内核日志" };
-        var application = new SelectorBarItem { Text = "应用日志" };
+        var core = new SelectorBarItem { Text = "内核" };
+        var application = new SelectorBarItem { Text = "应用" };
         var source = new SelectorBar { Items = { core, application }, SelectedItem = core };
         AutomationProperties.SetName(source, "日志来源");
         source.SelectionChanged += async (_, _) =>
@@ -78,7 +137,7 @@ internal sealed partial class LogsPage : NativePage
                 if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
             }
         };
-        clear.Content = ActionButton("清空内核日志", async () =>
+        clear.Content = ActionButton("清空", async () =>
         {
             if (!await Confirm("清空内核日志", "只清空内存中的内核日志，不会删除磁盘文件。")) return;
             var seq = (await Call("mihomo:clear-logs")).GetInt64();
@@ -89,25 +148,61 @@ internal sealed partial class LogsPage : NativePage
             detail.Text = "";
             Filter();
         });
-        export.Content = ActionButton("导出筛选结果", async () =>
+        export.Content = ActionButton("导出", async () =>
         {
             if (visible.Length == 0) throw new InvalidOperationException("没有可导出的日志。");
             await Save(await Call("logs:save-text", $"logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
-                string.Join(Environment.NewLine, visible)));
+                string.Join(Environment.NewLine, visible.Select(line => line.Text))));
         });
+        ToolTipService.SetToolTip(clear, "清空内核日志");
+        ToolTipService.SetToolTip(export, "导出筛选结果");
         Filter();
-        Body.Children.Add(Dashboard.Line(source, Row(clear, export), stackBelow: 520));
-        var hint = Label("日志包包含近期日志和诊断信息。发送前请检查内容。", true);
+        var header = Dashboard.Line(count, Row(source, clear, export), stackBelow: 455);
+        var hint = Label("日志包含诊断信息，发送前请检查。", true);
         hint.FontSize = Ui.Scale(11);
-        var help = Stack(Dashboard.Heading("排查问题"), hint);
-        help.Spacing = 4;
-        var actions = Row(ActionButton("打开日志目录", () => Call("logs:open-folder")),
-            ActionButton("导出诊断报告", ExportDiagnostics),
-            ActionButton("导出日志包", async () => await Save(await Call("logs:export-bundle")), true));
-        Body.Children.Add(Card("", Dashboard.Line(help, actions, stackBelow: 610)));
+        var title = Dashboard.Heading("问题排查");
+        title.FontSize = Ui.Scale(12);
+        var actions = Row(Tool("日志文件夹", new FontIcon { Glyph = "\uE8B7", FontSize = 13 }, () => Call("logs:open-folder")),
+            Tool("导出诊断", AppIcons.Create("Cpu", 13), ExportDiagnostics),
+            Tool("导出日志包", new FontIcon { Glyph = "\uE896", FontSize = 13 },
+                async () => await Save(await Call("logs:export-bundle")), true));
+        var help = Card("", Dashboard.Line(Row(title, hint), actions, stackBelow: 486));
+        help.Padding = new Thickness(12, 7, 8, 7);
+        help.CornerRadius = new CornerRadius(10);
+        help.SizeChanged += (_, e) => hint.Visibility = e.NewSize.Width < Ui.Scale(645) ? Visibility.Collapsed : Visibility.Visible;
         level.MinWidth = Ui.Scale(112);
-        Body.Children.Add(Dashboard.Line(search, Row(modules, level, pause), stackBelow: 520));
-        Body.Children.Add(Card("", count, list, detail));
+        var controls = Stack(header, help, Dashboard.Line(search, Row(modules, level, pause), stackBelow: 520));
+        controls.Spacing = Body.Spacing = 12;
+        var table = new Border { Child = list, Style = StyleFor("PanelCard"), CornerRadius = new CornerRadius(10), Padding = new Thickness(0) };
+        Body.Children.Add(controls);
+        Body.Children.Add(table);
+        Body.Children.Add(details);
+        void FitTable()
+        {
+            double extra = details.Visibility == Visibility.Visible ? details.ActualHeight + Body.Spacing : 0;
+            list.Height = Math.Max(140, ActualHeight - controls.ActualHeight - Body.Spacing - Body.Padding.Bottom - extra - 2);
+        }
+        SizeChanged += (_, _) => FitTable();
+        controls.SizeChanged += (_, _) => FitTable();
+        details.SizeChanged += (_, _) => FitTable();
+        details.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => FitTable());
+    }
+
+    private static Button Tool(string title, IconElement icon, Func<Task> action, bool accent = false)
+    {
+        var button = Dashboard.Quiet(title, action);
+        AutomationProperties.SetName(button, title);
+        button.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 5,
+            Children = { icon, new TextBlock { Text = title, FontSize = Ui.Scale(11) } }
+        };
+        button.Padding = new Thickness(9, 4, 9, 4);
+        button.MinHeight = 26;
+        button.BorderThickness = new Thickness(1);
+        button.BorderBrush = Ink(accent ? "AccentFillColorDefaultBrush" : "DividerStrokeColorDefaultBrush");
+        if (accent) button.Foreground = Ink("AccentTextFillColorPrimaryBrush");
+        return button;
     }
 
     protected override Task LoadAsync(CancellationToken token) =>
@@ -140,10 +235,13 @@ internal sealed partial class LogsPage : NativePage
                 "fatal" => "error",
                 var other => other
             };
-            var time = row.Str("time", $"#{row.Int("seq")}");
-            if (DateTimeOffset.TryParse(time, out var parsed)) time = parsed.ToLocalTime().ToString("MM-dd HH:mm:ss");
+            // The kernel buffer adds a sequence number but does not stamp capture times.
+            var time = row.Str("time");
+            if (DateTimeOffset.TryParse(time, out var parsed)) time = parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+            else if (row.Get("seq").ValueKind == JsonValueKind.Number) time = $"#{row.Int("seq")}";
+            else if (time.Length == 0) time = "—";
             var module = app ? $"[{row.Str("module")}] " : "";
-            lines.Add((severity, row.Str("module"), $"{time}   {severity.ToUpperInvariant()}   {module}{row.Str("payload", row.Str("message"))}"));
+            lines.Add(new Entry(time, severity, row.Str("module"), module + row.Str("payload", row.Str("message"))));
         }
         if (!app && lines.Count > 2000) lines.RemoveRange(0, lines.Count - 2000);
         Filter();
@@ -158,18 +256,17 @@ internal sealed partial class LogsPage : NativePage
         var prior = visible;
         visible = lines.Where(l => (selected == "" || selected == l.Level)
             && (module == null || module == l.Module)
-            && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
-        var summary = lines.Count == 0 ? "暂无日志" : visible.Length == 0 ? "没有匹配的日志，请调整筛选条件" :
-            $"{visible.Length} / {lines.Count} 条   ·   最新在前   ·   选中查看全文";
-        count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {summary}";
+            && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Reverse().ToArray();
+        var summary = lines.Count == 0 ? "暂无日志" : visible.Length == 0 ? "没有匹配的日志" :
+            visible.Length == lines.Count ? $"{visible.Length} 条" : $"{visible.Length} / {lines.Count} 条";
+        count.Text = $"{(app ? "应用日志" : pause.IsChecked == true ? "已暂停" : "内核日志")} · {summary}";
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;
-        list.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (prior.SequenceEqual(visible)) return;
         var previous = list.SelectedItem as string;
-        list.ItemsSource = visible;
-        if (previous != null && visible.Contains(previous)) list.SelectedItem = previous;
-        detail.Visibility = list.SelectedItem == null ? Visibility.Collapsed : Visibility.Visible;
+        var items = visible.Select(entry => entry.Text).ToArray();
+        list.ItemsSource = items;
+        if (previous != null && items.Contains(previous)) list.SelectedItem = previous;
     }
 
     internal static async Task ExportDiagnostics()

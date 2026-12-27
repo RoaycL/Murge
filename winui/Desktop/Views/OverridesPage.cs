@@ -20,7 +20,7 @@ internal sealed partial class OverridesPage : NativePage
         var items = snapshot.Get("items").Rows().OrderBy(o => o.Int("order")).ToArray();
         var validate = ActionButton("校验", ValidateOverrides);
         var preview = ActionButton("预演", Preview);
-        validate.IsEnabled = preview.IsEnabled = items.Length > 0;
+        // Both operations also work on the active profile without any overrides.
         if (items.Length == 0) _search = "";
         var search = new TextBox { PlaceholderText = "搜索名称、作用范围或类型", Text = _search };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索覆写");
@@ -91,13 +91,21 @@ internal sealed partial class OverridesPage : NativePage
         search.TextChanged += (_, _) => Render();
         Render();
         Body.Children.Clear();
-        Body.Children.Add(Label("覆写按顺序合入配置。可全局生效，也可仅绑定到一份配置。", true));
-        Body.Children.Add(Card("", Dashboard.Line(Row(Dashboard.Heading("配置覆写", true), count),
-            ActionButton("新增覆写", () => Editor(default, profiles), true)), search, list, Row(validate, preview)));
+        Body.Children.Add(Label("按顺序在配置启动前应用 YAML、脚本与资源覆写。", true));
+        Body.Children.Add(new Border
+        {
+            Height = 1, Margin = new Thickness(0, 18, 0, 0),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        });
+        Body.Children.Add(Dashboard.Line(Stack(Dashboard.Heading("配置覆写"),
+            Label("在订阅配置之上叠加自定义规则、分组或 DNS。可全局生效，也可仅绑定到一份配置。", true)),
+            ActionButton("＋ 新增", () => Editor(default, profiles), true)));
+        if (items.Length > 0) Body.Children.Add(Stack(search, count, list));
+        var actions = Row(validate, preview);
         if (last.ValueKind == JsonValueKind.Object)
         {
             int savedCount = last.Get("snapshot").Rows().Count();
-            var restore = ActionButton("恢复此版本", async () =>
+            var restore = ActionButton("回滚到最后可用", async () =>
             {
                 if (!await Confirm("恢复上次可用的覆写", "当前覆写列表将由上一次校验通过的版本替换。")) return;
                 var current = await Call("overrides:last-known-good");
@@ -106,9 +114,12 @@ internal sealed partial class OverridesPage : NativePage
                 await Write("overrides:reset-to-last-good");
             });
             restore.IsEnabled = items.Length > 0 || savedCount > 0;
-            Body.Children.Add(Card("", Dashboard.Line(Stack(Dashboard.Heading("上次可用的覆写", true),
-                Label($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项", true)), restore)));
+            var hint = $"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项";
+            ToolTipService.SetToolTip(restore, hint);
+            Body.Children.Add(Dashboard.Line(actions, restore));
+            if (restore.IsEnabled) Body.Children.Add(Label($"上次可用的覆写   ·   {hint}", true));
         }
+        else Body.Children.Add(actions);
     }
 
     private async Task Write(string channel, params object?[] args)

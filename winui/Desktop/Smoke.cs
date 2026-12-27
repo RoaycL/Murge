@@ -213,13 +213,30 @@ public sealed partial class MainWindow
                                 Host.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                                 throw new InvalidOperationException("Rules search is missing from the page header.");
                         }
+                        else if (page is Views.ProcessesPage or Views.DevicesPage)
+                        {
+                            if (HeaderAccessory.Child is not Panel { IsLoaded: true, ActualWidth: > 0 } tools ||
+                                !tools.Children.OfType<ComboBox>().Any())
+                                throw new InvalidOperationException("The sort controls are missing from the header.");
+                        }
                         else if (page is not Views.ProfilesPage && HeaderAccessory.Child != null)
                             throw new InvalidOperationException("Header action remained after navigation.");
-                        if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
+                        if (page is Views.MitmStatusPage)
+                        {
+                            if (TitleSwitch.Child is not ToggleSwitch { IsLoaded: true, ActualWidth: > 0 })
+                                throw new InvalidOperationException("The page switch is missing from its title.");
+                        }
+                        else if (TitleSwitch.Child != null)
+                            throw new InvalidOperationException("A previous page left its switch in the title.");
+                        if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.PageTitle)
                             throw new InvalidOperationException("The current theme or page header was not applied.");
                         var expectedBack = _items.ContainsKey(route.Id) ? Visibility.Collapsed : Visibility.Visible;
                         if (Back.Visibility != expectedBack)
                             throw new InvalidOperationException("Back control does not match page history.");
+                        if (expectedBack == Visibility.Visible &&
+                            Back.TransformToVisual(Surface).TransformPoint(new(0, Back.ActualHeight)).Y >
+                            Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
+                            throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
                         if (page is Views.PoliciesPage policy)
                         {

@@ -74,17 +74,6 @@ public sealed partial class MainWindow
         {
             DragRegion.Visibility = Visibility.Collapsed;
         }
-        void ArrangeNavigation()
-        {
-            bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
-            Navigation.IsPaneToggleButtonVisible = compact;
-            UpdateNavigationMargins();
-            PaneSpace.Height = compact ? 0 : _customTitle ? 54 : 26;
-            PageLayout.Padding = compact
-                ? new Thickness(16, _customTitle ? 42 : 16, 12, 8)
-                : new Thickness(25, _customTitle ? 45 : 24, 22, 16);
-            DragRegion.Margin = new Thickness(compact ? 56 : 0, 0, 0, 0);
-        }
         Navigation.DisplayModeChanged += (_, _) => ArrangeNavigation();
         Navigation.Loaded += (_, _) => ArrangeNavigation();
         Surface.ActualThemeChanged += (_, _) => UpdateMaterials();
@@ -101,6 +90,22 @@ public sealed partial class MainWindow
                 UpdateMaterials();
         };
         UpdateMaterials();
+    }
+
+    private void ArrangeNavigation()
+    {
+        bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
+        bool back = Back.Visibility == Visibility.Visible;
+        Navigation.IsPaneToggleButtonVisible = compact;
+        UpdateNavigationMargins();
+        PaneSpace.Height = compact ? 0 : _customTitle ? 54 : 26;
+        PageLayout.Padding = compact
+            ? new Thickness(16, _customTitle || back ? 42 : 16, 12, 8)
+            : new Thickness(25, _customTitle || back ? 45 : 24, 22, 16);
+        // Keep the native title bar's drag region clear of the back and menu buttons.
+        Back.Margin = compact ? new Thickness(16, 6, 0, 0) : new Thickness(25, 14, 0, 0);
+        double start = compact ? Navigation.CompactPaneLength : Navigation.OpenPaneLength;
+        DragRegion.Margin = new Thickness(back ? start + 64 : compact ? 56 : 0, 0, 0, 0);
     }
 
     internal void SetAppearance(DesktopAppearance appearance)

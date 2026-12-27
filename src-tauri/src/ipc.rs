@@ -44,11 +44,7 @@ use crate::lifecycle::runtime_update_guard;
 /// The one command the webview is allowed to call. Everything else —
 /// filesystem, registry, the privileged named pipe — stays in Rust.
 #[tauri::command]
-pub async fn desktop_ipc(
-    webview: tauri::Webview,
-    channel: String,
-    payload: Value,
-) -> IpcResult {
+pub async fn desktop_ipc(webview: tauri::Webview, channel: String, payload: Value) -> IpcResult {
     // The tray popup is a menu surface only; it never reaches the gateway.
     if webview.label() == crate::tray_popup::POPUP_LABEL {
         return Err(IpcError::internal(
@@ -93,14 +89,7 @@ pub async fn dispatch_from_app(
         if !payload.as_array().is_some_and(Vec::is_empty) {
             return Err(IpcError::invalid_argument(format!("{channel} 不接受参数")));
         }
-        return crate::core_recovery::dispatch(
-            app,
-            &channel,
-            &kernel,
-            &system_proxy,
-            &tun,
-        )
-        .await;
+        return crate::core_recovery::dispatch(app, &channel, &kernel, &system_proxy, &tun).await;
     }
     let startup_inner = startup.inner();
     dispatch(

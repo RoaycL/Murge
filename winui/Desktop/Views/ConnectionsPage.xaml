@@ -4,14 +4,6 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Unloaded="PageUnloaded">
     <Page.Resources>
-        <Style x:Key="ColumnLabel" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
-            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-        <Style x:Key="Cell" TargetType="TextBlock">
-            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
         <Style x:Key="DetailValue" TargetType="TextBlock">
             <Setter Property="IsTextSelectionEnabled" Value="True" />
             <Setter Property="TextWrapping" Value="Wrap" />
@@ -37,9 +29,7 @@
             <InfoBar x:Name="ActionError" Severity="Error" IsOpen="False" />
         </StackPanel>
 
-        <Border Grid.Row="1" CornerRadius="8" BorderThickness="1"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+        <Border Grid.Row="1" Style="{StaticResource PanelCard}" Padding="0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />

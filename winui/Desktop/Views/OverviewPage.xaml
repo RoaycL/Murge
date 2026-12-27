@@ -12,11 +12,11 @@
         </Style>
     </Page.Resources>
     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="20" Padding="0,0,12,20">
+        <StackPanel Spacing="16" Padding="0,0,12,20">
             <StackPanel x:Name="RuntimeArea" Visibility="Collapsed" />
-            <StackPanel Spacing="8">
-                <TextBlock Text="流量与连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border Style="{StaticResource PanelCard}">
+            <Border Style="{StaticResource PanelCard}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="流量与连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <Grid ColumnSpacing="20" RowSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -51,11 +51,11 @@
                             <TextBlock x:Name="MemoryValue" Text="—" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Grid>
-                </Border>
-            </StackPanel>
-            <StackPanel Spacing="8">
-                <TextBlock Text="内核运行设置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                <Border Style="{StaticResource PanelCard}">
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PanelCard}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="内核运行设置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <Grid ColumnSpacing="16" RowSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -79,8 +79,8 @@
                         <TextBlock Grid.Row="4" Text="控制器端口" />
                         <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ControllerValue" Style="{StaticResource ValueStyle}" Text="—" />
                     </Grid>
-                </Border>
-            </StackPanel>
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </Page>

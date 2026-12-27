@@ -176,14 +176,14 @@ internal sealed partial class ActivityPage
         var heading = Label($"{(days ? "每日" : "每小时")}总流量   ·   峰值 {Format.Bytes(peak)}", true);
         if (peak == 0) return Stack(heading, Label("暂无流量记录。"));
         var grid = new Grid { Height = 92, ColumnSpacing = 3 };
-        var brush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var style = StyleFor("UsageBar");
         string Time(int i) => DateTimeOffset.FromUnixTimeMilliseconds(bounds[i]).ToLocalTime().ToString(days ? "MM-dd" : "MM-dd HH:mm");
         for (int i = 0; i < samples.Length; i++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             var bar = new Border
             {
-                Background = brush, VerticalAlignment = VerticalAlignment.Bottom, CornerRadius = new CornerRadius(2),
+                Style = style,
                 Height = samples[i] == 0 ? 0 : Math.Max(1, 92d * samples[i] / peak)
             };
             string summary = $"{Time(i)}   ·   {Format.Bytes(samples[i])}";

@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
             if (!Smoke.Enabled) Surface.Background = null;
         }
-        AppWindow.Resize(new WinSize(1100, 800));
+        SizeToDisplay();
         Navigation.Loaded += Start;
         Navigation.ItemInvoked += (_, e) =>
         {
@@ -57,6 +57,33 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             _request?.Cancel();
         };
     }
+
+    private void SizeToDisplay()
+    {
+        if (Smoke.Enabled)
+        {
+            AppWindow.Resize(new WinSize(1100, 800));
+            return;
+        }
+        var monitor = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        if (monitor == null) return;
+        var area = monitor.WorkArea;
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var scale = dpi == 0 ? 1d : dpi / 96d;
+        int width = Math.Min(area.Width, (int)Math.Round(1100 * scale));
+        int height = Math.Min(area.Height, (int)Math.Round(800 * scale));
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = Math.Min(width, (int)Math.Round(720 * scale));
+            presenter.PreferredMinimumHeight = Math.Min(height, (int)Math.Round(540 * scale));
+        }
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+            area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    private static extern uint GetDpiForWindow(IntPtr window);
 
     internal void SetTypography(Microsoft.UI.Xaml.Media.FontFamily font, double size)
     {
@@ -86,7 +113,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             Title = Navigation.PaneTitle = Core.ProductName();
             Smoke.Record("Starting desktop backend");
             var initial = await Core.StartAsync(this);
-            Ui.DataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Ui.DataDirectory = Path.Combine(Smoke.Enabled ? Environment.GetEnvironmentVariable("APPDATA")! :
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 (await Ui.Call("app:get-brand")).GetProperty("appId").GetString()!);
             ApplyAppearance(Smoke.Enabled ? "light" : AppearancePage.ReadTheme());
             ApplyStyle(await Ui.Call("ui-style:get"));
@@ -106,6 +134,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         {
             _starting = false;
             Smoke.Record(error.ToString());
+            if (Smoke.Enabled)
+            {
+                Environment.ExitCode = 1;
+                if (Core.IsStandalone) await Ui.Call("winui:quit");
+                else Close();
+                return;
+            }
             if (!AppWindow.IsVisible) Activate();
             Progress.IsActive = false;
             Heading.Text = "启动失败";

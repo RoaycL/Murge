@@ -29,7 +29,7 @@ function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
     try {
         if (-not $app.WaitForExit(150000)) {
             $lastStep = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'before startup' }
-            throw "$Mode timed out during $lastStep"
+            throw "$Mode timed out during $($lastStep -replace '[a-f0-9]{64}', '[redacted]')"
         }
         $result = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'Missing smoke result' }
         if ($app.ExitCode -ne 0 -or $result -cne 'ok') {
@@ -103,7 +103,7 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        if ($shots.Count -lt 27) { throw "Expected all WinUI pages and dark theme, got $($shots.Count) images" }
+        if ($shots.Count -ne 52) { throw "Expected all 26 WinUI pages in both themes, got $($shots.Count) images" }
         if ($EvidenceDirectory) {
             [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
             $shots | Copy-Item -Destination $EvidenceDirectory

@@ -40,6 +40,13 @@ internal static class Ui
             "dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+        if (!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported()) return;
+        Window.AppWindow.TitleBar.PreferredTheme = theme switch
+        {
+            "light" => Microsoft.UI.Windowing.TitleBarTheme.Light,
+            "dark" => Microsoft.UI.Windowing.TitleBarTheme.Dark,
+            _ => Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode
+        };
     }
 
     internal static FontFamily DisplayFont(string value)
@@ -90,7 +97,7 @@ internal static class Ui
     public static IEnumerable<JsonElement> Rows(this JsonElement array) =>
         array.ValueKind == JsonValueKind.Array ? array.EnumerateArray() : Enumerable.Empty<JsonElement>();
 
-    private static Style StyleFor(string key) => (Style)Application.Current.Resources[key];
+    internal static Style StyleFor(string key) => (Style)Application.Current.Resources[key];
 
     public static Border Card(string title, params UIElement[] children)
     {

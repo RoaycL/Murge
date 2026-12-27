@@ -220,8 +220,50 @@ internal sealed partial class LocalRulesPage : NativePage
             warning = await SaveLine(default, Rule());
         }, Label("新增规则将排在本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
             scope, target, preview)) return;
-        if (warning.Length != 0) await LocalStore.Feedback(warning);
-        else await Notice("本地规则已保存并回读确认", $"{preview.Text}\n可在“规则”中的“本地规则”查看、调整顺序或删除。");
+        if (warning.Length != 0)
+        {
+            await LocalStore.Feedback(warning);
+            return;
+        }
+        string result;
+        try
+        {
+            result = await CheckRuntime(preview.Text);
+        }
+        catch (Exception error)
+        {
+            result = $"尚未确认内核是否加载。{error.Message}";
+        }
+        await Notice("本地规则已保存", $"{preview.Text}\n{result}\n已建立的连接保留原策略。可在“规则 → 本地规则”调整顺序。");
+    }
+
+    internal static async Task<string> CheckRuntime(string line)
+    {
+        var (fields, index) = SplitRule(line);
+        var type = fields[0].Replace("-", "");
+        var target = fields[index];
+        var rules = await Core.RulesAsync(default);
+        var match = rules.FirstOrDefault(r => r.Type.Replace("-", "").Equals(type, StringComparison.OrdinalIgnoreCase)
+            && r.Payload.Equals(fields[1], StringComparison.OrdinalIgnoreCase) && r.Proxy == target);
+        if (match == null) return "当前内核没有这条规则。请检查策略是否可用，并在重载配置后核对。";
+        var config = await Call("mihomo:get-config");
+        var position = $"内核已加载，顺序为第 {match.Index} 条。";
+        if (!config.Str("mode").Equals("rule", StringComparison.OrdinalIgnoreCase))
+            return position + "当前未使用规则模式，切换到规则模式后才会按规则分流。";
+        if (!type.Equals("DOMAIN", StringComparison.OrdinalIgnoreCase)) return position;
+        var host = fields[1];
+        var earlier = rules.TakeWhile(r => r.Index < match.Index).FirstOrDefault(r =>
+            r.Type.ToUpperInvariant() switch
+            {
+                "DOMAIN" => host.Equals(r.Payload, StringComparison.OrdinalIgnoreCase),
+                "DOMAINSUFFIX" => host.Equals(r.Payload, StringComparison.OrdinalIgnoreCase)
+                    || host.EndsWith("." + r.Payload, StringComparison.OrdinalIgnoreCase),
+                "DOMAINKEYWORD" => host.Contains(r.Payload, StringComparison.OrdinalIgnoreCase),
+                "MATCH" => true,
+                _ => false
+            });
+        return earlier == null ? position :
+            position + $"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。";
     }
 
     internal static async Task EditRuntime(FrameworkElement owner, RuleRow row)

@@ -65,7 +65,7 @@ public sealed partial class MainWindow
                     status = await Ui.Call("kernel:start");
             }
             if (status.Str("phase") != "running")
-                throw new InvalidOperationException($"Kernel {status.Str("phase")}: {status.Str("errorMessage")}");
+                throw new InvalidOperationException($"Kernel {status.Str("phase")}: {status.Str("lastError")}");
             stage = "import and activate a local configuration";
             Smoke.Record(stage);
             await Ui.Call("profiles:import", new
@@ -86,22 +86,23 @@ public sealed partial class MainWindow
             Smoke.Record(stage);
             await Core.SelectAsync("Smoke", "REJECT", default);
             await Core.SelectAsync("Smoke", "DIRECT", default);
-            foreach (var route in Route.All)
+            foreach (var theme in new[] { "light", "dark" })
             {
-                stage = $"render {route.Id}";
-                Smoke.Record(stage);
-                var page = ShowPage(route.Id);
-                await page.RefreshAsync(default);
-                await Task.Yield();
-                Surface.UpdateLayout();
-                await CaptureAsync(Smoke.ScreenshotPath(route.Id));
+                ApplyAppearance(theme);
+                var suffixName = theme == "dark" ? "-dark" : "";
+                foreach (var route in Route.All)
+                {
+                    stage = $"render {route.Id} ({theme})";
+                    Smoke.Record(stage);
+                    var page = ShowPage(route.Id);
+                    await page.RefreshAsync(default);
+                    await Task.Delay(150);
+                    Surface.UpdateLayout();
+                    if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
+                        throw new InvalidOperationException("The current theme or page header was not applied.");
+                    await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                }
             }
-            stage = "dark theme";
-            Smoke.Record(stage);
-            ApplyAppearance("dark");
-            await ShowPage("overview").RefreshAsync(default);
-            Surface.UpdateLayout();
-            await CaptureAsync(Smoke.ScreenshotPath("overview-dark"));
             Smoke.Record("ok");
         }
         catch (Exception error)

@@ -23,8 +23,8 @@ internal sealed partial class ActivityPage
 
     private StackPanel RateChart()
     {
-        upLine.Stroke = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
-        downLine.Stroke = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        upLine.Style = StyleFor("UploadLine");
+        downLine.Style = StyleFor("DownloadLine");
         plot.Children.Add(upLine);
         plot.Children.Add(downLine);
         plot.SizeChanged += (_, _) => Plot();

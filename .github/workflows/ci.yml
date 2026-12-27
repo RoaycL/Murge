@@ -101,7 +101,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: node scripts/ci-prepare.mjs
       - if: runner.os == 'Linux'
-        run: cargo test --locked --manifest-path desktop-core/Cargo.toml -- --include-ignored
+        run: |
+          export TMPDIR="$MURGE_TEST_TEMP" TMP="$MURGE_TEST_TEMP" TEMP="$MURGE_TEST_TEMP"
+          cargo test --locked --manifest-path desktop-core/Cargo.toml -- --include-ignored
 
   audit:
     name: Rust dependency audit

@@ -37,8 +37,10 @@ const temporary = await realpath(tmpdir())
 // enough. Canonical temp paths also keep missing-member traversal tests from
 // comparing a symlink/verbatim prefix with a non-canonical fallback path.
 const canonicalTemp = platform === 'win32' ? win32.toNamespacedPath(temporary) : temporary
+// A namespaced Windows path is only valid for the Rust tests. In particular,
+// PowerShell treats its question mark as a wildcard in Start-Process.
 if (process.env.GITHUB_ENV) {
-  await appendFile(process.env.GITHUB_ENV, `MURGE_KERNEL_FIXTURE_COMMAND=${fixture}\nTMPDIR=${canonicalTemp}\nTMP=${canonicalTemp}\nTEMP=${canonicalTemp}\n`)
-
+  await appendFile(process.env.GITHUB_ENV,
+    `MURGE_KERNEL_FIXTURE_COMMAND=${fixture}\nMURGE_TEST_TEMP=${canonicalTemp}\n`)
 }
 console.log(`Node fixture prepared: ${fixture}`)

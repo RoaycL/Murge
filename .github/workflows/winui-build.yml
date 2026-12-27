@@ -59,7 +59,9 @@ jobs:
       - name: Test the complete backend, WinUI controller and IPC
         if: matrix.arch == 'x64'
         working-directory: desktop-core
-        run: cargo test --locked --lib --profile winui --target x86_64-pc-windows-msvc -- --include-ignored
+        run: |
+          $env:TMPDIR = $env:TMP = $env:TEMP = $env:MURGE_TEST_TEMP
+          cargo test --locked --lib --profile winui --target x86_64-pc-windows-msvc -- --include-ignored
       - name: Check installer files
         run: |
           $brand = Get-Content brand.config.json -Raw | ConvertFrom-Json

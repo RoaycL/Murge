@@ -16,6 +16,12 @@ internal sealed partial class LocalRulesPage : NativePage
         var skipped = Strings(state.Get("skippedRules")).ToHashSet();
         var profile = state.Get("profile");
         string profileId = profile.Str("id");
+        Button Move(JsonElement rule, bool up)
+        {
+            var button = ActionButton(up ? "上移" : "下移", () => ChangeRule(rule, up ? "up" : "down"));
+            button.IsEnabled = rule.Str("id") != (up ? rules[0] : rules[^1]).Str("id");
+            return button;
+        }
         Body.Children.Clear();
         Body.Children.Add(Card("本地规则",
             Label("保存在订阅之外，按列表顺序优先匹配。更新订阅后仍会保留。", true),
@@ -26,8 +32,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 r => Stack(Label(r.Str("rule")),
                     Row(ActionButton("编辑", () => EditRule(r)),
                         ActionButton(r.Bool("enabled") ? "停用" : "启用", () => ChangeRule(r, "toggle")),
-                        ActionButton("上移", () => ChangeRule(r, "up")),
-                        ActionButton("下移", () => ChangeRule(r, "down")),
+                        Move(r, true), Move(r, false),
                         ActionButton("删除", () => ChangeRule(r, "delete")))), "尚未添加本地规则。")));
 
         if (profileId.Length == 0) return;

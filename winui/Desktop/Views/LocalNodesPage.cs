@@ -34,8 +34,10 @@ internal sealed partial class LocalNodesPage : NativePage
             Browse(settings.Get(Groups).Rows(), "搜索策略组", Summary, item => Actions(state, item, Groups), "暂无本地策略组。")));
         var ts = state.Get("tailscale");
         bool coexist = settings.Bool("tailscaleCoexist", true);
+        var adapter = ts.Bool("detected") ? $"已检测到网卡 {ts.Str("interface")}" : "未检测到 Tailscale 网卡";
+        var status = !coexist ? "共存已关闭" : ts.Bool("active") ? "共存已生效" : "共存已开启，尚未生效";
         Body.Children.Add(Card("Tailscale 共存",
-            Label(ts.Bool("detected") ? $"检测到 {ts.Str("interface")}，{(ts.Bool("active") ? "共存已生效" : "共存未生效")}" : "未检测到官方客户端的网络适配器。", true),
+            Label($"{status}   ·   {adapter}", true),
             ActionButton(coexist ? "关闭共存" : "启用共存", async () =>
                 await Finish(await LocalStore.Change(s => s["tailscaleCoexist"] = !coexist)))));
         string[] warnings = Strings(state.Get("warnings"));

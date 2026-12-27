@@ -55,11 +55,11 @@ internal sealed partial class SubStorePage : NativePage
                 string origin = $"http://127.0.0.1:{port}";
                 await Call("substore:open-external", $"{origin}/?api={origin}");
             }, true));
-            actions.Add(ActionButton("停止", () => Run(() => Call("substore:stop"))));
+            actions.Add(ActionButton("停止本次运行", () => Run(() => Call("substore:stop"))));
         }
         actions.Add(ActionButton("检查并安装更新", () => Run(() => Call("substore:check-update"))));
         actions.Add(ActionButton(proxy ? "改用直连" : "改用代理", () => Run(() => Call("app-settings:set", new { subStoreUseProxy = !proxy }))));
-        if (enabled) actions.Add(ActionButton("停用", () => Run(() => Call("app-settings:set", new { subStoreEnabled = false }))));
+        if (enabled) actions.Add(ActionButton("停用服务", () => Run(() => Call("app-settings:set", new { subStoreEnabled = false }))));
 
         Body.Children.Clear();
         Body.Children.Add(Card($"Sub-Store   ·   {phase}",

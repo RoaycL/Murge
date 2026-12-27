@@ -31,7 +31,7 @@ internal sealed partial class KernelSettingsPage : NativePage
             form.Flag("enabled", "使用本地内核参数覆盖订阅"),
             Row(form.Pick("logLevel", "日志级别", ("silent", "静默"), ("error", "错误"), ("warning", "警告"), ("info", "信息"), ("debug", "调试")),
                 form.Pick("findProcessMode", "匹配进程", ("off", "关闭"), ("strict", "按需"), ("always", "始终")), network),
-            Label("出站网卡留空时自动选择。", true),
+            Label("本组参数仅在启用本地覆盖后生效。出站网卡留空时自动选择。", true),
             Row(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", "TCP 并发连接"), form.Flag("unifiedDelay", "统一延迟")),
             Row(form.Flag("storeSelected", "记住策略组选择"), form.Flag("storeFakeIp", "保留 Fake-IP 映射"))));
         Body.Children.Add(Card("监听端口",

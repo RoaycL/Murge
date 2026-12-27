@@ -20,6 +20,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private readonly ObservableCollection<ConnectionItem> _visible = [];
     private readonly SemaphoreSlim _reader = new(1, 1);
     private readonly LocalIcon _processIcon;
+    internal SplitView ConnectionDrawer => Drawer;
+    internal Button? SaveRuleButton { get; private set; }
     private int _selection;
     private bool _rendering;
     private bool _saving;
@@ -32,6 +34,10 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     public ConnectionsPage()
     {
         InitializeComponent();
+        // Keep this page's bindings and events, but let the sheet cover the whole
+        // window (including navigation) instead of only the scrolled list.
+        PageRoot.Children.Remove(Drawer);
+        Loaded += (_, _) => Ui.Window.Overlays.Children.Add(Drawer);
         // Incoming snapshots should not replay item entrance or reordering effects.
         ConnectionList.ItemContainerTransitions = new TransitionCollection();
         if (!Ui.Window.MotionEnabled || Smoke.Enabled)
@@ -70,11 +76,13 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         }
         else Closed.Visibility = Visibility.Collapsed;
         Drawer.SizeChanged += (_, args) =>
-            Drawer.OpenPaneLength = Math.Min(args.NewSize.Width, Math.Clamp(args.NewSize.Width * 0.48, 374, 440));
+            Drawer.OpenPaneLength = Math.Min(args.NewSize.Width, Math.Clamp(args.NewSize.Width * 0.39, 400, 456));
         Drawer.PaneOpened += (_, _) => Dismiss.Focus(FocusState.Programmatic);
         Drawer.PaneClosed += (_, _) =>
         {
             if (Drawer.IsPaneOpen) return;
+            Drawer.Visibility = Visibility.Collapsed;
+            SaveRuleButton = null;
             ++_selection;
             ConnectionList.SelectedItem = null;
             Details.DataContext = null;
@@ -82,7 +90,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             _processIcon.Clear();
             if (IsLoaded) ConnectionList.Focus(FocusState.Programmatic);
         };
-        KeyDown += (_, e) =>
+        Drawer.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape && Drawer.IsPaneOpen)
             {
@@ -123,6 +131,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     {
         try
         {
+            SaveRuleButton = null;
             AddRule.Content = Label("正在读取可用策略…", true);
             var state = await Call("local:get-state");
             if (revision != _selection || !Drawer.IsPaneOpen) return;
@@ -212,6 +221,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 message.IsOpen = true;
                 message.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
             }, true);
+            SaveRuleButton = save;
             AddRule.Content = Card("", new TextBlock
                 {
                     Text = type == "DOMAIN" ? "为此域名创建分流规则" : "为此 IP 地址创建分流规则",
@@ -357,6 +367,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     {
         if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
         Details.DataContext = item;
+        Drawer.Visibility = Visibility.Visible;
         Drawer.IsPaneOpen = true;
         DetailScroll.ChangeView(null, 0, null, true);
         DetailError.IsOpen = false;
@@ -449,6 +460,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private void PageUnloaded(object sender, RoutedEventArgs args)
     {
         ++_revision;
+        Ui.Window.Overlays.Children.Remove(Drawer);
+        Drawer.IsPaneOpen = false;
         _processIcon.Clear();
         var request = _closing;
         _closing = null;

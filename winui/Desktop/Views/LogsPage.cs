@@ -39,7 +39,7 @@ internal sealed partial class LogsPage : NativePage
         {
             if (IsLoaded) await Ui.Window.RefreshAsync();
         };
-        source = ActionButton("查看应用日志", async () =>
+        source = ActionButton("切换到应用日志", async () =>
         {
             switching = true;
             try { await LoadSource(!app, CancellationToken.None); }
@@ -98,7 +98,7 @@ internal sealed partial class LogsPage : NativePage
             modules.ItemsSource = names;
             modules.SelectedIndex = Math.Max(0, Array.IndexOf(names, previous));
         }
-        source.Content = app ? "查看内核日志" : "查看应用日志";
+        source.Content = app ? "切换到内核日志" : "切换到应用日志";
         clear.Visibility = pause.Visibility = app ? Visibility.Collapsed : Visibility.Visible;
         cursor = snapshot.Int("lastSeq");
         foreach (var row in snapshot.Get("entries").Rows())

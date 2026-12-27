@@ -34,7 +34,7 @@ internal sealed partial class DnsSnifferPage : NativePage
                 inspect: SettingsForm.Inspect("dns", "DNS"))));
 
         Body.Children.Add(Card("域名嗅探",
-            Label("供内核识别连接域名并匹配分流规则。", true),
+            Label("启用域名嗅探后，内核才会按本组设置识别连接域名并匹配分流规则。", true),
             Row(sniffer.Flag("enabled", "启用域名嗅探"), sniffer.Flag("overrideDestination", "使用识别出的域名作为目的地址")),
             Row(sniffer.Flag("forceDnsMapping", "对 DNS 映射地址强制识别"), sniffer.Flag("parsePureIp", "识别纯 IP 连接")),
             SettingsForm.Group("协议端口",

@@ -141,13 +141,22 @@ public sealed partial class MainWindow
                     {
                         var list = (ListView)connections.FindName("ConnectionList");
                         list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
+                        for (int i = 0; i < 50 && connections.SaveRuleButton is not { IsLoaded: true }; i++)
+                            await Task.Delay(100);
                     }
                     await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
                     Surface.UpdateLayout();
-                    if (page is Views.ConnectionsPage &&
-                        (((Page)page).FindName("Drawer") is not SplitView { IsPaneOpen: true } ||
-                         ((Page)page).FindName("Details") is not Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } }))
-                        throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
+                    if (page is Views.ConnectionsPage detail)
+                    {
+                        if (!detail.ConnectionDrawer.IsPaneOpen || detail.ConnectionDrawer.Pane is not
+                            Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } })
+                            throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
+                        if (detail.SaveRuleButton is not { IsLoaded: true, ActualHeight: > 0 } save ||
+                            save.TransformToVisual(Surface).TransformPoint(new(0, save.ActualHeight)).Y > Surface.ActualHeight - 16)
+                            throw new InvalidOperationException("The default window must show Save Rule without scrolling.");
+                    }
+                    else if (Overlays.Children.Count != 0)
+                        throw new InvalidOperationException("A previous page left its drawer attached.");
                     if (page is Views.RulesPage &&
                         ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
                             is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
@@ -207,11 +216,11 @@ public sealed partial class MainWindow
                 if (((TextBlock)page.FindName("ConnectionsValue")).Text != "1")
                     throw new InvalidOperationException("Expected one active loopback connection.");
                 break;
-            case Views.ConnectionsPage:
+            case Views.ConnectionsPage connections:
                 var list = (ListView)page.FindName("ConnectionList");
                 list.SelectedIndex = 0;
                 if (list.SelectedItem is not Views.ConnectionItem row ||
-                    ((Border)page.FindName("Details")).DataContext != row)
+                    ((Border)connections.ConnectionDrawer.Pane).DataContext != row)
                     throw new InvalidOperationException("Selecting the test connection did not open its details.");
                 if (row.Host != "127.0.0.1" || !row.Rule.Contains("127.0.0.1") || row.Chain != "Smoke → DIRECT")
                     throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");

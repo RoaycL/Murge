@@ -59,6 +59,7 @@
                 </Grid>
             </Grid>
         </NavigationView>
+        <Grid x:Name="OverlayLayer" />
         <!-- The shell owns hit testing for the drag strip and caption buttons. -->
         <Grid x:Name="DragRegion" Height="40" VerticalAlignment="Top" Background="Transparent" />
     </Grid>

@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private bool _closed;
     private bool _starting;
     private bool _closing;
+    internal Panel Overlays => OverlayLayer;
     internal List<SidebarEntry> Layout { get; private set; } = [];
 
     public MainWindow()

@@ -390,6 +390,22 @@ pub fn apply_to_config(
     settings: &LocalSettings,
     profile_id: Option<&str>,
 ) -> ApplyReport {
+    apply_with_sources(config, settings, profile_id, |_, _| {})
+}
+
+enum RuleOrigin<'a> {
+    Local(&'a str),
+    Tailnet(&'a str),
+    // Position before the local layer and the edit actually applied, if any.
+    Existing(usize, Option<&'a str>),
+}
+
+fn apply_with_sources(
+    config: &mut Map<String, Value>,
+    settings: &LocalSettings,
+    profile_id: Option<&str>,
+    mut emitted: impl FnMut(&[Value], RuleOrigin<'_>),
+) -> ApplyReport {
     let mut report = ApplyReport::default();
     let edits: &[RuleEdit] = profile_id
         .and_then(|id| settings.profile_edits.get(id))
@@ -513,11 +529,13 @@ pub fn apply_to_config(
             continue;
         }
         rules.push(json!(line));
+        emitted(&rules, RuleOrigin::Local(&rule.id));
     }
     for node in &added {
         if node.kind() == "tailscale" && node.tailnet_rules {
             for line in tailnet_rules_for(node.name().trim()) {
                 rules.push(json!(line));
+                emitted(&rules, RuleOrigin::Tailnet(&node.id));
             }
         }
     }
@@ -528,7 +546,7 @@ pub fn apply_to_config(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    for entry in existing {
+    for (position, entry) in existing.into_iter().enumerate() {
         let Some(line) = entry.as_str() else {
             rules.push(entry);
             continue;
@@ -536,11 +554,13 @@ pub fn apply_to_config(
         let fields = split_rule(line);
         let Some(edit) = edits.iter().find(|edit| edit_matches(edit, &fields)) else {
             rules.push(entry);
+            emitted(&rules, RuleOrigin::Existing(position, None));
             continue;
         };
         matched.insert(edit.id.as_str());
+        let mut applied = None;
         match edit.action.as_str() {
-            "disable" => {}
+            "disable" => continue,
             "retarget" => {
                 let next = edit.new_target.as_deref().unwrap_or_default().trim();
                 let index = rule_parts(&fields).map(|(_, _, index)| index);
@@ -549,6 +569,7 @@ pub fn apply_to_config(
                         let mut fields = fields.clone();
                         fields[index] = next.to_string();
                         rules.push(json!(fields.join(",")));
+                        applied = Some(edit.id.as_str());
                     }
                     _ => {
                         report.warnings.push(format!(
@@ -562,6 +583,7 @@ pub fn apply_to_config(
                 let next = edit.replacement.as_deref().unwrap_or_default().trim();
                 if !next.is_empty() && target_ok(next) {
                     rules.push(json!(next));
+                    applied = Some(edit.id.as_str());
                 } else {
                     report
                         .warnings
@@ -571,6 +593,7 @@ pub fn apply_to_config(
             }
             _ => rules.push(entry),
         }
+        emitted(&rules, RuleOrigin::Existing(position, applied));
     }
     for edit in edits {
         if !matched.contains(edit.id.as_str()) {
@@ -1195,10 +1218,13 @@ impl LocalService {
         Ok(true)
     }
 
-    /// The renderer snapshot: settings plus what they do to the active
-    /// subscription (`document` is the profile after overrides, before this
-    /// layer).
-    pub fn snapshot(&self, active: Option<(&str, Option<&str>, Option<&str>)>) -> Value {
+    /// The renderer snapshot takes the original subscription, so each script
+    /// executes just once for both the editor state and rule provenance.
+    fn snapshot(
+        &self,
+        active: Option<(&str, Option<&str>, Option<&str>)>,
+        overrides: &crate::override_service::OverrideService,
+    ) -> Value {
         let settings = self.settings();
         let adapter = detect_tailscale_adapter();
         let mut targets: Vec<String> = BUILTIN_TARGETS
@@ -1209,14 +1235,44 @@ impl LocalService {
         let mut groups: Vec<Value> = Vec::new();
         let mut report = ApplyReport::default();
         let mut profile = Value::Null;
+        let mut rule_count = 0;
+        let mut rule_sources = Vec::new();
         if let Some((document, profile_id, profile_name)) = active {
+            let (document, owners) = overrides.apply_overrides_only(document, profile_id);
             let (document, airport_warnings) = crate::airports::apply_global(
-                document,
+                &document,
                 &settings.airports,
                 &local_group_uses(&settings),
             );
             if let Some(mut config) = parse_yaml_to_object(&document) {
-                report = apply_to_config(&mut config, &settings, profile_id);
+                report = apply_with_sources(&mut config, &settings, profile_id, |rules, origin| {
+                    let (kind, id, name, edit_id) = match origin {
+                        RuleOrigin::Local(id) => ("local", id, "", ""),
+                        RuleOrigin::Tailnet(id) => ("tailnet", id, "", ""),
+                        RuleOrigin::Existing(i, edit) => {
+                            match owners.get(i).and_then(Option::as_deref) {
+                                Some(item) => (
+                                    "override",
+                                    item.id.as_str(),
+                                    item.name.as_str(),
+                                    edit.unwrap_or_default(),
+                                ),
+                                None => match edit {
+                                    Some(id) => ("edited", id, "", id),
+                                    None => return, // Ordinary profile rule: only count its position.
+                                },
+                            }
+                        }
+                    };
+                    rule_sources.push(json!({
+                        "position": rules.len(), "kind": kind, "id": id, "name": name,
+                        "rule": rules.last(), "editId": edit_id
+                    }));
+                });
+                rule_count = config
+                    .get("rules")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
                 report.warnings.splice(0..0, airport_warnings);
                 let local: HashSet<&str> =
                     settings.groups.iter().map(|g| g.name().trim()).collect();
@@ -1251,6 +1307,8 @@ impl LocalService {
         json!({
             "settings": settings,
             "profile": profile,
+            "ruleCount": rule_count,
+            "ruleSources": rule_sources,
             "targets": targets,
             "groups": groups,
             "warnings": report.warnings,
@@ -1271,7 +1329,6 @@ impl LocalService {
 
 fn active_document(
     profiles: &Arc<crate::profile_service::ProfilesService>,
-    overrides: &crate::override_service::OverrideService,
 ) -> Option<(String, String, Option<String>)> {
     let profile = profiles.get_active().ok()?;
     if profile.is_null() {
@@ -1283,10 +1340,7 @@ fn active_document(
         .unwrap_or_default()
         .to_string();
     let name = profile["meta"]["name"].as_str().map(str::to_string);
-    let overridden = overrides
-        .apply_overrides_only(&document, (!id.is_empty()).then_some(id.as_str()))
-        .unwrap_or(document);
-    Some((overridden, id, name))
+    Some((document, id, name))
 }
 
 /// The public control server of Tailscale, probed when a node sets none.
@@ -1352,14 +1406,17 @@ pub async fn dispatch(
 ) -> Result<Value, IpcError> {
     let service = global().ok_or_else(|| IpcError::unsupported("本地节点服务未启动"))?;
     let snapshot = |service: &LocalService| {
-        let active = active_document(profiles, overrides);
-        service.snapshot(active.as_ref().map(|(document, id, name)| {
-            (
-                document.as_str(),
-                (!id.is_empty()).then_some(id.as_str()),
-                name.as_deref(),
-            )
-        }))
+        let active = active_document(profiles);
+        service.snapshot(
+            active.as_ref().map(|(document, id, name)| {
+                (
+                    document.as_str(),
+                    (!id.is_empty()).then_some(id.as_str()),
+                    name.as_deref(),
+                )
+            }),
+            overrides,
+        )
     };
     match channel {
         "local:get-state" => Ok(snapshot(&service)),
@@ -1838,6 +1895,79 @@ mod tests {
         extend_tun_excludes(&mut tun);
         assert!(tun.is_empty());
         force_detect_for_test(None);
+    }
+
+    #[test]
+    fn snapshot_reports_only_emitted_sources_with_final_positions_and_applied_edits() {
+        let overrides = crate::override_service::OverrideService::new(None);
+        let add = |kind: &str, profile: Option<&str>, content: &str| {
+            let result = overrides.create(&json!({
+                "kind": kind, "name": "same", "content": content,
+                "scope": if profile.is_some() { "profile" } else { "global" }, "profileId": profile
+            })).unwrap();
+            result["items"].as_array().unwrap().last().unwrap()["id"].clone()
+        };
+        let yaml = add(
+            "yaml",
+            None,
+            "+rules: ['DOMAIN,x,DIRECT', 'DOMAIN,disabled,DIRECT']",
+        );
+        let script = add(
+            "js",
+            Some("p"),
+            "function main(c) { c.rules.push('DOMAIN,z,DIRECT'); }",
+        );
+        add("yaml", Some("other"), "rules: []");
+        let off = add("yaml", None, "rules: []");
+        overrides.set_enabled(off.as_str().unwrap(), false).unwrap();
+
+        let service = LocalService::new(None);
+        let settings: LocalSettings = serde_json::from_value(json!({
+            "nodes": [node("Tailnet", "tailscale", &[])],
+            "rules": [
+                {"id":"local", "rule":"DOMAIN,x,DIRECT"},
+                {"id":"missing", "rule":"DOMAIN,b,Unknown"},
+                {"id":"off", "rule":"MATCH,REJECT", "enabled":false}
+            ],
+            "profileEdits": {"p": [
+                {"id":"change","ruleType":"Domain","payload":"x","target":"DIRECT","action":"retarget","newTarget":"REJECT"},
+                {"id":"remove","ruleType":"Domain","payload":"disabled","target":"DIRECT","action":"disable"},
+                {"id":"rewrite","ruleType":"Domain","payload":"a","target":"DIRECT","action":"replace","replacement":"DOMAIN,b,REJECT"},
+                {"id":"bad","ruleType":"Domain","payload":"z","target":"DIRECT","action":"retarget","newTarget":"Unknown"}
+            ]}
+        })).unwrap();
+        service.save(settings).unwrap();
+        let base = "rules: ['DOMAIN,a,DIRECT', 'DOMAIN,ordinary,DIRECT', 'MATCH,DIRECT']";
+        let state = service.snapshot(Some((base, Some("p"), None)), &overrides);
+        assert_eq!(state["ruleCount"], 9);
+        assert_eq!(state["skippedRules"], json!(["missing"]));
+        let sources = state["ruleSources"].as_array().unwrap();
+        assert_eq!(sources.len(), 7);
+        assert_eq!(
+            sources[0],
+            json!({"kind":"local","id":"local","name":"","position":1,"rule":"DOMAIN,x,DIRECT","editId":""})
+        );
+        for (i, line) in tailnet_rules_for("Tailnet").iter().enumerate() {
+            assert_eq!(
+                sources[i + 1],
+                json!({"kind":"tailnet","id":"id-Tailnet","name":"","position":i+2,"rule":line,"editId":""})
+            );
+        }
+        assert_eq!(
+            sources[4],
+            json!({"kind":"override","id":yaml,"name":"same","position":5,"rule":"DOMAIN,x,REJECT","editId":"change"})
+        );
+        assert_eq!(
+            sources[5],
+            json!({"kind":"edited","id":"rewrite","name":"","position":6,"rule":"DOMAIN,b,REJECT","editId":"rewrite"})
+        );
+        assert_eq!(
+            sources[6],
+            json!({"kind":"override","id":script,"name":"same","position":9,"rule":"DOMAIN,z,DIRECT","editId":""})
+        );
+        let inactive = service.snapshot(None, &overrides);
+        assert_eq!(inactive["ruleCount"], 0);
+        assert_eq!(inactive["ruleSources"], json!([]));
     }
 
     #[test]

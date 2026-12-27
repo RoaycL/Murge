@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { locale, t } from '@shared/i18n'
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRulesStore, type RulesSortKey } from '../stores/rules'
 import { useProvidersStore } from '../stores/providers'
 import { useKernelStore } from '../stores/kernel'
@@ -9,6 +9,7 @@ import RefreshAllButton from '../components/RefreshAllButton.vue'
 import RefreshIndicator from '../components/RefreshIndicator.vue'
 import LocalRulesSection from '../components/LocalRulesSection.vue'
 import { useLocalStore } from '../stores/local'
+import { resolveRuleSources } from '../lib/rule-sources'
 import { RULE_TYPE_KEYWORDS, isManagedProxy, ruleIdentity } from '@shared/local'
 import type { MihomoRule } from '@shared/mihomo-api'
 
@@ -17,23 +18,45 @@ const providers = useProvidersStore()
 const kernel = useKernelStore()
 const local = useLocalStore()
 const localSection = ref<InstanceType<typeof LocalRulesSection> | null>(null)
+const initializing = ref(true)
+const sourceReadFailed = ref(false)
+const snapshotReady = computed(() => !initializing.value && !sourceReadFailed.value && kernel.status.phase === 'running' && rules.status === 'ready')
+const sources = computed(() => resolveRuleSources(local.state,
+  snapshotReady.value ? rules.rows : []
+))
 
 /** Where a runtime rule came from, for the 来源 column and its action. */
-function ruleOrigin(row: MihomoRule): 'local' | 'edited' | 'managed' | 'subscription' | 'fixed' {
+function ruleOrigin(row: MihomoRule): 'local' | 'override' | 'edited' | 'managed' | 'subscription' | 'fixed' | 'unconfirmed' {
+  if (!snapshotReady.value || local.state.reloadError) return 'fixed'
+  const match = sources.value.byRow.get(row)
+  if (match) {
+    if (match.source.kind === 'override') return 'override'
+    if (match.source.kind === 'edited') return match.edit ? 'edited' : 'fixed'
+    return 'local'
+  }
   if (isManagedProxy(local.state, row.proxy)) return 'managed'
-  const identity = ruleIdentity(row.type, row.payload, row.proxy)
-  if (local.localRuleIdentities.has(identity)) return 'local'
-  if (local.editedIdentities.has(identity)) return 'edited'
+  if (sources.value.unconfirmed(row)) return 'unconfirmed'
+  // Keep compatibility with older desktop services without position metadata.
+  if (!local.state.ruleSources && local.state.ruleCount === undefined) {
+    const identity = ruleIdentity(row.type, row.payload, row.proxy)
+    if (local.localRuleIdentities.has(identity)) return 'local'
+    if (local.editedIdentities.has(identity)) return 'edited'
+  }
   return RULE_TYPE_KEYWORDS[row.type] ? 'subscription' : 'fixed'
 }
 
+const tableRows = computed(() => rules.visibleRows.map(row => ({ row, origin: ruleOrigin(row) })))
+
 function editRow(row: MihomoRule): void {
-  const edit = local.editedIdentities.get(ruleIdentity(row.type, row.payload, row.proxy))
+  const edit = ruleOrigin(row) === 'edited'
+    ? sources.value.byRow.get(row)?.edit ?? local.editedIdentities.get(ruleIdentity(row.type, row.payload, row.proxy))
+    : undefined
   localSection.value?.editSubscriptionRule(row, edit)
 }
 
 /** A local change hot-reloads the core; re-read the runtime rule list. */
 function onLocalChanged(): void {
+  sourceReadFailed.value = false
   if (kernel.status.phase === 'running') void rules.load()
 }
 
@@ -60,10 +83,16 @@ function formatUpdatedAt(value?: string): string {
 }
 
 async function init(): Promise<void> {
-  await kernel.refresh()
-  if (kernel.status.phase !== 'running') return
-  await rules.load()
-  void providers.loadRuleProviders()
+  initializing.value = true
+  try {
+    await Promise.all([kernel.refresh(), local.refresh()])
+    sourceReadFailed.value = Boolean(local.lastError)
+    if (kernel.status.phase !== 'running') return
+    await rules.load()
+    void providers.loadRuleProviders()
+  } finally {
+    initializing.value = false
+  }
 }
 
 onMounted(() => {
@@ -71,7 +100,7 @@ onMounted(() => {
 })
 
 watch(() => kernel.status.phase, (phase, previous) => {
-  if (phase === 'running' && previous !== 'running') void init()
+  if (!initializing.value && phase === 'running' && previous !== 'running') void init()
 })
 </script>
 
@@ -84,7 +113,7 @@ watch(() => kernel.status.phase, (phase, previous) => {
       <input :value="rules.search" :aria-label="t('rules.search')" :placeholder="t('rules.search')" @input="rules.setSearch(($event.target as HTMLInputElement).value)">
     </header>
 
-    <LocalRulesSection ref="localSection" @changed="onLocalChanged" />
+    <LocalRulesSection ref="localSection" :sources="sources" :search="rules.search" @changed="onLocalChanged" />
 
     <div v-if="rules.status === 'ready'" class="rules-counters">
       <span>{{ t('rules.total', [rules.summary.total]) }}<span v-if="rules.summary.totalHits !== null"> {{ t('rules.hits', [rules.summary.totalHits]) }}</span></span>
@@ -117,17 +146,19 @@ watch(() => kernel.status.phase, (phase, previous) => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rules.visibleRows" :key="row.index">
+          <tr v-for="{ row, origin } in tableRows" :key="row.index">
             <td>{{ row.index }}</td>
             <td>{{ row.type }}</td>
             <td :title="row.payload">{{ row.payload }}</td>
             <td :title="row.proxy">{{ row.proxy }}</td>
             <td>{{ formatHits(row) }}</td>
             <td class="rule-action-cell">
-              <span v-if="ruleOrigin(row) === 'local'" class="rule-origin">{{ t('common.local') }}</span>
-              <span v-else-if="ruleOrigin(row) === 'managed'" class="rule-origin managed" :title="t('rules.autoTitle')">{{ t('rules.auto') }}</span>
-              <button v-else-if="ruleOrigin(row) === 'edited'" type="button" class="rule-edit-button edited" :disabled="local.busy" @click="editRow(row)">{{ t('localRules.modified') }}</button>
-              <button v-else-if="ruleOrigin(row) === 'subscription'" type="button" class="rule-edit-button" :disabled="local.busy" @click="editRow(row)">{{ t('rules.modify') }}</button>
+              <span v-if="origin === 'local'" class="rule-origin">{{ t('common.local') }}</span>
+              <RouterLink v-else-if="origin === 'override'" class="rule-origin" to="/overrides" :title="sources.byRow.get(row)?.source.name">{{ t('localRules.override') }}</RouterLink>
+              <span v-else-if="origin === 'managed'" class="rule-origin managed" :title="t('rules.autoTitle')">{{ t('rules.auto') }}</span>
+              <span v-else-if="origin === 'unconfirmed'" class="rule-origin managed" :title="t('localRules.unconfirmed')">—</span>
+              <button v-else-if="origin === 'edited'" type="button" class="rule-edit-button edited" :disabled="local.busy" @click="editRow(row)">{{ t('localRules.modified') }}</button>
+              <button v-else-if="origin === 'subscription'" type="button" class="rule-edit-button" :disabled="local.busy" @click="editRow(row)">{{ t('rules.modify') }}</button>
             </td>
           </tr>
         </tbody>
@@ -168,8 +199,11 @@ watch(() => kernel.status.phase, (phase, previous) => {
 .rules-counters { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-5); margin-bottom: 10px; color: var(--app-muted); font-size: var(--font-size-xs); }
 .rules-hint { text-align: right; }
 .rule-action-cell { text-align: right; white-space: nowrap; }
+.rules-view th.rule-action-head:lang(en) { width: 88px; }
 .rule-origin { padding: 1px 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--app-blue) 14%, transparent); color: var(--app-blue); font-size: var(--font-size-2xs); }
 .rule-origin.managed { background: var(--app-fill); color: var(--app-muted); }
+a.rule-origin { text-decoration: none; }
+a.rule-origin:hover { text-decoration: underline; }
 .rule-edit-button { padding: 0 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--app-muted); font-size: var(--font-size-xs); cursor: pointer; opacity: 0; }
 .rule-edit-button.edited { color: var(--app-warning); opacity: 1; }
 tr:hover .rule-edit-button, .rule-edit-button:focus-visible { opacity: 1; }

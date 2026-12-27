@@ -32,16 +32,16 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Grid x:Name="LocalHeading" Visibility="Collapsed">
-            <TextBlock Text="本地规则" Style="{StaticResource SectionHeading}" FontWeight="Normal" VerticalAlignment="Center" />
+            <TextBlock Text="本地与覆写规则" Style="{StaticResource SectionHeading}" FontWeight="Normal" VerticalAlignment="Center" />
             <Button x:Name="LocalAdd" Content="添加规则" Click="AddLocal" Style="{StaticResource SubtleButtonStyle}"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right"
                     MinHeight="24" FontSize="12" Padding="10,2" />
         </Grid>
         <Grid Grid.Row="1" x:Name="LocalCard" Visibility="Collapsed" MaxHeight="246">
             <TextBlock x:Name="LocalEmpty" Margin="4,2" Style="{StaticResource ColumnLabel}"
-                       TextWrapping="Wrap" Text="暂无本地规则。添加后将按顺序优先匹配，订阅更新后仍会保留。" />
+                       TextWrapping="Wrap" Text="正在读取规则…" />
             <Border x:Name="RuleSurface" Style="{StaticResource PanelCard}" CornerRadius="16" Padding="0" Visibility="Collapsed">
-                <ListView x:Name="LocalList" SelectionMode="None" AutomationProperties.Name="本地规则"
+                <ListView x:Name="LocalList" SelectionMode="None" AutomationProperties.Name="本地与覆写规则，按内核匹配顺序排列"
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
@@ -57,31 +57,32 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel VerticalAlignment="Center">
+                                <StackPanel VerticalAlignment="Center" Spacing="2" Padding="0,3">
+                                    <TextBlock Text="{Binding Caption}" ToolTipService.ToolTip="{Binding Caption}"
+                                               Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis"
+                                               Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <TextBlock Text="{Binding Line}" ToolTipService.ToolTip="{Binding Line}" FontFamily="Consolas"
                                                TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" FontSize="12" Opacity="{Binding LineOpacity}" />
-                                    <TextBlock Text="当前策略不可用，已跳过" Visibility="{Binding Skipped}"
-                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" Style="{StaticResource ColumnLabel}" />
                                 </StackPanel>
-                                <Button Grid.Column="1" Tag="up" Click="LocalAction" IsEnabled="{Binding CanMoveUp}"
-                                        AutomationProperties.Name="上移" ToolTipService.ToolTip="上移" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
-                                    <FontIcon Glyph="&#xE74A;" FontSize="14" />
-                                </Button>
-                                <Button Grid.Column="2" Tag="down" Click="LocalAction" IsEnabled="{Binding CanMoveDown}"
-                                        AutomationProperties.Name="下移" ToolTipService.ToolTip="下移" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
-                                    <FontIcon Glyph="&#xE74B;" FontSize="14" />
-                                </Button>
-                                <Button Grid.Column="3" Content="编辑" Tag="edit" Click="LocalAction" Style="{StaticResource SmallAction}" />
-                                <Button Grid.Column="4" Content="删除" Tag="delete" Click="LocalAction" Style="{StaticResource SmallAction}"
-                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-                                <ToggleSwitch Grid.Column="5" MinWidth="0" MinHeight="40" Width="40" OnContent="" OffContent=""
-                                              IsOn="{Binding Enabled, Mode=OneWay}" Toggled="LocalToggled"
-                                              AutomationProperties.Name="{Binding Line}" />
+                                <Button Grid.Column="1" Content="编辑覆写" Click="EditOverride" Style="{StaticResource SmallAction}"
+                                        Visibility="{Binding OverrideControls}" ToolTipService.ToolTip="编辑此规则所属的整项覆写" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Visibility="{Binding LocalControls}">
+                                    <Button Tag="up" Click="LocalAction" IsEnabled="{Binding CanMoveUp}"
+                                            AutomationProperties.Name="上移本地规则" ToolTipService.ToolTip="上移" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
+                                        <FontIcon Glyph="&#xE74A;" FontSize="14" />
+                                    </Button>
+                                    <Button Tag="down" Click="LocalAction" IsEnabled="{Binding CanMoveDown}"
+                                            AutomationProperties.Name="下移本地规则" ToolTipService.ToolTip="下移" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
+                                        <FontIcon Glyph="&#xE74B;" FontSize="14" />
+                                    </Button>
+                                    <Button Content="编辑" Tag="edit" Click="LocalAction" Style="{StaticResource SmallAction}" />
+                                    <Button Content="删除" Tag="delete" Click="LocalAction" Style="{StaticResource SmallAction}"
+                                            Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                    <ToggleSwitch MinWidth="0" MinHeight="40" Width="40" OnContent="" OffContent=""
+                                                  IsOn="{Binding Enabled, Mode=OneWay}" Toggled="LocalToggled"
+                                                  AutomationProperties.Name="{Binding Line}" />
+                                </StackPanel>
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>

@@ -14,6 +14,9 @@
 //! rules; output may still differ byte-wise (no 80-column folding), which is
 //! semantically neutral for mihomo.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 use yaml_rust2::Yaml;
 
@@ -26,36 +29,88 @@ pub struct ApplyOverridesResult {
     pub warnings: Vec<String>,
 }
 
+/// Only local snapshots need provenance. No script or full config is retained.
+pub(crate) struct RuleOwner {
+    pub id: String,
+    pub name: String,
+}
+
+pub(crate) type RuleOwners = Vec<Option<Arc<RuleOwner>>>;
+
+fn owner(item: &OverrideItem) -> Arc<RuleOwner> {
+    Arc::new(RuleOwner {
+        id: item.id.clone(),
+        name: item.name.clone(),
+    })
+}
+
+// JS can replace the array or mutate it in place. Match surviving raw lines
+// by occurrence (FIFO), so a duplicate added by the script gets its own slot.
+fn trace_script(
+    previous: &Map<String, Value>,
+    next: &Map<String, Value>,
+    item: &OverrideItem,
+    owners: &mut RuleOwners,
+) {
+    if previous.get("rules") == next.get("rules") {
+        return;
+    }
+    let mut slots: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, rule) in previous
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if let Some(line) = rule.as_str() {
+            slots.entry(line).or_default().push_back(i);
+        }
+    }
+    let current = owner(item);
+    *owners = next
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|rule| {
+            let line = rule.as_str()?;
+            match slots.get_mut(line).and_then(VecDeque::pop_front) {
+                Some(index) => owners.get(index).cloned().flatten(),
+                None => Some(current.clone()),
+            }
+        })
+        .collect();
+}
+
 fn is_plain_object(value: &Value) -> bool {
     value.is_object()
 }
 
 /// Combine array leaves, deduplicating by stringified value.
-fn merge_list(base: &Value, next: &Value, mode: &str) -> Value {
+fn merge_list(
+    base: &Value,
+    next: &Value,
+    mode: &str,
+    mut accepted: impl FnMut(Option<usize>),
+) -> Value {
     let empty = Vec::new();
     let lhs = base.as_array().unwrap_or(&empty);
     let rhs = next.as_array().unwrap_or(&empty);
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<Value> = Vec::new();
-    let mut push = |value: &Value, out: &mut Vec<Value>| {
-        let key = serde_json::to_string(value).unwrap_or_default();
-        if seen.insert(key) {
-            out.push(value.clone());
-        }
-    };
-    if mode == "prepend" {
-        for value in rhs {
-            push(value, &mut out);
-        }
-        for value in lhs {
-            push(value, &mut out);
-        }
+    let ordered = if mode == "prepend" {
+        [(rhs, false), (lhs, true)]
     } else {
-        for value in lhs {
-            push(value, &mut out);
-        }
-        for value in rhs {
-            push(value, &mut out);
+        [(lhs, true), (rhs, false)]
+    };
+    for (list, original) in ordered {
+        for (index, value) in list.iter().enumerate() {
+            let key = serde_json::to_string(value).unwrap_or_default();
+            if seen.insert(key) {
+                accepted(original.then_some(index));
+                out.push(value.clone());
+            }
         }
     }
     Value::Array(out)
@@ -68,6 +123,14 @@ fn merge_list(base: &Value, next: &Value, mode: &str) -> Value {
 /// base list is combined with the override list. The modifier name is always
 /// written back as the clean `key`, so `+rules` becomes `rules`.
 pub fn merge_override_object(base: &mut Map<String, Value>, r#override: &Map<String, Value>) {
+    merge_object(base, r#override, None);
+}
+
+fn merge_object(
+    base: &mut Map<String, Value>,
+    r#override: &Map<String, Value>,
+    mut trace: Option<(&mut RuleOwners, &OverrideItem)>,
+) {
     for (raw_key, value) in r#override.iter() {
         let mut key = raw_key.clone();
         let mut mode: Option<&str> = None;
@@ -79,12 +142,30 @@ pub fn merge_override_object(base: &mut Map<String, Value>, r#override: &Map<Str
             mode = Some("prepend");
         }
 
+        let source = trace.as_mut().filter(|_| key == "rules");
         if let Some(direction) = mode {
-            let merged = merge_list(base.get(&key).unwrap_or(&Value::Null), value, direction);
+            let previous = base.get(&key).unwrap_or(&Value::Null);
+            let merged = if let Some((owners, item)) = source {
+                let current = owner(item);
+                let mut updated = Vec::new();
+                let merged = merge_list(previous, value, direction, |index| {
+                    updated.push(match index {
+                        Some(i) => owners.get(i).cloned().flatten(),
+                        None => Some(current.clone()),
+                    });
+                });
+                **owners = updated;
+                merged
+            } else {
+                merge_list(previous, value, direction, |_| {})
+            };
             base.insert(key, merged);
             continue;
         }
 
+        if let Some((owners, item)) = source {
+            **owners = vec![Some(owner(item)); value.as_array().map_or(0, Vec::len)];
+        }
         let base_value = base.get(&key).cloned().unwrap_or(Value::Null);
         if is_plain_object(&base_value) && is_plain_object(value) {
             if let (Some(base_object), Some(override_object)) =
@@ -139,6 +220,14 @@ pub fn validate_override_content(item: &OverrideItem) -> Option<String> {
 /// a base profile document. With no runnable overrides the base text is
 /// returned verbatim.
 pub fn apply_overrides_to_document(base: &str, items: &[OverrideItem]) -> ApplyOverridesResult {
+    apply_with_rule_owners(base, items, None)
+}
+
+pub(crate) fn apply_with_rule_owners(
+    base: &str,
+    items: &[OverrideItem],
+    mut owners: Option<&mut RuleOwners>,
+) -> ApplyOverridesResult {
     let runnable: Vec<&OverrideItem> = items.iter().filter(|item| is_runnable(item)).collect();
     if runnable.is_empty() {
         return ApplyOverridesResult {
@@ -165,13 +254,22 @@ pub fn apply_overrides_to_document(base: &str, items: &[OverrideItem]) -> ApplyO
                 warnings.push(format!("覆写「{}」YAML 解析失败，已跳过", item.name));
                 continue;
             };
-            merge_override_object(&mut config, &r#override);
+            merge_object(
+                &mut config,
+                &r#override,
+                owners.as_deref_mut().map(|v| (v, item)),
+            );
         } else {
             // JS kind: the sealed sandbox (see module doc).
             let result =
                 crate::js_sandbox::run_js_override(&item.content, &Value::Object(config.clone()));
             config = match result.next {
-                Value::Object(map) => map,
+                Value::Object(map) => {
+                    if let Some(owners) = owners.as_deref_mut() {
+                        trace_script(&config, &map, item, owners);
+                    }
+                    map
+                }
                 // run_js_override always returns an object here; the guard
                 // keeps the merge chain object-typed regardless.
                 _ => continue,
@@ -318,6 +416,67 @@ mod tests {
             content: content.into(),
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn traced_yaml_obeys_replacement_and_first_occurrence_in_both_directions() {
+        let base = "rules:\n  - MATCH,OLD\n";
+        let items = [
+            item("yaml", "rules:\n  - MATCH,A\n  - MATCH,A\n  - MATCH,B\n", 0),
+            item(
+                "yaml",
+                "rules+: ['MATCH,A', 'MATCH,C']\n+rules: ['MATCH,B']\n",
+                1,
+            ),
+            item("yaml", "dns:\n  rules: [other]\n", 2),
+            item("yaml", "rules: [invalid", 3),
+        ];
+        let mut owners = Vec::new();
+        let result = apply_with_rule_owners(base, &items, Some(&mut owners));
+        assert_eq!(result.text, apply_overrides_to_document(base, &items).text);
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(
+            parse_yaml_to_object(&result.text).unwrap()["rules"],
+            json!(["MATCH,B", "MATCH,A", "MATCH,C"])
+        );
+        assert_eq!(
+            owners
+                .iter()
+                .map(|owner| owner.as_ref().unwrap().id.as_str())
+                .collect::<Vec<_>>(),
+            ["id-1", "id-0", "id-1"]
+        );
+    }
+
+    #[test]
+    fn script_reordering_preserves_existing_occurrences_and_claims_only_new_lines() {
+        let items = [
+            item("yaml", "+rules: ['MATCH,A']\n", 0),
+            item(
+                "js",
+                "function main(c) { c.rules.reverse(); c.rules.push('MATCH,A'); }",
+                1,
+            ),
+            item(
+                "js",
+                "function main(c) { return {rules:[c.rules[1], c.rules[2], 'MATCH,C']}; }",
+                2,
+            ),
+        ];
+        let mut owners = Vec::new();
+        let result = apply_with_rule_owners("rules: ['MATCH,B']\n", &items, Some(&mut owners));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(
+            parse_yaml_to_object(&result.text).unwrap()["rules"],
+            json!(["MATCH,A", "MATCH,A", "MATCH,C"])
+        );
+        assert_eq!(
+            owners
+                .iter()
+                .map(|owner| owner.as_ref().unwrap().id.as_str())
+                .collect::<Vec<_>>(),
+            ["id-0", "id-1", "id-2"]
+        );
     }
 
     #[test]

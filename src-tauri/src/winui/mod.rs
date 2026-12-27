@@ -191,7 +191,8 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                     .map(|(index, r)| {
                         json!({
                             "index": index + 1, "type": r["type"], "payload":r["payload"],
-                            "proxy":r["proxy"], "hits": r["extra"]["hitCount"]
+                            "proxy":r["proxy"], "hits": r["extra"]["hitCount"],
+                            "disabled": r["extra"]["disabled"].as_bool().unwrap_or(false)
                         })
                     })
                     .collect(),

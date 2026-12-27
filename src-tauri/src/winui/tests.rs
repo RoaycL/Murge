@@ -148,7 +148,7 @@ async fn close_requires_the_target_to_disappear_not_just_a_204() {
 #[tokio::test]
 async fn rule_order_is_the_match_order_and_unknown_hits_are_not_zero() {
     let rules = json!({"rules":[
-        {"index":9,"type":"Domain","payload":"example.org","proxy":"Route","size":1,"extra":{"hitCount":0}},
+        {"index":9,"type":"Domain","payload":"example.org","proxy":"Route","size":1,"extra":{"hitCount":0,"disabled":true}},
         {"index":2,"type":"Match","payload":"","proxy":"DIRECT","size":1}
     ]});
     let server = MockServer::start("fixture", move |_, path, _| match path {
@@ -159,8 +159,8 @@ async fn rule_order_is_the_match_order_and_unknown_hits_are_not_zero() {
     assert_eq!(
         rules,
         json!([
-            {"index":1,"type":"Domain","payload":"example.org","proxy":"Route","hits":0},
-            {"index":2,"type":"Match","payload":"","proxy":"DIRECT","hits":null}
+            {"index":1,"type":"Domain","payload":"example.org","proxy":"Route","hits":0,"disabled":true},
+            {"index":2,"type":"Match","payload":"","proxy":"DIRECT","hits":null,"disabled":false}
         ])
     );
 }

@@ -129,7 +129,24 @@ internal sealed partial class OverridesPage : NativePage
         await LocalStore.Feedback(result.Str("reloadError"));
     }
 
+    internal static async Task EditById(FrameworkElement owner, string id)
+    {
+        var snapshot = await Call("overrides:list");
+        var item = snapshot.Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
+        if (id.Length == 0 || item.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("这项覆写已不存在，请刷新规则列表。");
+        var profiles = (await Call("profiles:list")).Rows().ToArray();
+        if (owner.IsLoaded) await EditDocument(owner, item, profiles);
+    }
+
     private async Task Editor(JsonElement item, JsonElement[] profiles)
+    {
+        if (!await EditDocument(this, item, profiles)) return;
+        if (item.Str("id").Length == 0) _search = "";
+        if (IsLoaded) await LoadAsync(default);
+    }
+
+    private static async Task<bool> EditDocument(FrameworkElement owner, JsonElement item, JsonElement[] profiles)
     {
         var id = item.Str("id");
         var name = Field("名称", item.Str("name"));
@@ -143,7 +160,7 @@ internal sealed partial class OverridesPage : NativePage
         }
         var content = Field("覆写内容", item.Str("content"), 11);
         string warning = "";
-        if (!await Edit(this, id.Length == 0 ? "新增覆写" : "编辑覆写", "保存", async () =>
+        if (!await Edit(owner, id.Length == 0 ? "新增覆写" : "编辑整项覆写", "保存", async () =>
         {
             if (scope.SelectedIndex < 0) throw new InvalidOperationException("请选择作用范围。");
             var input = new
@@ -157,10 +174,9 @@ internal sealed partial class OverridesPage : NativePage
             if (input.content.Trim().Length == 0) throw new InvalidOperationException("请填写覆写内容。");
             var saved = id.Length == 0 ? await Call("overrides:create", input) : await Call("overrides:update", id, input);
             warning = saved.Str("reloadError");
-        }, name, kind, scope, content, Label("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。", true))) return;
-        if (id.Length == 0) _search = "";
-        await LoadAsync(default);
+        }, name, kind, scope, content, Label("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。", true))) return false;
         await LocalStore.Feedback(warning);
+        return true;
     }
 
     private async Task ValidateOverrides()

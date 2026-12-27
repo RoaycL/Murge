@@ -330,15 +330,21 @@ impl OverrideService {
 
     /// The overrides alone, without the local layer (the base the 本地节点与
     /// 规则 editor diffs against).
-    pub fn apply_overrides_only(
+    pub(crate) fn apply_overrides_only(
         &self,
         base_document: &str,
         profile_id: Option<&str>,
-    ) -> Result<String, IpcError> {
+    ) -> (String, crate::override_apply::RuleOwners) {
         let mut state = self.guard();
         self.ensure_loaded(&mut state);
         let effective = self.effective_overrides(&state, profile_id);
-        Ok(apply_overrides_to_document(base_document, &effective).text)
+        let mut owners = Vec::new();
+        let result = crate::override_apply::apply_with_rule_owners(
+            base_document,
+            &effective,
+            Some(&mut owners),
+        );
+        (result.text, owners)
     }
 
     /// Redacted preview of what the effective override set does to the active

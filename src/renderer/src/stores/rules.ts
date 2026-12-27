@@ -27,6 +27,7 @@ export const useRulesStore = defineStore('rules', () => {
   const search = ref('')
   const sortKey = ref<RulesSortKey>('index')
   const sortDirection = ref<SortDirection>('asc')
+  let request = 0
 
   const visibleRows = computed<MihomoRule[]>(() => {
     const term = search.value.trim().toLowerCase()
@@ -70,13 +71,16 @@ export const useRulesStore = defineStore('rules', () => {
   })
 
   async function load(): Promise<void> {
+    const current = ++request
     status.value = 'loading'
     lastError.value = null
     try {
       const result = await window.desktop.mihomo.getRules()
+      if (current !== request) return
       rows.value = result.rules
       status.value = 'ready'
     } catch (error) {
+      if (current !== request) return
       lastError.value = toProtocolError(error).message
       rows.value = []
       status.value = 'error'
@@ -97,6 +101,7 @@ export const useRulesStore = defineStore('rules', () => {
   }
 
   function reset(): void {
+    ++request
     status.value = 'idle'
     lastError.value = null
     rows.value = []

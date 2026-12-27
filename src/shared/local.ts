@@ -24,6 +24,16 @@ export interface LocalRule {
   rule: string
 }
 
+/** One final rule in the active profile, before runtime-only rules are prepended. */
+export interface RuleSource {
+  position: number
+  kind: 'local' | 'override' | 'edited' | 'tailnet'
+  id: string
+  name: string
+  rule: string
+  editId: string
+}
+
 export type RuleEditAction = 'disable' | 'retarget' | 'replace'
 
 /** A change to one of the subscription's own rules, matched by content. */
@@ -90,6 +100,9 @@ export interface LocalState {
   staleEdits: string[]
   skippedNodes: string[]
   skippedRules: string[]
+  /** Total includes untouched subscription rules, which have no source record. */
+  ruleCount?: number
+  ruleSources?: RuleSource[]
   skippedGroups?: string[]
   /** Per local node id: groups it should join that the active config lacks. */
   missingGroups?: Record<string, string[]>
@@ -237,13 +250,17 @@ export function formatRuleLine(rule: ParsedRule): string {
   return parts.join(',')
 }
 
-/** Normalized identity of a rule, comparable with a `/rules` row. */
-export function ruleIdentity(type: string, payload: string, target: string): string {
+export function normalizedRuleType(type: string): string {
   let flat = type.replace(/[-_]/g, '').toUpperCase()
   if (flat === 'IPCIDR6') flat = 'IPCIDR'
   if (flat === 'SRCIPCIDR6') flat = 'SRCIPCIDR'
   if (flat === 'FINAL') flat = 'MATCH'
-  return `${flat}|${payload.trim().toLowerCase()}|${target.trim()}`
+  return flat
+}
+
+/** Normalized identity of a rule, comparable with a `/rules` row. */
+export function ruleIdentity(type: string, payload: string, target: string): string {
+  return `${normalizedRuleType(type)}|${payload.trim().toLowerCase()}|${target.trim()}`
 }
 
 /** Tailscale's tailnet rules for a node (local_edits.rs `tailnet_rules_for`). */

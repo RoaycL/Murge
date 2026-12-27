@@ -8,7 +8,7 @@ internal sealed record Overview(string Version, string Mode, int MixedPort, int 
 internal sealed record ConnectionRow(string Id, string Host, string Address, string Process,
     string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "");
 
-public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits);
+public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits, bool Disabled = false);
 public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members, string Icon = "", string Fixed = "")
 {
     internal bool CanPin => Type is "URLTest" or "Fallback";

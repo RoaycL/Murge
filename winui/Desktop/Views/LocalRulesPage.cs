@@ -237,17 +237,17 @@ internal sealed partial class LocalRulesPage : NativePage
             position + $"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。";
     }
 
-    // Use the same identity for the visible origin badge and the fresh lookup
-    // when opening the editor. Never classify a row by its filtered position.
-    internal enum Origin { Managed, Local, Tailnet, Edited, Subscription, Fixed, Ambiguous }
+    internal enum Origin { Managed, Local, Tailnet, Edited, Override, Subscription, Fixed, Unconfirmed }
 
+    // Source IDs come from the composition pass. Never infer ownership from a
+    // domain alone: local, override and subscription rows can be identical.
     internal sealed class RuntimeSources
     {
         private readonly record struct Key(string Type, string Payload, string Proxy);
-        private readonly Dictionary<Key, JsonElement> _locals = new();
-        private readonly Dictionary<Key, JsonElement> _edits = new();
-        private readonly HashSet<Key> _tailnet = [];
+        private readonly Dictionary<int, JsonElement> _confirmed = [];
+        private readonly HashSet<Key> _unconfirmed = [];
         private readonly HashSet<string> _managed;
+        internal InlineRule[] Inline { get; }
 
         private static string Network(string value)
         {
@@ -270,82 +270,108 @@ internal sealed partial class LocalRulesPage : NativePage
             return new(type, payload, proxy.Trim());
         }
 
-        private static void Index(Dictionary<Key, JsonElement> map, Key key, JsonElement source)
+        internal RuntimeSources(JsonElement state, RuleRow[] runtime)
         {
-            // The controller does not expose source IDs. Never edit the first of multiple matches.
-            if (!map.TryAdd(key, source)) map[key] = default;
-        }
-
-        private static void Add(Dictionary<Key, JsonElement> map, string line, JsonElement source)
-        {
-            var (fields, target) = SplitRule(line);
-            if (fields.Length > target)
-                Index(map, Identity(fields[0], fields[1], fields[target]), source);
-        }
-
-        internal RuntimeSources(JsonElement state)
-        {
-            var settings = state.Get("settings");
-            var skipped = Strings(state.Get("skippedRules")).ToHashSet();
-            var skippedNodes = Strings(state.Get("skippedNodes")).ToHashSet();
-            var stale = Strings(state.Get("staleEdits")).ToHashSet();
             _managed = Strings(state.Get("managedProxies")).ToHashSet();
-            foreach (var rule in settings.Get("rules").Rows())
-                if (rule.Bool("enabled") && !skipped.Contains(rule.Str("id")))
-                    Add(_locals, rule.Str("rule"), rule);
-            foreach (var node in settings.Get("nodes").Rows())
+            var skipped = Strings(state.Get("skippedRules")).ToHashSet();
+            var locals = state.Get("settings").Get("rules").Rows().ToArray();
+            var positions = new Dictionary<string, int>();
+            var combined = new List<InlineRule>();
+            var count = state.Int("ruleCount");
+            var match = Array.FindIndex(runtime, r => !r.Disabled && TypeKey(r.Type) == "MATCH");
+            var reloadFailed = state.Str("reloadError").Length > 0;
+            // Runtime-only layers prepend rules. Validate each shifted position
+            // against the controller before displaying a number or allowing edits.
+            long prefix = runtime.Length - count;
+            foreach (var source in state.Get("ruleSources").Rows())
             {
-                var config = node.Get("config");
-                if (!node.Bool("enabled") || !node.Bool("tailnetRules") || skippedNodes.Contains(node.Str("id")) ||
-                    !config.Str("type").Equals("tailscale", StringComparison.OrdinalIgnoreCase)) continue;
-                string name = config.Str("name");
-                _tailnet.Add(Identity("DOMAIN-SUFFIX", "ts.net", name));
-                _tailnet.Add(Identity("IP-CIDR", "100.64.0.0/10", name));
-                _tailnet.Add(Identity("IP-CIDR6", "fd7a:115c:a1e0::/48", name));
+                var (fields, target) = SplitRule(source.Str("rule"));
+                int? position = null;
+                if (fields.Length > target)
+                {
+                    var key = Identity(fields[0], fields[1], fields[target]);
+                    var slot = source.Int("position");
+                    if (!reloadFailed && prefix >= 0 && slot > 0 && slot <= count &&
+                        runtime[(int)(prefix + slot - 1)] is { } row &&
+                        key == Identity(row.Type, row.Payload, row.Proxy))
+                    {
+                        if (!row.Disabled) position = row.Index;
+                        _confirmed.Add(row.Index, source);
+                    }
+                    else _unconfirmed.Add(key);
+                }
+                if (source.Str("kind") == "override")
+                    combined.Add(new InlineRule(source, position));
+                else if (source.Str("kind") == "local" && position.HasValue)
+                    positions[source.Str("id")] = position.Value;
             }
-            foreach (var edit in settings.Get("profileEdits").Get(state.Get("profile").Str("id")).Rows())
+            for (int i = 0; i < locals.Length; i++)
             {
-                if (stale.Contains(edit.Str("id"))) continue;
-                if (edit.Str("action") == "replace") Add(_edits, edit.Str("replacement"), edit);
-                else if (edit.Str("action") == "retarget")
-                    Index(_edits, Identity(edit.Str("ruleType"), edit.Str("payload"), edit.Str("newTarget")), edit);
+                var local = locals[i];
+                var id = local.Str("id");
+                combined.Add(new InlineRule(local, positions.TryGetValue(id, out var index) ? index : null,
+                    i > 0, i + 1 < locals.Length, skipped.Contains(id)));
             }
+            // Preserve the configured order of unnumbered local rows and their
+            // original move targets, even while a search hides other entries.
+            Inline = combined.OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.IsOverride)
+                .Select(r => match >= 0 && r.Position > runtime[match].Index ? r with { AfterMatch = true } : r)
+                .ToArray();
         }
 
         internal Origin Find(RuleRow row, out JsonElement source)
         {
-            source = default;
+            if (_confirmed.TryGetValue(row.Index, out source))
+                return source.Str("kind") switch
+                {
+                    "local" => Origin.Local, "tailnet" => Origin.Tailnet,
+                    "override" => Origin.Override, "edited" => Origin.Edited,
+                    _ => Origin.Unconfirmed
+                };
             if (_managed.Contains(row.Proxy)) return Origin.Managed;
             var key = Identity(row.Type, row.Payload, row.Proxy);
-            if (_locals.TryGetValue(key, out source))
-                return source.ValueKind == JsonValueKind.Undefined || _tailnet.Contains(key) || _edits.ContainsKey(key)
-                    ? Origin.Ambiguous : Origin.Local;
-            if (_tailnet.Contains(key)) return Origin.Tailnet;
-            if (_edits.TryGetValue(key, out source))
-                return source.ValueKind == JsonValueKind.Undefined ? Origin.Ambiguous : Origin.Edited;
+            if (_unconfirmed.Contains(key)) return Origin.Unconfirmed;
             return key.Type is "AND" or "OR" or "NOT" or "SUBRULES" or "SCRIPT"
                 ? Origin.Fixed : Origin.Subscription;
         }
     }
 
-    internal static async Task EditRuntime(FrameworkElement owner, RuleRow row, string profile)
+    internal static bool SameRule(RuleRow a, RuleRow b) =>
+        a.Index == b.Index && a.Type == b.Type && a.Payload == b.Payload && a.Proxy == b.Proxy && a.Disabled == b.Disabled;
+
+    internal static async Task EditRuntime(FrameworkElement owner, RuleRow row, string profile, RuntimeSources displayed)
     {
         var state = await Call("local:get-state");
         if (!owner.IsLoaded) return;
         if (state.Get("profile").Str("id") != profile)
             throw new InvalidOperationException("当前配置已变更，请刷新后再选择规则。");
-        var origin = new RuntimeSources(state).Find(row, out var edit);
-        if (origin == Origin.Ambiguous) { Ui.Navigate("/local-rules"); return; }
+        var rows = await Core.RulesAsync(default);
+        if (!owner.IsLoaded) return;
+        var previous = displayed.Find(row, out var before);
+        var origin = new RuntimeSources(state, rows).Find(row, out var source);
+        if (row.Index < 1 || row.Index > rows.Length || !SameRule(rows[row.Index - 1], row) ||
+            previous != origin || source.Str("id") != before.Str("id") || source.Str("editId") != before.Str("editId"))
+            throw new InvalidOperationException("规则顺序或来源已变更，请刷新后再选择规则。");
+        if (origin == Origin.Unconfirmed) throw new InvalidOperationException("当前配置与内核规则不一致，请重载后再试。");
         if (origin == Origin.Tailnet) { Ui.Navigate("/local-nodes"); return; }
         if (origin == Origin.Managed) throw new InvalidOperationException("这条规则由应用自动管理。");
+        var settings = state.Get("settings");
         if (origin == Origin.Local)
         {
-            await WriteRule(owner, edit, state);
+            var local = settings.Get("rules").Rows().Single(r => r.Str("id") == source.Str("id"));
+            await WriteRule(owner, local, state);
+            return;
+        }
+        if (origin == Origin.Override && source.Str("editId").Length == 0)
+        {
+            await OverridesPage.EditById(owner, source.Str("id"));
             return;
         }
         if (origin == Origin.Fixed) throw new InvalidOperationException("复合规则请在配置文档中编辑。");
-        if (state.Get("profile").Str("id").Length == 0)
+        if (profile.Length == 0)
             throw new InvalidOperationException("请先启用一个配置。");
+        var edit = source.Str("editId").Length == 0 ? default :
+            settings.Get("profileEdits").Get(profile).Rows().Single(e => e.Str("id") == source.Str("editId"));
         await EditSubscription(owner, state, edit.Str("ruleType", row.Type), edit.Str("payload", row.Payload),
             edit.Str("target", row.Proxy), edit);
     }

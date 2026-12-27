@@ -91,14 +91,44 @@ public sealed partial class MainWindow
                       - MATCH,REJECT
                     """
             });
-            stage = "persist and verify an exact local rule before the broader suffix";
+            stage = "apply a global override before the suffix and after MATCH";
             Smoke.Record(stage);
-            var warning = await Views.LocalRulesPage.SaveLine(default, "DOMAIN,app.example.test,Smoke");
+            const string overrideName = "全局分流";
+            const string localLine = "DOMAIN,app.example.test,Smoke";
+            const string prependedLine = "DOMAIN,app.example.test,REJECT";
+            const string appendedLine = "DOMAIN,other.example.test,REJECT";
+            var created = await Ui.Call("overrides:create", new
+            {
+                name = overrideName, scope = "global", kind = "yaml",
+                content = $"""
+                    +rules:
+                      - {prependedLine}
+                    rules+:
+                      - {appendedLine}
+                    """
+            });
+            if (created.Str("reloadError") is { Length: > 0 } error)
+                throw new InvalidOperationException($"Global override was saved but not applied: {error}");
+            stage = "verify local, prepended, subscription, MATCH and appended rule order";
+            Smoke.Record(stage);
+            var warning = await Views.LocalRulesPage.SaveLine(default, localLine);
             if (warning != "") throw new InvalidOperationException(warning);
             var rules = await Core.RulesAsync(default);
             int exact = Array.FindIndex(rules, r => r.Payload == "app.example.test" && r.Proxy == "Smoke");
+            int prepended = Array.FindIndex(rules, r => r.Payload == "app.example.test" && r.Proxy == "REJECT");
             int suffix = Array.FindIndex(rules, r => r.Payload == "example.test" && r.Proxy == "DIRECT");
-            if (exact < 0 || suffix <= exact) throw new InvalidOperationException($"Rule priority mismatch: {exact}, {suffix}");
+            int fallback = Array.FindIndex(rules, r => r.Type.Equals("Match", StringComparison.OrdinalIgnoreCase) && r.Proxy == "REJECT");
+            int appended = Array.FindIndex(rules, r => r.Payload == "other.example.test" && r.Proxy == "REJECT");
+            if (exact < 0 || prepended <= exact || suffix <= prepended || fallback <= suffix || appended <= fallback)
+                throw new InvalidOperationException("Rule priority mismatch: " + string.Join(", ",
+                    rules.Select(r => $"{r.Index} {r.Type} {r.Payload} → {r.Proxy}")));
+            // The panel omits subscription rows but must retain their positions in the live order.
+            (string Line, bool IsOverride, string SourceName, int? Position, bool Enabled)[] expectedPanel =
+            [
+                (localLine, false, "本地", rules[exact].Index, true),
+                (prependedLine, true, overrideName, rules[prepended].Index, true),
+                (appendedLine, true, overrideName, rules[appended].Index, true)
+            ];
             stage = "select and confirm a policy";
             Smoke.Record(stage);
             await Core.SelectAsync("Smoke", "REJECT", default);
@@ -218,12 +248,14 @@ public sealed partial class MainWindow
                                     t.IsLoaded && t.ActualWidth > 0 && t.ActualHeight > 0))
                                 throw new InvalidOperationException($"Log list has {list.Items.Count} items but no visible first message.");
                         }
-                        if (page is Views.RulesPage &&
-                            ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
-                                is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
-                            throw new InvalidOperationException("The enabled exact rule did not reach the local rules panel.");
-                        if (page is Views.RulesPage)
+                        if (page is Views.RulesPage rulesPage)
                         {
+                            var list = (ListView)rulesPage.FindName("LocalList");
+                            var panel = list.Items.Cast<Views.InlineRule>()
+                                .Select(r => (r.Line, r.IsOverride, r.SourceName, r.Position, r.Enabled)).ToArray();
+                            if (!list.IsLoaded || list.ActualHeight <= 0 || !panel.SequenceEqual(expectedPanel))
+                                throw new InvalidOperationException($"Rule panel height {list.ActualHeight}, " +
+                                    $"expected {string.Join(" / ", expectedPanel)}, found {string.Join(" / ", panel)}.");
                             if (HeaderAccessory.Child is not TextBox { IsLoaded: true, ActualWidth: >= 160 } filter ||
                                 filter.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y >=
                                 Host.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
@@ -337,34 +369,54 @@ public sealed partial class MainWindow
 
     private static void CheckRuleSources()
     {
-        var sources = new Views.LocalRulesPage.RuntimeSources(JsonSerializer.SerializeToElement(new
+        const string domain = "DOMAIN,EXAMPLE.test,DIRECT";
+        const string ip = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve";
+        var state = JsonSerializer.SerializeToElement(new
         {
-            profile = new { id = "demo" },
-            skippedNodes = new[] { "collision" },
+            ruleCount = 8,
+            skippedRules = new[] { "skipped" },
             settings = new
             {
-                nodes = new[] { new { id = "collision", enabled = true, tailnetRules = true,
-                    config = new { type = "tailscale", name = "Smoke" } } },
                 rules = new[]
                 {
-                    new { id = "ip", enabled = true, rule = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve" },
-                    new { id = "a", enabled = true, rule = "DOMAIN,EXAMPLE.test,DIRECT" },
-                    new { id = "b", enabled = true, rule = "DOMAIN,example.test,DIRECT" }
-                },
-                profileEdits = new { demo = new[]
-                {
-                    new { id = "A", action = "retarget", ruleType = "RuleSet", payload = "Demo", target = "A", newTarget = "DIRECT" },
-                    new { id = "B", action = "retarget", ruleType = "RuleSet", payload = "demo", target = "B", newTarget = "DIRECT" }
-                } }
+                    new { id = "disabled", enabled = false, rule = domain },
+                    new { id = "ip", enabled = true, rule = ip },
+                    new { id = "a", enabled = true, rule = domain },
+                    new { id = "skipped", enabled = true, rule = "DOMAIN,other.test,Missing" }
+                }
+            },
+            ruleSources = new[]
+            {
+                new { position = 1, kind = "local", id = "ip", name = "", rule = ip },
+                new { position = 2, kind = "local", id = "a", name = "", rule = domain },
+                new { position = 3, kind = "override", id = "x", name = "前置", rule = domain },
+                new { position = 5, kind = "edited", id = "B", name = "", rule = "RULE-SET,demo,DIRECT" },
+                new { position = 6, kind = "override", id = "stale", name = "旧版", rule = "RULE-SET,Demo,DIRECT" },
+                new { position = 8, kind = "override", id = "y", name = "追加", rule = "DOMAIN,end.test,REJECT" }
             }
-        }));
-        if (sources.Find(new(1, "RuleSet", "demo", "DIRECT", 0), out var edit) != Views.LocalRulesPage.Origin.Edited ||
-            edit.Str("id") != "B" ||
-            sources.Find(new(4, "IPCIDR", "2001:db8::/32", "DIRECT", 0), out var ip) != Views.LocalRulesPage.Origin.Local ||
-            ip.Str("id") != "ip" ||
-            sources.Find(new(2, "DomainSuffix", "ts.net", "Smoke", 0), out _) != Views.LocalRulesPage.Origin.Subscription ||
-            sources.Find(new(3, "Domain", "example.test", "DIRECT", 0), out _) != Views.LocalRulesPage.Origin.Ambiguous)
-            throw new InvalidOperationException("A runtime row would open the wrong source rule.");
+        });
+        RuleRow[] rows = [
+            new(1, "DomainSuffix", "ts.net", "Smoke", 0),
+            new(2, "IPCIDR", "2001:db8::/32", "DIRECT", 0),
+            new(3, "Domain", "example.test", "DIRECT", 0),
+            new(4, "Domain", "example.test", "DIRECT", 0),
+            new(5, "Domain", "example.test", "DIRECT", 0),
+            new(6, "RuleSet", "demo", "DIRECT", 0),
+            new(7, "RuleSet", "demo", "DIRECT", 0),
+            new(8, "Match", "", "DIRECT", 0),
+            new(9, "Domain", "end.test", "REJECT", 0)
+        ];
+        var sources = new Views.LocalRulesPage.RuntimeSources(state, rows);
+        if (sources.Find(rows[5], out var edit) != Views.LocalRulesPage.Origin.Edited || edit.Str("id") != "B" ||
+            sources.Find(rows[1], out var ipRule) != Views.LocalRulesPage.Origin.Local || ipRule.Str("id") != "ip" ||
+            sources.Find(rows[2], out var local) != Views.LocalRulesPage.Origin.Local || local.Str("id") != "a" ||
+            sources.Find(rows[3], out var item) != Views.LocalRulesPage.Origin.Override || item.Str("id") != "x" ||
+            sources.Find(rows[4], out _) != Views.LocalRulesPage.Origin.Subscription ||
+            sources.Find(rows[6], out _) == Views.LocalRulesPage.Origin.Override ||
+            !sources.Inline.Select(r => r.Position).SequenceEqual(new int?[] { 2, 3, 4, 9, null, null, null }) ||
+            !sources.Inline[3].AfterMatch || sources.Inline[4].Enabled || !sources.Inline[5].Skipped ||
+            new Views.LocalRulesPage.RuntimeSources(state, []).Inline.Any(r => r.Position.HasValue))
+            throw new InvalidOperationException("Rule source, runtime position or inactive status is incorrect.");
     }
 
     private void CheckAppearance()

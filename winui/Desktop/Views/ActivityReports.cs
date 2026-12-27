@@ -70,11 +70,11 @@ internal sealed partial class ActivityPage
                 var totals = snapshot.Get("totals");
                 StackPanel Stat(string title, string value) => Stack(Label(title, true),
                     new TextBlock { Text = value, Style = StyleFor("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
-                output.Children.Add(Dashboard.Columns(
-                    Stat($"{window.SelectedItem}流量", Format.Bytes(RecordedBytes(totals, "total"))),
-                    Stat("上传", Format.Bytes(RecordedBytes(totals, "up"))),
-                    Stat("下载", Format.Bytes(RecordedBytes(totals, "down"))),
-                    Stat("连接数", totals.Int("count").ToString("N0"))));
+                output.Children.Add(Dashboard.Pair(
+                    Dashboard.Columns(Stat($"{window.SelectedItem}流量", Format.Bytes(RecordedBytes(totals, "total"))),
+                        Stat("上传", Format.Bytes(RecordedBytes(totals, "up")))),
+                    Dashboard.Columns(Stat("下载", Format.Bytes(RecordedBytes(totals, "down"))),
+                        Stat("连接数", totals.Int("count").ToString("N0"))), 580));
                 if (range is "7d" or "30d")
                     output.Children.Add(Label("总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。", true));
                 output.Children.Add(CalendarUsage(hourly, today, month));
@@ -93,7 +93,16 @@ internal sealed partial class ActivityPage
                 var processesPanel = Stack(Dashboard.Heading("进程排行", true),
                     Label($"已采集 {Format.Bytes(RecordedBytes(processes, "observedBytes"))}", true));
                 if (entries.Length == 0) processesPanel.Children.Add(Label("尚未采集到进程用量。", true));
-                else processesPanel.Children.Add(new ListView { ItemsSource = entries, MaxHeight = 240, SelectionMode = ListViewSelectionMode.None });
+                else
+                {
+                    var list = new ListView { ItemsSource = entries, MaxHeight = 240, SelectionMode = ListViewSelectionMode.None };
+                    AutomationProperties.SetName(list, "进程流量排行");
+                    list.ContainerContentChanging += (_, args) =>
+                    {
+                        if (!args.InRecycleQueue) ToolTipService.SetToolTip(args.ItemContainer, args.Item);
+                    };
+                    processesPanel.Children.Add(list);
+                }
                 output.Children.Add(Dashboard.Pair(periodsPanel, processesPanel));
                 output.Children.Add(Label($"本机最多保留 {capacity.Int("maxBuckets")} 条记录，覆盖 {capacity.Int("retentionHours")} 小时。", true));
             }
@@ -243,7 +252,7 @@ internal sealed partial class ActivityPage
         async Task Resolve(bool all, bool fetch)
         {
             if (!picker.IsEnabled) throw new InvalidOperationException("正在查询网络信息，请稍候。");
-            picker.IsEnabled = false;
+            picker.IsEnabled = reveal.IsEnabled = false;
             reveal.IsChecked = false;
             results = [];
             output.Text = "正在处理…";
@@ -265,7 +274,7 @@ internal sealed partial class ActivityPage
                 if (IsLoaded && current == reportId) Display();
             }
             catch { output.Text = "操作失败，请重试。"; throw; }
-            finally { picker.IsEnabled = true; }
+            finally { picker.IsEnabled = reveal.IsEnabled = true; }
         }
         picker.SelectionChanged += (_, _) => Describe();
         reveal.Checked += (_, _) => Display();

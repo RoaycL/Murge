@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -127,43 +128,75 @@ public sealed partial class MainWindow
             stage = "verify native appearance preferences and opaque fallback";
             Smoke.Record(stage);
             CheckAppearance();
-            foreach (var theme in new[] { "light", "dark" })
+            foreach (var compact in new[] { false, true })
             {
-                SetAppearance(Appearance with { Theme = theme });
-                var suffixName = theme == "dark" ? "-dark" : "";
-                foreach (var route in Route.All)
+                if (compact)
                 {
-                    stage = $"render {route.Id} ({theme})";
+                    stage = "minimum window, large text, long errors and dialog dismissal";
                     Smoke.Record(stage);
-                    var page = ShowPage(route.Id);
-                    await page.RefreshAsync(default);
-                    if (page is Views.ConnectionsPage connections)
+                    AppWindow.Resize(new Windows.Graphics.SizeInt32(720, 540));
+                    ApplyStyle(await Ui.Call("ui-style:set", new { fontScale = "larger" }));
+                    for (int i = 0; i < 40 && Surface.ActualWidth >= 832; i++) await Task.Delay(50);
+                    await CheckCompactLayoutAsync();
+                }
+                foreach (var theme in new[] { "light", "dark" })
+                {
+                    SetAppearance(Appearance with { Theme = theme });
+                    var suffixName = (compact ? "-compact" : "") + (theme == "dark" ? "-dark" : "");
+                    foreach (var route in Route.All)
                     {
-                        var list = (ListView)connections.FindName("ConnectionList");
-                        list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
-                        for (int i = 0; i < 50 && connections.SaveRuleButton is not { IsLoaded: true }; i++)
-                            await Task.Delay(100);
+                        stage = $"render {route.Id} ({theme}, {Surface.ActualWidth} × {Surface.ActualHeight})";
+                        Smoke.Record(stage);
+                        _history.Clear();
+                        if (!_items.ContainsKey(route.Id)) _history.Push(route.Id == "sidebar" ? "appearance" : "more");
+                        var page = ShowPage(route.Id);
+                        await page.RefreshAsync(default);
+                        ShowLastUpdate();
+                        if (page is Views.ConnectionsPage connections)
+                        {
+                            var list = (ListView)connections.FindName("ConnectionList");
+                            list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
+                            for (int i = 0; i < 50 && connections.SaveRuleButton is not { IsLoaded: true }; i++)
+                                await Task.Delay(100);
+                        }
+                        await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
+                        Surface.UpdateLayout();
+                        if (page is Views.ConnectionsPage detail)
+                        {
+                            if (!detail.ConnectionDrawer.IsPaneOpen || detail.ConnectionDrawer.Pane is not
+                                Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } })
+                                throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
+                            if (detail.SaveRuleButton is not { IsLoaded: true, ActualHeight: > 0 } save)
+                                throw new InvalidOperationException("Save Rule was not rendered.");
+                            if (compact)
+                            {
+                                save.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                                await Task.Delay(250);
+                            }
+                            var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
+                            if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
+                                throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
+                            if (compact)
+                            {
+                                detail.ConnectionDrawer.IsPaneOpen = false;
+                                for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
+                                if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
+                                    throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
+                            }
+                        }
+                        else if (Overlays.Children.Count != 0)
+                            throw new InvalidOperationException("A previous page left its drawer attached.");
+                        if (page is Views.RulesPage &&
+                            ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
+                                is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
+                            throw new InvalidOperationException("The enabled exact rule did not reach the local rules panel.");
+                        if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
+                            throw new InvalidOperationException("The current theme or page header was not applied.");
+                        var expectedBack = _items.ContainsKey(route.Id) ? Visibility.Collapsed : Visibility.Visible;
+                        if (Back.Visibility != expectedBack)
+                            throw new InvalidOperationException("Back control does not match page history.");
+                        await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
                     }
-                    await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
-                    Surface.UpdateLayout();
-                    if (page is Views.ConnectionsPage detail)
-                    {
-                        if (!detail.ConnectionDrawer.IsPaneOpen || detail.ConnectionDrawer.Pane is not
-                            Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } })
-                            throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
-                        if (detail.SaveRuleButton is not { IsLoaded: true, ActualHeight: > 0 } save ||
-                            save.TransformToVisual(Surface).TransformPoint(new(0, save.ActualHeight)).Y > Surface.ActualHeight - 16)
-                            throw new InvalidOperationException("The default window must show Save Rule without scrolling.");
-                    }
-                    else if (Overlays.Children.Count != 0)
-                        throw new InvalidOperationException("A previous page left its drawer attached.");
-                    if (page is Views.RulesPage &&
-                        ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
-                            is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
-                        throw new InvalidOperationException("The enabled exact rule did not reach the local rules panel.");
-                    if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
-                        throw new InvalidOperationException("The current theme or page header was not applied.");
-                    await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
                 }
             }
             Smoke.Record("ok");
@@ -179,8 +212,40 @@ public sealed partial class MainWindow
         }
     }
 
+    private async Task CheckCompactLayoutAsync()
+    {
+        if (Surface.ActualWidth >= 832 || !Navigation.IsPaneToggleButtonVisible)
+            throw new InvalidOperationException("Compact navigation is missing its pane toggle.");
+        var detail = string.Join("\n", Enumerable.Repeat("这是一条用于检查长错误信息的测试消息。", 24));
+        Report(new InvalidOperationException(detail), "测试操作失败");
+        Surface.UpdateLayout();
+        await Task.Delay(150);
+        if (Messages.ActualHeight <= 0 || Messages.ActualHeight > 141 || Host.ActualHeight < 120)
+            throw new InvalidOperationException($"Error panel {Messages.ActualHeight} obscured page {Host.ActualHeight}.");
+        ActionProblem.IsOpen = false;
+
+        var input = Views.LocalForms.Field("保留编辑内容", detail, 12);
+        var dialog = Ui.Dialog("检查多行编辑器", ScrollContent(input), "保存");
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Opened += (_, _) => opened.TrySetResult();
+        var operation = dialog.ShowAsync();
+        try
+        {
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!input.IsLoaded || input.ActualWidth <= 0 || input.ActualHeight <= 0)
+                throw new InvalidOperationException("The editor is not accessible in the compact dialog.");
+        }
+        finally { dialog.Hide(); }
+        if (await operation == ContentDialogResult.Primary)
+            throw new InvalidOperationException("Dismissing the editor must not commit its content.");
+    }
+
     private void CheckAppearance()
     {
+        if (ParseAccent("#abc") != ParseAccent("#aabbcc") || ParseAccent("#aabbcc77") != null ||
+            AccentInk(Microsoft.UI.Colors.Red) != Microsoft.UI.Colors.Black ||
+            AccentInk(Microsoft.UI.Colors.MidnightBlue) != Microsoft.UI.Colors.White)
+            throw new InvalidOperationException("Accent input or foreground contrast changed.");
         var original = Appearance;
         var reduced = new DesktopAppearance("dark", HighContrast: true, ReduceMotion: true);
         reduced.Save();

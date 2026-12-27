@@ -36,7 +36,8 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="连接详情" Style="{StaticResource SubtitleTextBlockStyle}" />
-                                <TextBlock Text="{Binding Identity}" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Identity}" ToolTipService.ToolTip="{Binding Identity}"
+                                           Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <Button x:Name="Dismiss" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="CollapseClicked"
                                     AutomationProperties.Name="收起详情" ToolTipService.ToolTip="收起详情 (Esc)">
@@ -111,13 +112,18 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <Grid BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
                 <SelectorBar x:Name="Mode" HorizontalAlignment="Left" AutomationProperties.Name="连接状态">
                     <SelectorBar.Items>
                         <SelectorBarItem x:Name="Active" Text="活动中  —" />
                         <SelectorBarItem x:Name="Closed" Text="已关闭  —" ToolTipService.ToolTip="最近关闭的 500 条连接" />
                     </SelectorBar.Items>
                 </SelectorBar>
-                <TextBlock x:Name="CountLabel" HorizontalAlignment="Right" Style="{StaticResource ColumnLabel}" />
+                <TextBlock x:Name="CountLabel" Grid.Column="1" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                           Style="{StaticResource ColumnLabel}" />
             </Grid>
             <StackPanel Grid.Row="1" Spacing="6">
                 <Grid ColumnSpacing="10">
@@ -174,19 +180,21 @@
                                                Style="{StaticResource Cell}" FontWeight="SemiBold" FontSize="15" />
                                     <Grid ColumnSpacing="6" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" MaxWidth="66" />
                                             <ColumnDefinition Width="*" MaxWidth="210" />
-                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" MaxWidth="164" />
                                         </Grid.ColumnDefinitions>
                                         <Border Style="{StaticResource ConnectionTag}">
-                                            <TextBlock Text="{Binding Network}" Style="{StaticResource ColumnLabel}" />
+                                            <TextBlock Text="{Binding Network}" ToolTipService.ToolTip="{Binding Network}"
+                                                       TextTrimming="CharacterEllipsis" Style="{StaticResource ColumnLabel}" />
                                         </Border>
                                         <Border Grid.Column="1" Style="{StaticResource ConnectionTag}">
                                             <TextBlock Text="{Binding Chain}" ToolTipService.ToolTip="{Binding Chain}"
                                                        Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
                                         </Border>
                                         <Border Grid.Column="2" Style="{StaticResource ConnectionTag}">
-                                            <TextBlock Text="{Binding Traffic}" Style="{StaticResource ColumnLabel}" />
+                                            <TextBlock Text="{Binding Traffic}" ToolTipService.ToolTip="{Binding Traffic}"
+                                                       TextTrimming="CharacterEllipsis" Style="{StaticResource ColumnLabel}" />
                                         </Border>
                                     </Grid>
                                 </StackPanel>
@@ -195,7 +203,8 @@
                                 <FontIcon Grid.Column="3" Glyph="&#xE76C;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <Button Grid.Column="4" Style="{StaticResource SubtleButtonStyle}" Width="30" Height="30"
                                         Padding="0" Visibility="{Binding CloseVisibility}" Click="CloseClicked"
-                                        ToolTipService.ToolTip="关闭连接" AutomationProperties.Name="关闭连接">
+                                        IsEnabled="{Binding CanClose}" ToolTipService.ToolTip="关闭连接"
+                                        AutomationProperties.Name="{Binding CloseDescription}">
                                     <FontIcon Glyph="&#xE711;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
                                 </Button>
                             </Grid>

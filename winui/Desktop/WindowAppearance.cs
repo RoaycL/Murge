@@ -53,7 +53,9 @@ public sealed partial class MainWindow
     private readonly bool _customTitle = AppWindowTitleBar.IsCustomizationSupported();
     private Color? _customAccent;
     internal DesktopAppearance Appearance { get; private set; } = new();
-    internal bool ContrastEnabled => _themeSettings.HighContrast || Appearance.HighContrast;
+    internal bool SystemContrast => _themeSettings.HighContrast;
+    internal bool ContrastEnabled => SystemContrast || Appearance.HighContrast;
+    internal bool TransparencyAvailable => !ContrastEnabled && _advancedEffects;
     internal bool MotionEnabled => !Appearance.ReduceMotion && _animations;
     internal string Material { get; private set; } = "";
     internal event Action? AppearanceChanged;
@@ -71,13 +73,15 @@ public sealed partial class MainWindow
         else
         {
             DragRegion.Visibility = Visibility.Collapsed;
-            PageLayout.Padding = new Thickness(24, 24, 20, 16);
         }
         void ArrangeNavigation()
         {
             bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
             Navigation.IsPaneToggleButtonVisible = compact;
             PaneSpace.Height = compact ? 0 : _customTitle ? 52 : 26;
+            PageLayout.Padding = compact
+                ? new Thickness(16, _customTitle ? 42 : 16, 12, 8)
+                : new Thickness(24, _customTitle ? 50 : 24, 20, 16);
             DragRegion.Margin = new Thickness(compact ? 56 : 0, 0, 0, 0);
         }
         Navigation.DisplayModeChanged += (_, _) => ArrangeNavigation();
@@ -117,6 +121,7 @@ public sealed partial class MainWindow
         resources["ControlContentThemeFontSize"] = size;
         Navigation.FontFamily = font;
         Navigation.FontSize = size;
+        Heading.FontFamily = font;
         Heading.FontSize = size * 2;
         _customAccent = accent;
         UpdateMaterials();
@@ -168,7 +173,8 @@ public sealed partial class MainWindow
         var paper = SystemTone(UIElementType.Window, Tone(0xFFFFFFFF, 0xFF111318));
         var ink = SystemTone(UIElementType.WindowText, Tone(0xFF000000, 0xFFFFFFFF));
         var accent = SystemTone(UIElementType.Highlight, contrast ? Tone(0xFF0054A6, 0xFF8AC9FF) : _customAccent ?? Argb(0xFF1587F8));
-        var onAccent = SystemTone(UIElementType.HighlightText, Bright(accent) ? Colors.Black : Colors.White);
+        var actionFill = contrast || _customAccent.HasValue ? accent : Argb(0xFF096ECE);
+        var onAccent = SystemTone(UIElementType.HighlightText, AccentInk(actionFill));
         var start = Tone(0xFFEDF3F9, 0xFF171B23);
         var end = Tone(0xFFF7F4FB, 0xFF201E29);
         if (contrast)
@@ -198,11 +204,19 @@ public sealed partial class MainWindow
         Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
         Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));
         Paint("AccentFillColorDefaultBrush", accent);
-        Paint("AccentFillColorSecondaryBrush", Color.FromArgb(230, accent.R, accent.G, accent.B));
-        Paint("AccentFillColorTertiaryBrush", Color.FromArgb(194, accent.R, accent.G, accent.B));
+        Paint("AccentButtonBackground", actionFill);
+        // Keep hover and pressed text readable even for a very pale or dark user accent.
+        Color Variant(double amount)
+        {
+            byte Shift(byte channel) => (byte)Math.Round(channel + (onAccent.R == 0 ? 255 - channel : -channel) * amount);
+            return Color.FromArgb(255, Shift(actionFill.R), Shift(actionFill.G), Shift(actionFill.B));
+        }
+        Paint("AccentFillColorSecondaryBrush", contrast ? accent : Variant(.09));
+        Paint("AccentFillColorTertiaryBrush", contrast ? accent : Variant(.18));
         Paint("TextOnAccentFillColorPrimaryBrush", onAccent);
-        Paint("AccentTextFillColorPrimaryBrush", contrast ? ink : _customAccent is { } custom && Bright(custom) == dark
-            ? custom : Tone(0xFF1164B9, 0xFF71B8FF));
+        Paint("AccentTextFillColorPrimaryBrush", contrast ? ink :
+            _customAccent is { } custom && (dark ? Luminance(custom) >= .32 : Luminance(custom) <= .14)
+                ? custom : Tone(0xFF1164B9, 0xFF71B8FF));
         var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
         popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
         popover.AlwaysUseFallback = !translucent;
@@ -218,7 +232,15 @@ public sealed partial class MainWindow
         AppearanceChanged?.Invoke();
     }
 
-    private static bool Bright(Color color) => color.R * 299 + color.G * 587 + color.B * 114 > 148000;
+    // Compare black and white using linear sRGB, not the average of encoded channels.
+    internal static Color AccentInk(Color color) => Luminance(color) > .179 ? Colors.Black : Colors.White;
+
+    private static double Luminance(Color color)
+    {
+        static double Linear(double c) => c <= .04045 ? c / 12.92 : Math.Pow((c + .055) / 1.055, 2.4);
+        return .2126 * Linear(color.R / 255d) + .7152 * Linear(color.G / 255d) + .0722 * Linear(color.B / 255d);
+    }
+
     private static Color Argb(uint color) =>
         Color.FromArgb((byte)(color >> 24), (byte)(color >> 16), (byte)(color >> 8), (byte)color);
 }

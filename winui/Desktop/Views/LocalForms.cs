@@ -63,25 +63,31 @@ internal static class LocalForms
     {
         if (owner.XamlRoot is null) return false;
         var problem = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
-        var editor = Stack(fields);
-        var scroller = new ScrollViewer { Content = editor, MaxHeight = 420, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var dialog = Ui.Dialog(title, Stack(problem, scroller), action);
+        var editor = new ContentControl { Content = Stack(fields), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var scroller = ScrollContent(Stack(problem, editor), 420);
+        var dialog = Ui.Dialog(title, scroller, action);
         dialog.DefaultButton = ContentDialogButton.None;
+        bool pending = false;
+        dialog.Closing += (_, e) => { if (pending) e.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, e) =>
         {
+            if (pending) { e.Cancel = true; return; }
             var deferral = e.GetDeferral();
-            editor.IsHitTestVisible = false;
+            pending = true;
+            editor.IsEnabled = false;
             problem.IsOpen = false;
             try { await apply(); }
             catch (Exception error)
             {
                 e.Cancel = true;
-                problem.Message = error.Message;
+                problem.Content = Label(error.Message);
                 problem.IsOpen = true;
+                scroller.ChangeView(null, 0, null, true);
             }
             finally
             {
-                editor.IsHitTestVisible = true;
+                pending = false;
+                editor.IsEnabled = true;
                 deferral.Complete();
             }
         };
@@ -106,6 +112,11 @@ internal static class LocalForms
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, hint);
         var list = new ListView { MaxHeight = 245, SelectionMode = ListViewSelectionMode.Single };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, hint);
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (!args.InRecycleQueue && args.Item is string caption)
+                ToolTipService.SetToolTip(args.ItemContainer, caption);
+        };
         var panel = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var filtered = rows;
         list.SelectionChanged += (_, _) =>

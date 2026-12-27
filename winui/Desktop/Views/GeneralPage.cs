@@ -46,6 +46,7 @@ internal sealed partial class GeneralPage : NativePage
             launch.Content = state.Bool("enabled") ? "关闭开机启动" : "开启开机启动";
             launch.IsEnabled = state.Bool("supported");
             status.Text = state.Str("errorMessage", state.Bool("supported") ? "" : "当前环境不支持开机启动。");
+            status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         DisplayStartup(startup);
         CheckBox Flag(string key, string title) => new() { Content = title, IsChecked = settings.Bool(key) };
@@ -66,11 +67,13 @@ internal sealed partial class GeneralPage : NativePage
         };
         var url = new TextBox
         {
-            Header = "全局测速地址", PlaceholderText = "留空使用内置地址", Text = settings.Str("delayTestUrl")
+            Header = "全局测速地址", PlaceholderText = "留空使用内置地址", Text = settings.Str("delayTestUrl"),
+            IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
         };
         var editor = new TextBox
         {
-            Header = "应用程序路径", Text = settings.Str("profileEditor"), PlaceholderText = "使用系统默认应用", IsReadOnly = true
+            Header = "应用程序路径", Text = settings.Str("profileEditor"), PlaceholderText = "使用系统默认应用",
+            IsReadOnly = true, TextWrapping = TextWrapping.Wrap
         };
         (string Id, string Title)[] sections =
         [
@@ -104,7 +107,8 @@ internal sealed partial class GeneralPage : NativePage
             await Notice("偏好设置已保存", "开机启动行为将在下次登录时生效。");
         }, true);
         return Stack(
-            Card("启动与偏好", Row(launch, status), Row(silent, tray, guard, update)),
+            Card("启动与偏好", Row(launch, status), Row(silent, tray, guard, update),
+                Label("开机启动开关立即生效。其他偏好请在配置编辑器下方点击“保存偏好设置”。", true)),
             Card("托盘与通知", language, new Expander { Header = "在托盘菜单中显示", Content = Row(entries),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch }),
             Card("延迟测试", scope, url),
@@ -159,8 +163,8 @@ internal sealed partial class GeneralPage : NativePage
             $"包含覆写：{(preview.Bool("includesOverrides") ? "是" : "否")}    包含 Sub-Store：{(preview.Bool("includesSubStore") ? "是" : "否")}\n" +
             $"新增 {preview.Int("addCount")} 个文件，替换 {preview.Int("replaceCount")} 个，删除 {preview.Int("removeCount")} 个。\n\n" +
             "恢复将覆盖当前配置并重启应用。请先备份当前配置。确定继续吗？";
-        var acknowledge = new CheckBox { Content = "我已了解当前配置将被覆盖，且此操作无法撤销。" };
-        var dialog = Dialog("恢复配置并重启", Stack(Label(message), acknowledge), "恢复并重启");
+        var acknowledge = new CheckBox { Content = "我已了解此操作无法撤销。" };
+        var dialog = Dialog("恢复配置并重启", Stack(ScrollContent(Label(message), 230), acknowledge), "恢复并重启");
         dialog.IsPrimaryButtonEnabled = false;
         acknowledge.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
         acknowledge.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
@@ -169,8 +173,8 @@ internal sealed partial class GeneralPage : NativePage
 
     private Border WebDav(JsonElement settings)
     {
-        var address = new TextBox { Header = "服务器地址", PlaceholderText = "https://example.com/dav/" };
-        var path = new TextBox { Header = "远程文件路径", PlaceholderText = $"backup/backup{Extension}" };
+        var address = new TextBox { Header = "服务器地址", PlaceholderText = "https://example.com/dav/", IsSpellCheckEnabled = false };
+        var path = new TextBox { Header = "远程文件路径", PlaceholderText = $"backup/backup{Extension}", IsSpellCheckEnabled = false };
         var account = new TextBox { Header = "用户名", Width = 208 };
         var pass = new PasswordBox { Header = "WebDAV 密码", Width = 208, MaxLength = 1024 };
         var key = new PasswordBox { Header = "备份加密口令", Width = 208, MaxLength = 256 };

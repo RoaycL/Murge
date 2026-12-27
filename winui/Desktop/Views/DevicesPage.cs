@@ -46,7 +46,7 @@ internal sealed partial class DevicesPage : NativePage
         var ids = group.Items.Select(c => c.Str("id")).ToHashSet();
         if (!IPAddress.TryParse(group.Name, out _) || ids.Contains(""))
             throw new InvalidOperationException("缺少有效来源地址或连接标识，无法断开。");
-        if (!await Confirm("断开设备连接", $"仅断开 {group.Name} 的这 {ids.Count} 条连接，不影响新建连接。确定继续吗？")) return;
+        if (!await Confirm("断开设备连接", $"仅断开 {group.Title} 的这 {ids.Count} 条连接，不影响新建连接。确定继续吗？") || !IsLoaded) return;
         closing = true;
         generation++;
         string? error = null;
@@ -58,12 +58,18 @@ internal sealed partial class DevicesPage : NativePage
                 catch (Exception ex) { error ??= ex.Message; }
             }
             var snapshot = await Call("mihomo:get-connections");
+            if (!IsLoaded) return;
             var remaining = snapshot.Get("connections").Rows().Count(c => ids.Contains(c.Str("id")));
             if (remaining > 0)
                 throw new InvalidOperationException($"已核对 {ids.Count} 条连接，仍有 {remaining} 条未断开。{error}");
             await Notice("设备连接已断开", $"{group.Name} 原有的 {ids.Count} 条连接均已结束。");
         }
-        finally { closing = false; }
-        if (IsLoaded) await Ui.Window.RefreshAsync();
+        catch (Exception) when (!IsLoaded) { }
+        finally
+        {
+            closing = false;
+            // A partially successful disconnect also changes the live counts.
+            if (IsLoaded) await Ui.Window.RefreshAsync();
+        }
     }
 }

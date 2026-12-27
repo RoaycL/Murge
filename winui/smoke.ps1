@@ -103,7 +103,7 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        if ($shots.Count -ne 52) { throw "Expected all 26 WinUI pages in both themes, got $($shots.Count) images" }
+        if ($shots.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($shots.Count) images" }
         if ($EvidenceDirectory) {
             [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
             $shots | Copy-Item -Destination $EvidenceDirectory

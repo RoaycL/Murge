@@ -8,6 +8,7 @@ internal sealed partial class AboutPage : NativePage
     private readonly TextBlock status = Label("");
     private readonly TextBlock notes = Label("", true);
     private readonly Button check, download, install, beta;
+    private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private bool includeBeta, busy;
     private int generation;
     private string phase = "";
@@ -24,6 +25,9 @@ internal sealed partial class AboutPage : NativePage
                 await Update("updates:install");
         }, true);
         beta = ActionButton("包括 Beta 版本", () => Update("app-settings:set"));
+        actions.Content = Row(check, download, install, beta);
+        status.Text = "正在读取更新状态…";
+        notes.Visibility = Visibility.Collapsed;
     }
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -43,7 +47,7 @@ internal sealed partial class AboutPage : NativePage
             Body.Children.Add(Card(brand.Str("productName"), Label("基于 mihomo 内核的桌面网络客户端。"),
                 Label($"版本 {info.Str("version")}   ·   {platform} {info.Str("arch")}", true), links));
             Body.Children.Add(Card("应用更新", Label("当前使用 WinUI 3 预览版。更新通道中的安装包可能使用原版界面。", true),
-                status, Row(check, download, install, beta), notes));
+                status, actions, notes));
             Body.Children.Add(Card("故障诊断", Label("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。", true),
                 Row(ActionButton("导出诊断报告", LogsPage.ExportDiagnostics),
                     ActionButton("打开日志目录", () => Call("logs:open-folder")))));
@@ -62,8 +66,10 @@ internal sealed partial class AboutPage : NativePage
         if (busy) return;
         generation++;
         busy = true;
+        actions.IsEnabled = false;
         status.Text = channel switch
         {
+            "app-settings:set" => "正在保存更新通道…",
             "updates:install" => "正在启动安装程序…",
             "updates:download" => "正在下载更新…",
             _ => "正在检查更新…"
@@ -86,13 +92,19 @@ internal sealed partial class AboutPage : NativePage
             status.Text = "操作失败，请刷新确认更新状态。";
             throw;
         }
-        finally { busy = false; }
+        finally
+        {
+            busy = false;
+            actions.IsEnabled = phase is not ("checking" or "downloading");
+        }
         if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
     }
 
     private void Display(JsonElement state)
     {
         phase = state.Str("phase");
+        actions.Visibility = Visibility.Visible;
+        actions.IsEnabled = phase is not ("checking" or "downloading");
         var version = state.Str("availableVersion");
         status.Text = phase switch
         {

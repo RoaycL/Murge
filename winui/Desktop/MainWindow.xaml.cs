@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         SizeToDisplay();
         foreach (var bar in new[] { Problem, ActionProblem })
             bar.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) =>
-                bar.Margin = bar.IsOpen ? new Thickness(0, 0, 12, 12) : default);
+                Messages.Visibility = Problem.IsOpen || ActionProblem.IsOpen ? Visibility.Visible : Visibility.Collapsed);
         Navigation.Loaded += Start;
         Navigation.ItemInvoked += (_, e) =>
         {
@@ -154,8 +154,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             var item = new NavigationViewItem
             {
                 Content = route.Title, Tag = route.Id, CornerRadius = new CornerRadius(10),
-                Icon = new FontIcon { Glyph = route.Glyph, FontSize = 17,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] }
+                Icon = new FontIcon { Glyph = route.Glyph, FontSize = 17 }
             };
             _items.Add(id, item);
             return item;
@@ -201,6 +200,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 
     private async void BackClicked(object sender, RoutedEventArgs args)
     {
+        if (OverlayLayer.Children.OfType<SplitView>().FirstOrDefault(view => view.IsPaneOpen) is { } drawer)
+        {
+            drawer.IsPaneOpen = false;
+            return;
+        }
         if (_history.TryPop(out var id)) await NavigateAsync(id);
     }
 
@@ -213,6 +217,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             ? Visibility.Collapsed : Visibility.Visible;
         Navigation.SelectedItem = _items.GetValueOrDefault(id) ?? _items["more"];
         Heading.Text = route.Title;
+        ToolTipService.SetToolTip(Heading, route.Title);
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Problem.IsOpen = ActionProblem.IsOpen = false;
         Status.Text = "";
@@ -247,14 +252,17 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         _timer.Stop();
         using var request = new CancellationTokenSource();
         _request = request;
-        Reload.IsEnabled = false;
-        Progress.IsActive = true;
         try
         {
-            await _page.RefreshAsync(request.Token);
+            // Avoid flashing the spinner and dropping keyboard focus on every live poll.
+            var update = _page.RefreshAsync(request.Token);
+            if (!update.IsCompleted && await Task.WhenAny(update, Task.Delay(300, request.Token)) != update
+                && !request.IsCancellationRequested)
+                Progress.IsActive = true;
+            await update;
             if (request.IsCancellationRequested) return;
             Problem.IsOpen = false;
-            Status.Text = $"更新于 {DateTime.Now:HH:mm:ss}";
+            ShowLastUpdate();
         }
         catch (Exception error)
         {
@@ -277,14 +285,19 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
     }
 
+    private void ShowLastUpdate() => Status.Text = $"更新于 {DateTime.Now:HH:mm:ss}";
+
     internal void Report(Exception error, string? title = null)
     {
         var bar = title == null ? Problem : ActionProblem;
         if (title == null) Status.Text = "未更新";
         bar.Title = title ?? (error is CoreException { Code: "NOT_FOUND" } ? "还没有内核配置" : "无法获取运行状态");
-        bar.Message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
+        var message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
             ? "原生组件缺失或架构不匹配，请重新安装对应架构的版本。"
             : error.Message;
+        if (bar.IsOpen && bar.Content is TextBlock text && text.Text == message) return;
+        bar.Content = Label(message);
         bar.IsOpen = true;
+        if (bar == ActionProblem || !ActionProblem.IsOpen) Messages.ChangeView(null, 0, null, true);
     }
 }

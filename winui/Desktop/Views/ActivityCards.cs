@@ -9,14 +9,28 @@ namespace Client.Views;
 
 internal static class Dashboard
 {
-    internal static Grid Line(FrameworkElement content, FrameworkElement action)
+    internal static Grid Line(FrameworkElement content, FrameworkElement action, int stackBelow = 0)
     {
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(action, 1);
+        content.VerticalAlignment = action.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(content);
         grid.Children.Add(action);
+        if (stackBelow > 0)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.SizeChanged += (_, args) =>
+            {
+                var narrow = args.NewSize.Width < stackBelow;
+                grid.ColumnSpacing = narrow ? 0 : 12;
+                grid.RowSpacing = narrow ? 8 : 0;
+                Grid.SetColumn(action, narrow ? 0 : 1);
+                Grid.SetRow(action, narrow ? 1 : 0);
+            };
+        }
         return grid;
     }
 
@@ -179,29 +193,40 @@ internal sealed partial class ActivityPage
     private async Task EditCards()
     {
         var items = order.ToList();
-        var list = new ListView { Height = 240 };
+        var list = new ListView { MaxHeight = 240 };
+        AutomationProperties.SetName(list, "活动卡片顺序与显示状态");
         void Display(int selected)
         {
             list.ItemsSource = items.Select(id => $"{(id.StartsWith('-') ? "隐藏" : "显示")}    {cards[id.TrimStart('-')].Title}").ToArray();
             list.SelectedIndex = selected;
         }
-        Button Edit(string title, int move) => ActionButton(title, () =>
+        Button Edit(string title, int move)
         {
-            var index = list.SelectedIndex;
-            if (index < 0) return Task.CompletedTask;
-            var to = Math.Clamp(index + move, 0, items.Count - 1);
-            if (move == 0) items[index] = items[index].StartsWith('-') ? items[index][1..] : "-" + items[index];
-            else (items[index], items[to]) = (items[to], items[index]);
-            Display(to);
-            return Task.CompletedTask;
-        });
-        Display(0);
+            var button = new Button { Content = title };
+            list.SelectionChanged += (_, _) =>
+            {
+                var index = list.SelectedIndex;
+                button.IsEnabled = index >= 0 && index + move >= 0 && index + move < items.Count;
+                if (move == 0 && index >= 0) button.Content = items[index].StartsWith('-') ? "显示" : "隐藏";
+            };
+            button.Click += (_, _) =>
+            {
+                var index = list.SelectedIndex;
+                var to = index + move;
+                if (index < 0 || to < 0 || to >= items.Count) return;
+                if (move == 0) items[index] = items[index].StartsWith('-') ? items[index][1..] : "-" + items[index];
+                else (items[index], items[to]) = (items[to], items[index]);
+                Display(to);
+            };
+            return button;
+        }
         var controls = Row(Edit("上移", -1), Edit("下移", 1), Edit("显示或隐藏", 0), ActionButton("重置", () =>
         {
             items = cards.Keys.ToList();
             Display(0);
             return Task.CompletedTask;
         }));
+        Display(0);
         if (!await LocalForms.Edit(this, "排列活动卡片", "保存", () =>
         {
             if (items.All(id => id.StartsWith('-'))) throw new InvalidOperationException("请至少显示一张卡片。");

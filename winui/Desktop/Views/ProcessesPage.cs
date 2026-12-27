@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
@@ -31,6 +32,7 @@ internal sealed partial class ProcessesPage : NativePage
         if (options.Count == 0)
             throw new InvalidOperationException("无法创建规则。进程名或路径为空，或包含逗号、换行符。");
         var targets = LocalStore.Targets(await Call("local:get-state"));
+        if (!IsLoaded) return;
         var match = LocalForms.Choice("匹配方式", options.Keys);
         var route = LocalForms.Choice("目标策略", targets, "DIRECT");
         var preview = Label("");
@@ -64,6 +66,7 @@ internal sealed class ActiveConnections
     private readonly TextBlock detail = Label("");
     private readonly TextBlock history = Label("", true);
     private Group? retained;
+    private bool updating;
     private readonly bool byProcess;
     private Group[] groups = [], filtered = [];
     private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
@@ -73,13 +76,16 @@ internal sealed class ActiveConnections
     {
         this.byProcess = byProcess;
         search.PlaceholderText = byProcess ? "筛选进程名或路径" : "筛选来源地址";
+        AutomationProperties.SetName(search, search.PlaceholderText);
+        AutomationProperties.SetName(order, byProcess ? "进程排序" : "设备排序");
+        AutomationProperties.SetName(list, byProcess ? "活跃进程" : "已连接设备");
         command.Content = ActionButton(action, async () =>
         {
             var group = Selected ?? throw new InvalidOperationException(byProcess ? "请先选择一个进程。" : "请先选择一台设备。");
             if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException("该设备当前没有活跃连接。");
             await run(group);
         });
-        list.SelectionChanged += (_, _) => Describe();
+        list.SelectionChanged += (_, _) => { if (!updating) Describe(); };
         search.TextChanged += (_, _) => Filter();
         order.SelectionChanged += (_, _) => Filter();
         content = Stack(Row(search, order), list, detail, command, history);
@@ -93,7 +99,8 @@ internal sealed class ActiveConnections
         token.ThrowIfCancellationRequested();
         if (ActivityPage.Unavailable(kernel) is not { } message) return true;
         groups = filtered = [];
-        list.ItemsSource = null;
+        retained = null;
+        list.Items.Clear();
         content.Visibility = Visibility.Collapsed;
         status.Text = message;
         return false;
@@ -132,11 +139,32 @@ internal sealed class ActiveConnections
         }).ToArray();
         status.Text = groups.Length == 0 ? "等待新的网络连接" :
             $"当前 {filtered.Length} / {groups.Length} 项   ·   列表按活跃连接统计";
-        if (retained != null && term.Length == 0) filtered = filtered.Append(retained).ToArray();
+        if (retained != null && (retained.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || retained.Path.Contains(term, StringComparison.OrdinalIgnoreCase))) filtered = filtered.Append(retained).ToArray();
+        else retained = null;
         list.Visibility = filtered.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        list.ItemsSource = filtered.Select(g =>
-            $"{g.Title}   ·   {g.Items.Length} 条   ↑ {Format.Bytes(g.Up)}   ↓ {Format.Bytes(g.Down)}").ToArray();
-        list.SelectedIndex = previous == null ? -1 : Array.FindIndex(filtered, g => g.Name == previous.Name && g.Path == previous.Path);
+        // Updating traffic counters must not reset the scroll offset or focus.
+        updating = true;
+        try
+        {
+            while (list.Items.Count > filtered.Length) list.Items.RemoveAt(list.Items.Count - 1);
+            for (int i = 0; i < filtered.Length; i++)
+            {
+                if (i == list.Items.Count)
+                    list.Items.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, MaxLines = 2,
+                        TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+                var row = (TextBlock)list.Items[i];
+                var g = filtered[i];
+                string text = g.Items.Length == 0 ? $"{g.Title}   ·   已结束" :
+                    $"{g.Title}   ·   {g.Items.Length} 条   ↑ {Format.Bytes(g.Up)}   ↓ {Format.Bytes(g.Down)}";
+                if (row.Text == text) continue;
+                row.Text = text;
+                ToolTipService.SetToolTip(row, text);
+            }
+            var index = previous == null ? -1 : Array.FindIndex(filtered, g => g.Name == previous.Name && g.Path == previous.Path);
+            if (list.SelectedIndex != index) list.SelectedIndex = index;
+        }
+        finally { updating = false; }
         Describe();
     }
 

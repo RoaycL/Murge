@@ -38,7 +38,7 @@ internal sealed partial class LocalRulesPage : NativePage
         if (profileId.Length == 0) return;
         var edits = settings.Get("profileEdits").Get(profileId).Rows();
         var stale = Strings(state.Get("staleEdits")).ToHashSet();
-        Body.Children.Add(Card($"订阅规则修改 · {profile.Str("name")}",
+        Body.Children.Add(Card("订阅规则修改", Label($"当前配置 · {profile.Str("name")}", true),
             Browse(edits, "搜索已修改规则", e =>
                 $"{(stale.Contains(e.Str("id")) ? "已失效 · " : "")}{e.Str("ruleType")}  {e.Str("payload")} → {e.Str("target")}",
                 e => Stack(Label(e.Str("action") switch
@@ -130,6 +130,8 @@ internal sealed partial class LocalRulesPage : NativePage
     {
         if (state.ValueKind != JsonValueKind.Object) state = await Call("local:get-state");
         var line = Field("规则内容（可直接修改）", existing.Str("rule"));
+        line.TextWrapping = TextWrapping.Wrap;
+        line.MaxHeight = 108;
         line.PlaceholderText = "DOMAIN,example.com,DIRECT";
         var (parts, index) = SplitRule(line.Text);
         string[] kinds = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "DOMAIN-REGEX",
@@ -157,7 +159,7 @@ internal sealed partial class LocalRulesPage : NativePage
         {
             var text = Required(line.Text, "规则内容");
             warning = await SaveLine(existing, text, readBack);
-        }, kind, payload, target, line, Label("以上方规则内容为准。新规则放在首位。", true));
+        }, kind, payload, target, line, Label("更改类型、匹配值或策略会重新生成规则内容。保存时以规则内容为准，新规则放在首位。", true));
         if (ok) await LocalStore.Feedback(warning);
         return ok;
     }
@@ -272,6 +274,8 @@ internal sealed partial class LocalRulesPage : NativePage
         action.SelectedIndex = edit.Str("action") switch { "disable" => 1, "replace" => 2, _ => 0 };
         var target = Choice("出站策略", LocalStore.Targets(state), edit.Str("newTarget", original));
         var replacement = Field("替换为", edit.Str("replacement"));
+        replacement.TextWrapping = TextWrapping.Wrap;
+        replacement.MaxHeight = 108;
         void DisplayFields()
         {
             target.Visibility = action.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;

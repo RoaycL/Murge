@@ -6,36 +6,44 @@ namespace Client.Views;
 internal sealed partial class SubStorePage : NativePage
 {
     private bool _working;
+    private bool _transitioning;
+    public override bool AutoRefresh => _transitioning;
 
     protected override async Task LoadAsync(CancellationToken token)
     {
+        if (_working) return;
         var state = await Call("substore:get-state");
         token.ThrowIfCancellationRequested();
+        if (_working) return;
+        _transitioning = state.Str("phase") is "starting" or "downloading";
         bool enabled = state.Bool("enabled"), proxy = state.Bool("useProxy");
         bool running = state.Str("phase") == "running" && state.Int("port") is > 0 and <= 65535;
         var versions = state.Get("version");
         string phase = state.Str("phase") switch
         {
-            "running" => "运行中",
+            "running" => running ? "运行中" : "未获取到有效端口",
             "starting" => "正在启动",
             "downloading" => "正在下载组件",
             "error" => "启动失败",
             _ => enabled ? "已停止" : "已停用"
         };
-        var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-        var actions = new List<UIElement>();
+        var progress = new ProgressBar { IsIndeterminate = true, Visibility = _transitioning ? Visibility.Visible : Visibility.Collapsed };
+        var actions = new List<Button>();
 
         async Task Run(Func<Task> work)
         {
             if (_working) return;
             _working = true;
+            foreach (var button in actions) button.IsEnabled = false;
             progress.Visibility = Visibility.Visible;
-            try
+            try { await work(); }
+            finally
             {
-                await work();
-                if (IsLoaded) await LoadAsync(default);
+                _working = false;
+                progress.Visibility = Visibility.Collapsed;
+                foreach (var button in actions) button.IsEnabled = true;
+                if (IsLoaded) await Ui.Window.RefreshAsync();
             }
-            finally { progress.Visibility = Visibility.Collapsed; _working = false; }
         }
 
         if (!running)
@@ -60,12 +68,13 @@ internal sealed partial class SubStorePage : NativePage
         actions.Add(ActionButton("检查并安装更新", () => Run(() => Call("substore:check-update"))));
         actions.Add(ActionButton(proxy ? "改用直连" : "改用代理", () => Run(() => Call("app-settings:set", new { subStoreUseProxy = !proxy }))));
         if (enabled) actions.Add(ActionButton("停用服务", () => Run(() => Call("app-settings:set", new { subStoreEnabled = false }))));
+        if (_transitioning) foreach (var button in actions) button.IsEnabled = false;
 
         Body.Children.Clear();
         Body.Children.Add(Card($"Sub-Store   ·   {phase}",
             Label("首次启动会下载并校验组件。订阅管理界面由本机服务提供，使用默认浏览器打开。", true),
             Label($"连接方式    {(proxy ? "代理" : "直连")}{(running ? $"     本地端口    {state.Int("port")}" : "")}"),
-            Label(state.Bool("assetsReady") ? $"前端    {versions.Str("frontend")}     后端    {versions.Str("backend")}" : "组件尚未安装完成。"),
+            Label(state.Bool("assetsReady") ? $"前端    {versions.Str("frontend", "—")}     后端    {versions.Str("backend", "—")}" : "组件尚未安装完成。"),
             Row(actions.ToArray()), progress));
         if (state.Str("error").Length > 0)
             Body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Error, Message = state.Str("error"), IsOpen = true });

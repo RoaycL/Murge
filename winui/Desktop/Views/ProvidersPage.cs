@@ -8,8 +8,9 @@ internal sealed partial class ProvidersPage : NativePage
 {
     protected override async Task LoadAsync(CancellationToken token)
     {
-        var panel = await Build(this, false, () => LoadAsync(default), token);
+        var panel = await Build(this, false, () => LoadAsync(default), token, filters);
         token.ThrowIfCancellationRequested();
+        if (filters.Updating) return;
         Body.Children.Clear();
         Body.Children.Add(panel);
     }
@@ -35,8 +36,18 @@ internal sealed partial class ProvidersPage : NativePage
         }
     }
 
-    internal static async Task<UIElement> Build(FrameworkElement owner, bool remoteOnly, Func<Task> reload, CancellationToken token)
+    internal sealed class Filters
     {
+        internal int Type;
+        internal bool Pending;
+        internal bool Updating;
+    }
+
+    private readonly Filters filters = new();
+
+    internal static async Task<UIElement> Build(FrameworkElement owner, bool remoteOnly, Func<Task> reload, CancellationToken token, Filters? filters = null)
+    {
+        filters ??= new Filters();
         var warnings = new List<string>();
         var entries = new List<Entry>();
         async Task<JsonElement> Read(string channel, string label)
@@ -70,7 +81,7 @@ internal sealed partial class ProvidersPage : NativePage
             var mitm = await Read("mitm:get-state", "模块和脚本");
             foreach (var item in mitm.Get("modules").Rows().Where(m => m.Str("url").Length > 0))
                 entries.Add(new("module", item.Str("name"), $"{item.Int("ruleCount")} 条规则",
-                    Time(item.Int("updatedAt")), item.Str("error"), true, item, default));
+                    item.Int("updatedAt") > 0 ? Time(item.Int("updatedAt")) : "", item.Str("error"), true, item, default));
             foreach (var item in mitm.Get("scriptResources").Rows())
             {
                 string name = item.Str("name");
@@ -85,9 +96,13 @@ internal sealed partial class ProvidersPage : NativePage
         var filter = Choice("类型", remoteOnly ? new[] { "全部", "代理集合", "规则集合", "模块", "脚本" } :
             new[] { "全部", "代理集合", "规则集合" });
         filter.MinWidth = 142;
-        var pending = new CheckBox { Content = "仅未就绪", VerticalAlignment = VerticalAlignment.Bottom };
+        filter.SelectedIndex = filters.Type;
+        var pending = new CheckBox { Content = "仅未就绪", IsChecked = filters.Pending, VerticalAlignment = VerticalAlignment.Bottom };
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
+        var controls = new ContentControl { Content = root, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var progress = Label("", true);
+        progress.Visibility = Visibility.Collapsed;
         foreach (var warning in warnings) root.Children.Add(Label(warning, true));
 
         IEnumerable<Entry> Filtered() => entries.Where(e =>
@@ -98,22 +113,33 @@ internal sealed partial class ProvidersPage : NativePage
         {
             var items = selected.Where(e => e.Remote).ToArray();
             if (items.Length == 0) { await Notice("没有可更新的资源", "仅支持更新远程资源。"); return; }
-            root.IsHitTestVisible = false;
+            if (filters.Updating) return;
+            filters.Updating = true;
+            controls.IsEnabled = false;
+            progress.Visibility = Visibility.Visible;
             var errors = new List<string>();
             try
             {
                 foreach (var item in items)
                 {
                     if (!owner.IsLoaded) return;
+                    progress.Text = $"正在更新  {item.Name}";
                     try { await item.Update(); }
                     catch (Exception e) { errors.Add($"{item.Name}   {e.Message}"); }
                 }
                 if (!owner.IsLoaded) return;
+                filters.Updating = false;
                 await reload();
+                if (!owner.IsLoaded) return;
                 await Notice($"已更新 {items.Length - errors.Count} / {items.Length} 项", errors.Count > 0
                     ? string.Join("\n", errors) : "资源已刷新。");
             }
-            finally { root.IsHitTestVisible = true; }
+            finally
+            {
+                filters.Updating = false;
+                controls.IsEnabled = true;
+                progress.Visibility = Visibility.Collapsed;
+            }
         }
 
         UIElement Detail(Entry item)
@@ -155,10 +181,16 @@ internal sealed partial class ProvidersPage : NativePage
             return stack;
         }
         var update = ActionButton("更新此分类", () => Update(Filtered()));
+        var scope = Label("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。", true);
         void Render()
         {
             var rows = Filtered().ToArray();
-            update.IsEnabled = rows.Any(e => e.Remote);
+            filters.Type = filter.SelectedIndex;
+            filters.Pending = pending.IsChecked == true;
+            int count = rows.Count(e => e.Remote);
+            update.Content = $"更新此分类（{count}）";
+            update.IsEnabled = count > 0;
+            scope.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Content = Browse(rows, "搜索资源",
                 e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail, "没有符合条件的资源。");
         }
@@ -166,7 +198,9 @@ internal sealed partial class ProvidersPage : NativePage
         pending.Click += (_, _) => Render();
         Render();
         root.Children.Add(Row(filter, pending, update));
+        root.Children.Add(scope);
+        root.Children.Add(progress);
         root.Children.Add(list);
-        return Card(remoteOnly ? "远程资源" : "内核集合", root);
+        return Card(remoteOnly ? "远程资源" : "内核集合", controls);
     }
 }

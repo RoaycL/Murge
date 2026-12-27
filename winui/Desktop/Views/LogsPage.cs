@@ -1,11 +1,14 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
 
 namespace Client.Views;
 
 internal sealed partial class LogsPage : NativePage
 {
-    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块", Width = 220 };
+    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块 (Ctrl+F)", Width = 220, IsSpellCheckEnabled = false };
     private readonly ComboBox level = new()
     {
         ItemsSource = new[] { "全部级别", "调试", "信息", "警告", "错误" }, SelectedIndex = 0
@@ -26,7 +29,19 @@ internal sealed partial class LogsPage : NativePage
 
     public LogsPage()
     {
-        detail.IsTextSelectionEnabled = true;
+        detail.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(search, "筛选消息或模块");
+        AutomationProperties.SetName(level, "日志级别");
+        AutomationProperties.SetName(modules, "日志模块");
+        AutomationProperties.SetName(list, "日志列表");
+        AutomationProperties.SetHelpText(list, "选择一条日志以查看和复制完整内容。");
+        var find = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
+        find.Invoked += (_, args) =>
+        {
+            args.Handled = search.Focus(FocusState.Keyboard);
+            if (args.Handled) search.SelectAll();
+        };
+        KeyboardAccelerators.Add(find);
         list.SelectionChanged += (_, _) =>
         {
             detail.Text = list.SelectedItem as string ?? "";
@@ -84,11 +99,7 @@ internal sealed partial class LogsPage : NativePage
         var snapshot = next ? await Call("logs:read-app") : await Call("mihomo:logs-snapshot", after);
         if (token.IsCancellationRequested || version != generation || (switching && !IsLoaded)) return;
         if (!next && !app && after > 0 && snapshot.Int("lastSeq") == after) return;
-        if (next || app != next)
-        {
-            lines.Clear();
-            detail.Text = "";
-        }
+        if (next || app != next) lines.Clear();
         app = next;
         modules.Visibility = app ? Visibility.Visible : Visibility.Collapsed;
         if (app)
@@ -124,6 +135,7 @@ internal sealed partial class LogsPage : NativePage
         var selected = levels[Math.Max(0, level.SelectedIndex)];
         var term = search.Text.Trim();
         var module = app && modules.SelectedIndex > 0 ? modules.SelectedItem as string : null;
+        var prior = visible;
         visible = lines.Where(l => (selected == "" || selected == l.Level)
             && (module == null || module == l.Module)
             && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
@@ -133,6 +145,7 @@ internal sealed partial class LogsPage : NativePage
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;
         list.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (prior.SequenceEqual(visible)) return;
         var previous = list.SelectedItem as string;
         list.ItemsSource = visible;
         if (previous != null && visible.Contains(previous)) list.SelectedItem = previous;

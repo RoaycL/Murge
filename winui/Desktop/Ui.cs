@@ -43,12 +43,16 @@ internal static class Ui
     {
         var font = DisplayFont(style.Str("fontFamily"));
         var size = style.Str("fontScale") switch { "small" => 13d, "large" => 15d, "larger" => 16d, _ => 14d };
-        var accent = style.Str("accent");
-        Windows.UI.Color? color = null;
-        if (accent.Length == 7 && accent[0] == '#' && int.TryParse(accent.AsSpan(1),
-            System.Globalization.NumberStyles.HexNumber, null, out var rgb))
-            color = Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
-        Window.SetTextStyle(font, size, color);
+        Window.SetTextStyle(font, size, ParseAccent(style.Str("accent")));
+    }
+
+    internal static Windows.UI.Color? ParseAccent(string value)
+    {
+        var hex = value.Trim();
+        if (hex.Length is not (4 or 7) || hex[0] != '#' || !hex.Skip(1).All(char.IsAsciiHexDigit)) return null;
+        if (hex.Length == 4) hex = $"#{hex[1]}{hex[1]}{hex[2]}{hex[2]}{hex[3]}{hex[3]}";
+        int rgb = Convert.ToInt32(hex[1..], 16);
+        return Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
     }
 
     public static Task<JsonElement> Call(string channel, params object?[] args) => Core.InvokeAsync(channel, args);
@@ -107,14 +111,27 @@ internal static class Ui
             CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 5, 12, 5), MinHeight = 30
         };
         if (primary) button.Style = StyleFor("AccentButtonStyle");
+        var busy = false;
         button.Click += async (_, _) =>
         {
-            if (!button.IsEnabled) return;
-            button.IsEnabled = false;
-            try { await action(); }
+            if (busy || !button.IsEnabled) return;
+            busy = true;
+            bool pending = false;
+            try
+            {
+                var task = action();
+                // Synchronous actions such as sorting and moving a row must keep keyboard focus.
+                pending = !task.IsCompleted && button.IsEnabled;
+                if (pending) button.IsEnabled = false;
+                await task;
+            }
             catch (OperationCanceledException) when (!button.IsLoaded) { }
             catch (Exception error) { Window.Report(error, $"{text}失败"); }
-            finally { button.IsEnabled = true; }
+            finally
+            {
+                busy = false;
+                if (pending) button.IsEnabled = true;
+            }
         };
         return button;
     }
@@ -128,11 +145,18 @@ internal static class Ui
         DefaultButton = ContentDialogButton.Close
     };
 
+    internal static ScrollViewer ScrollContent(UIElement body, double maxHeight = 360) => new()
+    {
+        Content = body, MaxHeight = maxHeight,
+        HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    };
+
     public static async Task<bool> Confirm(string title, string message) =>
-        await Dialog(title, Label(message), "确认").ShowAsync() == ContentDialogResult.Primary;
+        await Dialog(title, ScrollContent(Label(message)), "确认").ShowAsync() == ContentDialogResult.Primary;
 
     public static async Task Notice(string title, string message) =>
-        await Dialog(title, new ScrollViewer { Content = Label(message), MaxHeight = 340 }).ShowAsync();
+        await Dialog(title, ScrollContent(Label(message))).ShowAsync();
 
     public static async Task<string?> Prompt(string title, string label, string value = "", bool multiline = false)
     {
@@ -143,6 +167,12 @@ internal static class Ui
             MinHeight = multiline ? 132 : 32, MaxLength = 0
         };
         var dialog = Dialog(title, box, "确定");
+        dialog.DefaultButton = multiline ? ContentDialogButton.None : ContentDialogButton.Primary;
+        dialog.Opened += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            if (!multiline) box.SelectAll();
+        };
         return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text : null;
     }
 }
@@ -170,8 +200,10 @@ internal sealed partial class ButtonRow : Panel
         int start = 0;
         for (int i = 0; i <= Children.Count; ++i)
         {
-            var size = i < Children.Count ? Children[i].DesiredSize : default;
-            if (i == Children.Count || (i > start && x + gap + size.Width > width))
+            bool end = i == Children.Count;
+            if (!end && Children[i].Visibility == Visibility.Collapsed) continue;
+            var size = end ? default : Children[i].DesiredSize;
+            if (end || (x > 0 && x + gap + size.Width > width))
             {
                 if (arrange)
                 {
@@ -179,18 +211,19 @@ internal sealed partial class ButtonRow : Panel
                     for (int j = start; j < i; ++j)
                     {
                         var child = Children[j];
+                        if (child.Visibility == Visibility.Collapsed) continue;
                         child.Arrange(new Rect(offset, y, child.DesiredSize.Width, height));
                         offset += child.DesiredSize.Width + gap;
                     }
                 }
                 used = Math.Max(used, x);
                 y += height;
-                if (i == Children.Count) break;
+                if (end) break;
                 y += gap;
                 start = i;
                 height = x = 0;
             }
-            x += (i > start ? gap : 0) + size.Width;
+            x += (x > 0 ? gap : 0) + size.Width;
             height = Math.Max(height, size.Height);
         }
         return new Size(used, y);

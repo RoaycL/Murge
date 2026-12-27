@@ -16,7 +16,7 @@ internal sealed partial class KernelSettingsPage : NativePage
         Body.Children.Add(VersionCard(manager));
 
         var form = new SettingsForm(settings, this);
-        var network = new ComboBox { Header = "出站网卡", IsEditable = true, PlaceholderText = "自动选择", MinWidth = 200 };
+        var network = new ComboBox { Header = "出站网卡", IsEditable = true, PlaceholderText = "自动选择", MinWidth = 200, MaxWidth = 340 };
         foreach (var item in interfaces.Rows()) network.Items.Add(item.GetString());
         network.Text = settings.Str("interfaceName");
         var submit = form.Actions("core-settings:set", "内核设置已保存。重启内核后应用端口和运行参数。", "core-settings:preview",
@@ -49,9 +49,14 @@ internal sealed partial class KernelSettingsPage : NativePage
     {
         var summary = Label("");
         var detail = Label("", true);
-        var versions = new ComboBox { Header = "指定版本", PlaceholderText = "先获取版本列表", MinWidth = 184 };
+        var versions = new ComboBox { Header = "指定版本", MinWidth = 184, MaxWidth = 300 };
         var versionArea = new StackPanel { Spacing = 8 };
-        var channel = new ComboBox { Header = "内核通道", ItemsSource = new[] { "稳定版", "预览版", "Smart" }, MinWidth = 154 };
+        var controls = new ContentControl { Content = versionArea, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var channel = new ComboBox
+        {
+            Header = "内核通道", ItemsSource = new[] { "稳定版", "预览版", "Smart" },
+            PlaceholderText = "使用指定版本", MinWidth = 154
+        };
         string[] channels = ["stable", "preview", "smart"];
         void Display(JsonElement state)
         {
@@ -60,16 +65,19 @@ internal sealed partial class KernelSettingsPage : NativePage
             var active = state.Str("installing");
             detail.Text = active.Length > 0 ? $"正在准备 {active}" : state.Str("error");
             detail.Visibility = detail.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            versions.ItemsSource = state.Get("versions").Rows().Select(v => v.GetString()).ToArray();
+            var available = state.Get("versions").Rows().Select(v => v.GetString()).ToArray();
+            versions.ItemsSource = available;
+            versions.IsEnabled = available.Length > 0;
+            versions.PlaceholderText = available.Length > 0 ? "请选择版本" : "先获取版本列表";
             versions.SelectedItem = state.Str("specificVersion");
-            versionArea.Visibility = state.Bool("specificVersionsSupported") ? Visibility.Visible : Visibility.Collapsed;
+            controls.Visibility = state.Bool("specificVersionsSupported") ? Visibility.Visible : Visibility.Collapsed;
         }
         bool busy = false;
         async Task Update(string operation, params object?[] args)
         {
             if (busy) return;
             busy = true;
-            versionArea.IsHitTestVisible = false;
+            controls.IsEnabled = false;
             detail.Text = "正在处理，请稍候…";
             detail.Visibility = Visibility.Visible;
             try { Display(await Call(operation, args)); }
@@ -78,7 +86,7 @@ internal sealed partial class KernelSettingsPage : NativePage
                 detail.Text = "操作失败，请刷新确认当前版本。";
                 throw;
             }
-            finally { versionArea.IsHitTestVisible = true; busy = false; }
+            finally { controls.IsEnabled = true; busy = false; }
         }
         var change = ActionButton("切换通道", async () =>
         {
@@ -98,7 +106,7 @@ internal sealed partial class KernelSettingsPage : NativePage
         versions.SelectionChanged += (_, _) => install.IsEnabled = versions.SelectedIndex >= 0;
         versionArea.Children.Add(Row(versions, ActionButton("获取版本列表", () => Update("kernel-manager:list-versions")), install));
         Display(initial);
-        return Card("内核版本", summary, versionArea, detail);
+        return Card("内核版本", summary, controls, detail);
     }
 }
 

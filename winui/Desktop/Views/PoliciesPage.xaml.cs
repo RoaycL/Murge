@@ -43,7 +43,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                         throw new InvalidOperationException("请先选择要测试的节点。");
                     var text = await Probe(group.Name, member);
                     if (IsLoaded && _active?.Name == group.Name && MemberList.SelectedItem as string == member)
-                        await Notice(member, text);
+                        await Notice("节点测速", $"{member}\n{text}");
                 }),
                 ActionButton("整组测速", ProbeGroup), progress));
 
@@ -91,11 +91,22 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void ResizeGroups(object sender, SizeChangedEventArgs args)
     {
-        if (GroupList != null) GroupList.MaxHeight = args.NewSize.Height >= 550 ? 206 : 104;
+        if (GroupList == null) return;
+        var height = args.NewSize.Height;
+        Sections.MinHeight = height;
+        Sections.RowSpacing = height < 480 ? 5 : 10;
+        GroupList.MaxHeight = height >= 550 ? 206 : 104;
+        SizeMembers(height);
     }
+
+    // Keep both lists virtualized while leaving room for the search and action
+    // rows. Overflow from a wrapped toolbar or a long error remains scrollable.
+    private void SizeMembers(double height) =>
+        MemberList.MaxHeight = Math.Max(54, height - Math.Max(58, GroupList.ActualHeight) - (height < 480 ? 226 : 250));
 
     private void ResizeTiles(object sender, SizeChangedEventArgs args)
     {
+        if (ReferenceEquals(sender, GroupList)) SizeMembers(Viewport.ActualHeight);
         if (sender is not ListView list || list.ItemsPanelRoot is not ItemsWrapGrid grid) return;
         double width = Math.Max(1, args.NewSize.Width - 12);
         int columns = Math.Max(1, (int)(width / (list == GroupList ? 172 : 218)));
@@ -140,7 +151,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _mode = value;
         _modes.Children.Clear();
         foreach (var (mode, label) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
-            _modes.Children.Add(ActionButton(label, () => ChangeMode(mode), mode == value));
+        {
+            var button = ActionButton(label, () => ChangeMode(mode), mode == value);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, mode == value ? $"{label}，当前模式" : $"切换到{label}模式");
+            _modes.Children.Add(button);
+        }
     }
 
     private async Task ChangeMode(string mode)
@@ -224,7 +239,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             var group = groups.FirstOrDefault(g => g.Name == _preferredGroup) ?? groups.FirstOrDefault();
             _preferredGroup ??= group?.Name;
             bool sameGroup = _active?.Name == group?.Name && _active?.Type == group?.Type;
-            if (!sameGroup) ++_probe;
+            if (!sameGroup)
+            {
+                ++_probe;
+                SelectionError.IsOpen = false;
+            }
             if (_pending is not null && (group is null || !sameGroup || !group.CanChoose ||
                 _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
@@ -244,11 +263,13 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
             MemberHeading.Text = group == null ? "节点" : $"{group.Name} · {members.Length} 个节点";
+            ToolTipService.SetToolTip(MemberHeading, MemberHeading.Text);
             GroupType.Text = group == null ? "" : KindName(group.Type);
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? "暂无当前节点" : $"当前使用  {group.Current}";
-            if (group is { CanPin: true })
-                CurrentMember.Text += group.Fixed.Length > 0 ? $"\n固定节点  {group.Fixed}" : "\n未固定节点";
+            FixedMember.Visibility = group is { CanPin: true } ? Visibility.Visible : Visibility.Collapsed;
+            FixedMember.Text = group is { Fixed.Length: > 0 } ? $"固定节点  {group.Fixed}" : "未固定节点";
+            ToolTipService.SetToolTip(FixedMember, FixedMember.Text);
             ToolTipService.SetToolTip(CurrentMember, CurrentMember.Text);
             EmptyMembers.Text = group is null ? "请选择策略组" :
                 group.Members.Length == 0 ? "当前策略组没有节点" : "无匹配的节点";
@@ -269,7 +290,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void GroupChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_rendering || GroupList.SelectedItem is not string name) return;
+        if (_rendering) return;
+        if (GroupList.SelectedItem is not string name) { Render(); return; }
         _preferredGroup = name;
         MemberSearch.Text = "";
         SelectionError.IsOpen = false;
@@ -294,6 +316,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         SelectionHint.Text = _active is null ? "" : !_active.CanChoose ? "此策略组不支持手动切换" :
             _active.CanPin ? "固定节点不可用时，内核会自动选择其他可用节点。" :
             ApplyButton.IsEnabled ? $"已选  {MemberList.SelectedItem}" : "";
+        SelectionHint.Visibility = SelectionHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ToolTipService.SetToolTip(SelectionHint, SelectionHint.Text);
     }
 
     private async void ApplyClicked(object sender, RoutedEventArgs e)
@@ -329,6 +353,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             _pending = null;
             SelectionError.Message = $"{group.Name} → {member}。{ex.Message}";
             SelectionError.IsOpen = true;
+            SelectionError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
         }
         finally
         {

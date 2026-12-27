@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
@@ -37,6 +38,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
             RuleList.SelectionMode = ListViewSelectionMode.Single;
             var order = new ComboBox { ItemsSource = new[] { "内核顺序", "类型", "内容", "策略", "命中次数" }, SelectedIndex = 0 };
             var direction = new Button { Content = "升序" };
+            AutomationProperties.SetName(order, "规则排序方式");
+            ToolTipService.SetToolTip(direction, "切换升序或降序，仅改变显示顺序");
             order.SelectionChanged += (_, _) =>
             {
                 _sort = order.SelectedIndex;
@@ -51,22 +54,29 @@ public sealed partial class RulesPage : Page, IRefreshPage
                 ApplyFilter();
             };
             ToolTipService.SetToolTip(order, "排序仅改变显示，顺序列始终为实际匹配顺序。");
-            RuleTools.Children.Add(Row(
-                ActionButton("修改规则", async () =>
-                {
-                    if (RuleList.SelectedItem is not RuleRow row)
-                        throw new InvalidOperationException("请先在列表中选择规则。");
-                    await LocalRulesPage.EditRuntime(this, row);
-                    _nextLocalRead = 0;
-                    if (IsLoaded) await RefreshAsync(default);
-                }),
+            var edit = new ContentControl { IsEnabled = false, Content = ActionButton("修改规则", async () =>
+            {
+                if (RuleList.SelectedItem is not RuleRow row) return;
+                await LocalRulesPage.EditRuntime(this, row);
+                _nextLocalRead = 0;
+                if (IsLoaded) await RefreshAsync(default);
+            }) };
+            RuleList.SelectionChanged += (_, _) => edit.IsEnabled = RuleList.SelectedItem is RuleRow;
+            RuleTools.Children.Add(Row(edit,
                 ActionButton("规则集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; }), order, direction));
         }
     }
 
     private void ResizeSections(object sender, SizeChangedEventArgs args)
     {
-        if (LocalCard != null) LocalCard.MaxHeight = Math.Clamp(args.NewSize.Height * 0.4, 68, 248);
+        if (LocalCard == null || !Core.IsStandalone) return;
+        bool compact = args.NewSize.Width < 560;
+        Grid.SetColumnSpan(Filter, compact ? 2 : 1);
+        Grid.SetRow(RuleTools, compact ? 1 : 0);
+        Grid.SetColumn(RuleTools, compact ? 0 : 1);
+        Grid.SetColumnSpan(RuleTools, compact ? 2 : 1);
+        RuleTools.Margin = new Thickness(0, compact ? 6 : 0, 0, 0);
+        LocalCard.MaxHeight = Math.Clamp(args.NewSize.Height * 0.36 - (compact ? 38 : 0), 68, 248);
     }
 
     private void ManageLocal(object sender, RoutedEventArgs args) => Ui.Navigate("/local-rules");
@@ -218,6 +228,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
         if (selected != null)
             RuleList.SelectedIndex = Array.FindIndex(matches, r => r.Index == selected.Index &&
                 r.Type == selected.Type && r.Payload == selected.Payload && r.Proxy == selected.Proxy);
+        MatchOrder.Text = _sort == 0 && !_descending ? "内核按顺序列从小到大匹配" : "仅改变显示顺序，内核仍按顺序列匹配";
         CountLabel.Text = query.Length == 0
             ? $"共 {_rows.Length:N0} 条规则" + (_hits.HasValue ? $" · 命中 {_hits:N0} 次" : "")
             : $"{matches.Length:N0} / {_rows.Length:N0} 条规则";

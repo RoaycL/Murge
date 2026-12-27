@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 
 namespace Client;
 
@@ -50,14 +51,14 @@ internal sealed partial class SidebarPage : NativePage
 {
     protected override Task LoadAsync(CancellationToken token)
     {
-        void Apply(List<SidebarEntry> layout)
+        void Apply(List<SidebarEntry> layout, string? focus = null)
         {
             SidebarEntry.Save(layout);
             Ui.Window.UpdateSidebar(layout);
-            Render(layout);
+            Render(layout, focus);
         }
 
-        void Render(List<SidebarEntry> layout)
+        void Render(List<SidebarEntry> layout, string? focus = null)
         {
             Body.Children.Clear();
             Body.Children.Add(Label("更改立即生效。隐藏的页面仍可在“更多”中打开。", true));
@@ -67,12 +68,15 @@ internal sealed partial class SidebarPage : NativePage
                 foreach (var entry in group)
                 {
                     int index = layout.IndexOf(entry);
-                    var toggle = new CheckBox { IsChecked = entry.Visible, Content = Route.Find(entry.Id).Title };
+                    var name = Route.Find(entry.Id).Title;
+                    var toggle = new CheckBox { IsChecked = entry.Visible, Content = name };
+                    if (entry.Id == focus)
+                        toggle.Loaded += (_, _) => toggle.Focus(FocusState.Programmatic);
                     toggle.Click += (_, _) =>
                     {
                         var next = layout.ToList();
                         next[index] = entry with { Visible = toggle.IsChecked == true };
-                        try { Apply(next); }
+                        try { Apply(next, entry.Id); }
                         catch (Exception e) { toggle.IsChecked = entry.Visible; Ui.Window.Report(e, "无法保存侧边栏"); }
                     };
                     Button Move(string title, int offset)
@@ -82,9 +86,10 @@ internal sealed partial class SidebarPage : NativePage
                         {
                             var next = layout.ToList();
                             (next[index], next[target]) = (next[target], next[index]);
-                            Apply(next);
+                            Apply(next, entry.Id);
                             return Task.CompletedTask;
                         });
+                        AutomationProperties.SetName(action, $"{title}{name}");
                         action.IsEnabled = target >= 0 && target < layout.Count && layout[target].Group == entry.Group;
                         return action;
                     }

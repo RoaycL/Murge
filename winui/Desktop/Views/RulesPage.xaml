@@ -79,16 +79,21 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="CountLabel" Style="{StaticResource SecondaryLabel}" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="规则从上至下依次匹配" Style="{StaticResource ColumnLabel}" />
+            <TextBlock x:Name="CountLabel" Style="{StaticResource SecondaryLabel}" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+            <TextBlock x:Name="MatchOrder" Grid.Column="1" Text="内核按顺序列从小到大匹配" Style="{StaticResource ColumnLabel}" />
         </Grid>
         <Grid Grid.Row="3" ColumnSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="Filter" AutomationProperties.Name="搜索规则" PlaceholderText="搜索类型、内容或策略" />
-            <StackPanel Grid.Column="1" x:Name="RuleTools" Orientation="Horizontal" Spacing="8" />
+            <StackPanel Grid.Column="1" x:Name="RuleTools" Spacing="8" />
         </Grid>
         <Border Grid.Row="4" Style="{StaticResource PanelCard}" Padding="0">
             <Grid>
@@ -96,7 +101,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Grid Margin="16,10,16,8" ColumnSpacing="12">
+                <Grid Margin="12,10,12,8" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="56" />
                         <ColumnDefinition Width="1.15*" />

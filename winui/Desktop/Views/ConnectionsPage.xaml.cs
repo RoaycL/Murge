@@ -77,18 +77,26 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         else Closed.Visibility = Visibility.Collapsed;
         Drawer.SizeChanged += (_, args) =>
             Drawer.OpenPaneLength = Math.Min(args.NewSize.Width, Math.Clamp(args.NewSize.Width * 0.39, 400, 456));
-        Drawer.PaneOpened += (_, _) => Dismiss.Focus(FocusState.Programmatic);
+        Drawer.PaneOpened += (_, _) =>
+        {
+            if (Drawer.IsPaneOpen && IsLoaded) Dismiss.Focus(FocusState.Programmatic);
+        };
         Drawer.PaneClosed += (_, _) =>
         {
             if (Drawer.IsPaneOpen) return;
             Drawer.Visibility = Visibility.Collapsed;
             SaveRuleButton = null;
             ++_selection;
+            var selected = Details.DataContext as ConnectionItem;
             ConnectionList.SelectedItem = null;
             Details.DataContext = null;
             AddRule.Content = null;
             _processIcon.Clear();
-            if (IsLoaded) ConnectionList.Focus(FocusState.Programmatic);
+            if (!IsLoaded) return;
+            if (selected != null && ConnectionList.ContainerFromItem(selected) is ListViewItem row)
+                row.Focus(FocusState.Programmatic);
+            else if (_visible.Count > 0) ConnectionList.Focus(FocusState.Programmatic);
+            else Filter.Focus(FocusState.Programmatic);
         };
         Drawer.KeyDown += (_, e) =>
         {
@@ -262,7 +270,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     string.Join("、", result.Get("Answer").Rows().Select(a => a.Str("data")).DefaultIfEmpty("没有应答"))));
         string text = string.Join("\n", await Task.WhenAll(probes));
         if (IsLoaded && Drawer.IsPaneOpen && Details.DataContext == item)
-            await Notice($"网络诊断 · {item.Host}", $"{item.Rule}\n{item.Chain}\n\n{text}\n\n检测结果反映当前网络状态，不能还原建立连接时的网络环境。");
+            await Notice("网络诊断", $"{item.Host}\n{item.Rule}\n{item.Chain}\n\n{text}\n\n检测结果反映当前网络状态，不能还原建立连接时的网络环境。");
     }
 
     public Task RefreshAsync(CancellationToken cancellationToken) =>
@@ -328,7 +336,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 if (next.Remove(item.Id, out var row)) item.Update(row);
                 else _visible.RemoveAt(i);
             }
-            foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history));
+            foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history) { CanClose = _closing == null });
             if (order != null)
             {
                 for (int index = 0; index < order.Length; index++)
@@ -407,6 +415,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         if (_history || _closing is not null || !IsLoaded) return;
         using var request = new CancellationTokenSource();
         _closing = request;
+        foreach (var item in _visible) item.CanClose = false;
         ++_revision;
         CloseConnection.IsEnabled = false;
         Mode.IsEnabled = BulkClose.IsEnabled = false;
@@ -449,6 +458,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             if (_closing == request)
             {
                 _closing = null;
+                foreach (var item in _visible) item.CanClose = true;
                 CloseConnection.IsEnabled = true;
                 Mode.IsEnabled = true;
                 BulkClose.IsEnabled = !_history && _visible.Count > 0;
@@ -495,6 +505,18 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
     public string Address => Display(_row.Address);
     public string Process => string.IsNullOrWhiteSpace(_row.Process) ? "未知进程" : _row.Process;
     public string Identity => $"{Process}  →  {Host}";
+    public string CloseDescription => $"关闭连接，{Identity}";
+    private bool _canClose = true;
+    public bool CanClose
+    {
+        get => _canClose && !IsClosed;
+        internal set
+        {
+            if (_canClose == value) return;
+            _canClose = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanClose)));
+        }
+    }
     internal string ProcessPath => _row.ProcessPath;
     public string Network => Display(_row.Network);
     public string ProcessInfo => $"{Process} · {Network}";

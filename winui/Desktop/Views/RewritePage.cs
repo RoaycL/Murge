@@ -15,10 +15,10 @@ internal sealed partial class RewritePage : MitmStatusPage
             .Any(field => summary.Int(field) > 0);
         var status = Stack(Label(enabled ? "重写开关已开启" : "重写开关已关闭"),
             Label(hasRules ? $"URL 重写 {summary.Int("urlRewrites")}    请求头与响应头 {summary.Int("headerRewrites")}    正文 {summary.Int("bodyRewrites")}\n" +
-                $"本地映射 {summary.Int("mapLocals")}    规则 {summary.Int("rules")}    脚本 {summary.Int("scripts")}" : "暂无生效的重写规则或脚本。", true),
+                $"本地映射 {summary.Int("mapLocals")}    规则 {summary.Int("rules")}    脚本 {summary.Int("scripts")}" : "暂无已加载的重写规则或脚本。", true),
             Row(Manage(enabled ? "关闭重写" : "开启重写", enabled ? "关闭重写并保留已有模块设置。" :
                     "启用已保存的重写配置。请确认规则和模块来自可信来源。", "mitm:set-rewrite-enabled", !enabled),
-                ActionButton("查看生效规则", () => ShowRules(state.Get("activeRules"))),
+                ActionButton("查看配置规则", () => ShowRules(state.Get("activeRules"))),
                 ActionButton("编辑本地模块", () => EditLocal(settings.Str("localModule")))));
         foreach (var warning in Strings(state.Get("localWarnings"))) status.Children.Add(Label(warning));
         Body.Children.Add(Card("重写设置", status));
@@ -44,7 +44,7 @@ internal sealed partial class RewritePage : MitmStatusPage
             foreach (var section in rules.EnumerateObject())
                 foreach (var row in section.Value.Rows())
                     list.Add($"[{section.Name}]  {row.Str("source")}\n{row.Str("text")}");
-        return View(this, "生效规则与来源", list.Count > 0 ? string.Join("\n\n", list) : "暂无生效规则。");
+        return View(this, "配置规则与来源", list.Count > 0 ? string.Join("\n\n", list) : "暂无配置规则。");
     }
 
     private async Task EditLocal(string original)
@@ -78,7 +78,7 @@ internal sealed partial class RewritePage : MitmStatusPage
         var active = module.Bool("enabled");
         var actions = Row(Manage(active ? "停用" : "启用", $"{(active ? "停用" : "启用")}「{name}」并更新配置？", "mitm:set-module-enabled", id, !active));
         if (module.Get("arguments").Rows().Any()) actions.Children.Add(ActionButton("参数", () => EditOptions(module)));
-        if (module.Str("content").Length > 0) actions.Children.Add(ActionButton("查看内容", () => View(this, name, module.Str("content"))));
+        if (module.Str("content").Length > 0) actions.Children.Add(ActionButton("查看内容", () => View(this, "模块内容", module.Str("content"))));
         if (module.Str("url").Length > 0) actions.Children.Add(Manage("更新", $"下载并更新「{name}」？", "mitm:update-module", id));
         actions.Children.Add(Manage("移除", $"将永久移除「{name}」及其本地配置。", "mitm:remove-module", id));
         var panel = Stack(Label($"{name}    更新于 {Time(module.Int("updatedAt"))}", true), actions);
@@ -89,7 +89,7 @@ internal sealed partial class RewritePage : MitmStatusPage
 
     private async Task EditOptions(JsonElement module)
     {
-        var fields = new List<UIElement>();
+        var fields = new List<UIElement> { Label(module.Str("name")) };
         var values = new Dictionary<string, Func<string>>();
         if (module.Str("argumentsDesc").Length > 0) fields.Add(Label(module.Str("argumentsDesc"), true));
         foreach (var option in module.Get("arguments").Rows())
@@ -112,7 +112,7 @@ internal sealed partial class RewritePage : MitmStatusPage
             }
             if (option.Str("desc").Length > 0) fields.Add(Label(option.Str("desc"), true));
         }
-        await Edit(this, module.Str("name"), "保存", async () =>
+        await Edit(this, "编辑模块参数", "保存", async () =>
         {
             var args = values.ToDictionary(pair => pair.Key, pair => pair.Value());
             if (args.Values.Any(value => System.Text.Encoding.UTF8.GetByteCount(value) > 4096))

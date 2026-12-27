@@ -1,11 +1,18 @@
 using System.Globalization;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Windows.System;
 
 namespace Client.Views;
 
 internal sealed partial class DnsPage : NativePage
 {
-    private readonly TextBox domain = new() { Header = "域名", PlaceholderText = "example.com", Width = 255, MaxLength = 253 };
+    private readonly TextBox domain = new()
+    {
+        Header = "域名", PlaceholderText = "example.com", Width = 255, MaxLength = 253,
+        IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
+    };
     private readonly ComboBox kind = new()
     {
         Header = "记录类型", ItemsSource = new[] { "A", "AAAA", "CNAME", "TXT", "MX", "NS", "HTTPS" }, SelectedIndex = 0
@@ -14,8 +21,18 @@ internal sealed partial class DnsPage : NativePage
 
     public DnsPage()
     {
-        result.IsTextSelectionEnabled = true;
+        AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         var run = ActionButton("查询", Query, true);
+        domain.KeyDown += async (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter) return;
+            e.Handled = true;
+            if (!run.IsEnabled) return;
+            run.IsEnabled = false;
+            try { await Query(); }
+            catch (Exception error) { Ui.Window.Report(error, "查询失败"); }
+            finally { run.IsEnabled = true; }
+        };
         Body.Children.Add(Card("解析测试", Row(domain, kind, run), result));
         Body.Children.Add(Card("缓存管理", Label("清除 Fake-IP 映射可能影响已有连接。", true),
             Row(ActionButton("清除 DNS 缓存", async () =>
@@ -58,7 +75,7 @@ internal sealed partial class DnsPage : NativePage
                 5 => "服务器拒绝查询",
                 _ => $"解析失败，状态码 {status}"
             };
-            result.Text = $"{host}   {type}   ·   {summary}\n" + string.Join("\n", records);
+            result.Text = string.Join("\n", records.Prepend($"{host}   {type}   ·   {summary}"));
         }
         catch
         {

@@ -23,13 +23,17 @@
             <StackPanel x:Name="RuntimeArea" Visibility="Collapsed" />
             <Border Style="{StaticResource PanelCard}">
                 <StackPanel Spacing="16">
-                    <Grid ColumnSpacing="16">
+                    <Grid x:Name="Metrics" ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <StackPanel Spacing="6">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE898;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />

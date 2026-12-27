@@ -6,6 +6,8 @@ namespace Client.Views;
 
 internal sealed partial class OverridesPage : NativePage
 {
+    private string _search = "";
+
     protected override async Task LoadAsync(CancellationToken token)
     {
         var snapshot = await Call("overrides:list");
@@ -19,7 +21,8 @@ internal sealed partial class OverridesPage : NativePage
         var validate = ActionButton("校验", ValidateOverrides);
         var preview = ActionButton("预演", Preview);
         validate.IsEnabled = preview.IsEnabled = items.Length > 0;
-        var search = new TextBox { PlaceholderText = "搜索名称、作用范围或类型" };
+        if (items.Length == 0) _search = "";
+        var search = new TextBox { PlaceholderText = "搜索名称、作用范围或类型", Text = _search };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索覆写");
         var list = Stack();
         var count = Label("", true);
@@ -60,14 +63,19 @@ internal sealed partial class OverridesPage : NativePage
                 if (await Confirm("删除覆写", name)) await Write("overrides:remove", id);
             }, "\uE74D");
             var info = new StackPanel { Spacing = 4 };
-            info.Children.Add(Dashboard.Heading($"{index + 1}.  {name}"));
+            var heading = Dashboard.Heading($"{index + 1}.  {name}");
+            heading.MaxLines = 2;
+            heading.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTipService.SetToolTip(heading, name);
+            info.Children.Add(heading);
             info.Children.Add(Row(Dashboard.Heading(item.Str("kind").ToUpperInvariant(), true), Label(Scope(item), true)));
-            return Dashboard.Line(info, Row(up, down, edit, remove, toggle));
+            return Dashboard.Line(info, Row(up, down, edit, remove, toggle), stackBelow: 500);
         }
 
         void Render()
         {
-            var term = search.Text.Trim();
+            _search = search.Text;
+            var term = _search.Trim();
             list.Children.Clear();
             foreach (var item in items)
             {
@@ -139,6 +147,7 @@ internal sealed partial class OverridesPage : NativePage
             var saved = id.Length == 0 ? await Call("overrides:create", input) : await Call("overrides:update", id, input);
             warning = saved.Str("reloadError");
         }, name, kind, scope, content, Label("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。", true))) return;
+        if (id.Length == 0) _search = "";
         await LoadAsync(default);
         await LocalStore.Feedback(warning);
     }
@@ -148,7 +157,7 @@ internal sealed partial class OverridesPage : NativePage
         var result = await Call("overrides:validate");
         var lines = result.Get("issues").Rows().Select(i => $"{i.Str("itemName")}  {i.Str("message")}".Trim()).ToArray();
         await Notice(result.Bool("valid") ? "覆写校验通过" : "覆写校验未通过",
-            lines.Length == 0 ? "当前配置的覆写未发现问题。" : string.Join("\n", lines));
+            lines.Length > 0 ? string.Join("\n", lines) : result.Bool("valid") ? "当前配置的覆写未发现问题。" : "未返回详细原因，请检查覆写内容。");
         await LoadAsync(default);
     }
 
@@ -162,7 +171,11 @@ internal sealed partial class OverridesPage : NativePage
         content.IsReadOnly = true;
         mode.SelectionChanged += (_, _) => content.Text = result.Str(mode.SelectedIndex == 0 ? "appliedText" : "baseText");
         if (XamlRoot != null)
-            await new ContentDialog { Title = "覆写预演（已脱敏）", Content = Stack(mode, Label(warnings), content),
-                CloseButtonText = "关闭", XamlRoot = XamlRoot }.ShowAsync();
+        {
+            var panel = Stack(mode);
+            if (warnings.Length > 0) panel.Children.Add(Label(warnings));
+            panel.Children.Add(content);
+            await Dialog("覆写预演（已脱敏）", ScrollContent(panel)).ShowAsync();
+        }
     }
 }

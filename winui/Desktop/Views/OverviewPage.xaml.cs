@@ -14,6 +14,18 @@ public sealed partial class OverviewPage : Page, IRefreshPage
     public OverviewPage()
     {
         InitializeComponent();
+        Metrics.SizeChanged += (_, args) =>
+        {
+            int columns = args.NewSize.Width < 560 ? 2 : 4;
+            Metrics.RowSpacing = columns == 2 ? 16 : 0;
+            for (int i = 0; i < Metrics.Children.Count; ++i)
+            {
+                var item = (FrameworkElement)Metrics.Children[i];
+                Grid.SetColumnSpan(item, 4 / columns);
+                Grid.SetColumn(item, i % columns * (4 / columns));
+                Grid.SetRow(item, i / columns);
+            }
+        };
         if (Core.IsStandalone)
         {
             _runtime = new RuntimePanel(showSettings: true);
@@ -27,6 +39,7 @@ public sealed partial class OverviewPage : Page, IRefreshPage
     {
         cancellationToken.ThrowIfCancellationRequested();
         var request = ++_refresh;
+        if (_runtime?.Busy == true) return;
         // The service controls must work before a controller is listening.
         if (_runtime != null && !await _runtime.RefreshAsync(cancellationToken, readMode: false))
         {
@@ -38,7 +51,7 @@ public sealed partial class OverviewPage : Page, IRefreshPage
         }
         var data = await Core.OverviewAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        if (request != _refresh) return;
+        if (request != _refresh || _runtime?.Busy == true) return;
 
         _runtime?.ShowMode(data.Mode);
         UploadValue.Text = Format.Bytes(data.Upload);
@@ -68,7 +81,8 @@ internal sealed class RuntimePanel(bool showSettings = false)
 {
     public StackPanel View { get; } = new() { Spacing = 16 };
     private int _request;
-    private bool _busy;
+    public bool Busy { get; private set; }
+    private readonly ContentControl _controls = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private string? _snapshot;
     private string? _installStatus;
 
@@ -83,8 +97,22 @@ internal sealed class RuntimePanel(bool showSettings = false)
         _modes.Children.Clear();
         foreach (var (mode, title) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
         {
-            _modes.Children.Add(mode == selected ? ActionButton(title, () => Task.CompletedTask, true)
-                : Dashboard.Quiet(title, () => Execute("mihomo:patch-config", null, new { mode })));
+            var choice = new RadioButton { Content = title, IsChecked = mode == selected, MinWidth = 0 };
+            choice.Click += async (_, _) =>
+            {
+                if (mode == _mode) return;
+                try { await Execute("mihomo:patch-config", null, new { mode }); }
+                catch (Exception error) { Ui.Window.Report(error, "出站模式切换失败"); }
+                finally
+                {
+                    if (choice.IsLoaded && _mode is { } current)
+                    {
+                        _mode = null;
+                        ShowMode(current);
+                    }
+                }
+            };
+            _modes.Children.Add(choice);
         }
     }
 
@@ -119,7 +147,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
 
     public async Task<bool> RefreshAsync(CancellationToken token, bool readMode = true)
     {
-        if (_busy) return false;
+        if (Busy) return false;
         int request = ++_request;
         var kernel = await Call("kernel:get-status");
         var proxy = await Call("system-proxy:get-status");
@@ -180,7 +208,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
         commands.Children.Add(repair);
         commands.Children.Add(Command(running ? "停止内核" : "启动内核", running ? "kernel:stop" : "kernel:start", ready,
             running ? "将断开当前连接，关闭 TUN 并还原系统代理。" : null));
-        body.Children.Add(Dashboard.Line(Row(Dashboard.Heading("内核服务"), Label(Phase(phase), true)), commands));
+        body.Children.Add(Dashboard.Line(Row(Dashboard.Heading("内核服务"), Label(Phase(phase), true)), commands, stackBelow: 440));
         _mode = null;
         _modes = running ? Row() : null;
         if (_modes != null)
@@ -195,18 +223,18 @@ internal sealed class RuntimePanel(bool showSettings = false)
                 body.Children.Add(Label(message == "TUN_DATA_PLANE_UNCONFIRMED" ? "TUN 已开启，尚未确认网络可用。" : message));
         }
         View.Children.Clear();
-        View.Children.Add(Dashboard.Pair(proxyCard, tunCard, 540));
-        View.Children.Add(Card("", body));
+        _controls.Content = new StackPanel { Spacing = 16, Children = { Dashboard.Pair(proxyCard, tunCard, 540), Card("", body) } };
+        View.Children.Add(_controls);
         _snapshot = snapshot;
         return running;
     }
 
     private async Task Execute(string channel, string? warning, params object?[] args)
     {
-        if (_busy || (warning != null && !await Confirm("确认操作", warning))) return;
-        _busy = true;
+        if (Busy || (warning != null && !await Confirm("确认操作", warning))) return;
+        Busy = true;
         ++_request;
-        View.IsHitTestVisible = false;
+        _controls.IsEnabled = false;
         var waiting = Label("正在处理，请稍候…", true);
         View.Children.Add(waiting);
         try
@@ -229,8 +257,8 @@ internal sealed class RuntimePanel(bool showSettings = false)
         {
             if (channel == "core-recovery:repair") _installStatus = _snapshot = null;
             View.Children.Remove(waiting);
-            View.IsHitTestVisible = true;
-            _busy = false;
+            _controls.IsEnabled = true;
+            Busy = false;
             if (View.IsLoaded) await RefreshAsync(CancellationToken.None);
         }
     }

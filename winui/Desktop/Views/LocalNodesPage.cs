@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using System.Text.Json.Nodes;
 using static Client.Views.LocalForms;
@@ -75,9 +76,11 @@ internal sealed partial class LocalNodesPage : NativePage
         }));
         var memberships = field == Nodes ? Strings(item.Get("groups")) : Strings(config.Get("proxies"));
         var missing = Strings(state.Get("missingGroups").Get(id));
-        return Stack(Label(name), Label((field == Nodes ? "加入策略组" : "成员") + "   " +
-                (memberships.Length == 0 ? "—" : string.Join("、", memberships)), true),
-            Label(missing.Length == 0 ? "" : $"当前配置缺少 {string.Join("、", missing)}"), Row(buttons.ToArray()));
+        var detail = Stack(Label(name), Row(buttons.ToArray()),
+            Label((field == Nodes ? "加入策略组" : "成员") + "   " +
+                (memberships.Length == 0 ? "—" : string.Join("、", memberships)), true));
+        if (missing.Length > 0) detail.Children.Add(Label($"当前配置缺少 {string.Join("、", missing)}"));
+        return detail;
     }
 
     private async Task Finish(string warning)
@@ -86,13 +89,19 @@ internal sealed partial class LocalNodesPage : NativePage
         await LocalStore.Feedback(warning);
     }
 
-    private static ListView PickMany(IEnumerable<string> names, string[] selected)
+    private static ListView PickMany(string title, IEnumerable<string> names, string[] selected)
     {
         var list = new ListView
         {
-            SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 145,
+            Header = title, SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 168,
             ItemsSource = names.Concat(selected).Where(s => !string.IsNullOrEmpty(s)).Distinct().ToArray()
         };
+        AutomationProperties.SetName(list, title);
+        if (list.Items.Count == 0)
+        {
+            list.Header = $"{title} · 暂无可选项";
+            list.IsTabStop = false;
+        }
         foreach (string name in selected.Distinct()) list.SelectedItems.Add(name);
         return list;
     }
@@ -118,7 +127,7 @@ internal sealed partial class LocalNodesPage : NativePage
         var server = Field("服务器", config.Str("server"));
         var port = Field("端口", config.Int("port") > 0 ? config.Int("port").ToString() : "");
         var password = new PasswordBox { Header = "密码（按协议填写）", Password = config.Str("password") };
-        var groups = PickMany(state.Get("groups").Rows().Select(g => g.Str("name")), Strings(item.Get("groups")));
+        var groups = PickMany("加入策略组（可多选）", state.Get("groups").Rows().Select(g => g.Str("name")), Strings(item.Get("groups")));
         var tail = new CheckBox { Content = "将 Tailscale 网段和域名交给此节点", IsChecked = item.Bool("tailnetRules", true) };
         void ShowTail() => tail.Visibility = type.Text.Trim().Equals("tailscale", StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
         type.TextChanged += (_, _) => ShowTail();
@@ -147,7 +156,7 @@ internal sealed partial class LocalNodesPage : NativePage
             warning = await Upsert(Nodes, item, draft);
         }, name, type, server, port, password, options,
             Label("例如，Shadowsocks 需要 cipher，VMess 和 VLESS 需要 uuid。留空的可选字段不写入配置。", true),
-            tail, Label("加入策略组（可多选）"), groups)) return;
+            tail, groups)) return;
         await Finish(warning);
     }
 
@@ -157,9 +166,9 @@ internal sealed partial class LocalNodesPage : NativePage
         var name = Field("策略组名称", config.Str("name"));
         var icon = Field("图标（可选，推荐 HTTPS 地址）", config.Str("icon"));
         var type = Choice("类型", new[] { "select", "url-test", "fallback", "load-balance", "smart" }, config.Str("type"));
-        var members = PickMany(LocalStore.Targets(state).Where(n => n != config.Str("name")), Strings(config.Get("proxies")));
-        var include = PickMany(state.Get("groups").Rows().Select(g => g.Str("name")).Where(n => n != config.Str("name")), Strings(item.Get("includeGroups")));
-        var external = Field("外部代理集合（每行一个 URL，空格后填写刷新间隔秒数）",
+        var members = PickMany("固定成员（可多选）", LocalStore.Targets(state).Where(n => n != config.Str("name")), Strings(config.Get("proxies")));
+        var include = PickMany("包含以下策略组的成员", state.Get("groups").Rows().Select(g => g.Str("name")).Where(n => n != config.Str("name")), Strings(item.Get("includeGroups")));
+        var external = Field("外部代理集合",
             string.Join("\n", item.Get("providers").Rows().Select(p => $"{p.Str("url")} {p.Int("interval")}")), 3);
         var extra = Field("其他 mihomo 参数（JSON 对象）", Extra(config, "name", "type", "icon", "proxies").ToJsonString(Pretty), 5);
         string warning = "";
@@ -185,7 +194,7 @@ internal sealed partial class LocalNodesPage : NativePage
                 ["config"] = next, ["providers"] = providers, ["includeGroups"] = Values(include.SelectedItems.Cast<string>())
             };
             warning = await Upsert(Groups, item, draft);
-        }, name, type, icon, Label("固定成员（可多选）"), members, Label("包含以下策略组的成员"), include, external, extra,
+        }, name, type, icon, members, include, Label("外部代理集合每行一个 URL，空格后填写刷新间隔秒数。", true), external, extra,
             Label("可在附加参数中设置 use、filter、url、interval 等。smart 需要支持该类型的内核。", true))) return;
         await Finish(warning);
     }

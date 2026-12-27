@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
@@ -8,7 +9,6 @@ internal sealed partial class ActivityPage : NativePage
 {
     private readonly TextBlock network = Label("正在检查内核状态…");
     private readonly StackPanel live = new() { Spacing = 16, Visibility = Visibility.Collapsed };
-    private readonly Button change;
     private readonly Grid context;
     private readonly StackPanel offline;
     private readonly TextBlock networkName = Dashboard.Heading("");
@@ -44,15 +44,18 @@ internal sealed partial class ActivityPage : NativePage
     private long timestamp, upload, download;
     private string mode = "";
     private bool switching;
-    private int generation, ipRequest;
+    private int generation, ipRequest, probeVersion;
     public override bool AutoRefresh => true;
 
     public ActivityPage()
     {
         rank.SelectionChanged += (_, _) => ShowRanking();
-        change = ContextAction("出站模式", modeName, ChangeMode);
+        AutomationProperties.SetName(rank, "流量排行分组");
+        AutomationProperties.SetName(service, "检测服务");
+        service.SelectionChanged += (_, _) => services.Text = "";
         context = Dashboard.Columns(ContextAction("网络信息", networkName, ShowNetwork),
-            ContextAction("当前配置", profile, () => { Navigate("/profiles"); return Task.CompletedTask; }), change);
+            ContextAction("当前配置", profile, () => { Navigate("/profiles"); return Task.CompletedTask; }),
+            ContextAction("出站模式", modeName, ChangeMode));
         context.Visibility = Visibility.Collapsed;
         offline = Stack(network, Row(Link("前往概览", "/overview"), Link("管理配置", "/profiles"),
             Dashboard.Quiet("网络信息", ShowNetwork)));
@@ -60,7 +63,7 @@ internal sealed partial class ActivityPage : NativePage
             Dashboard.Quiet("内核与服务", () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950"),
             Dashboard.Quiet("选择策略", () => { Navigate("/policies"); return Task.CompletedTask; }, "\uE8AB"),
             Dashboard.Quiet("流量历史", ShowUsage, "\uE81C"),
-            Dashboard.Quiet("排列卡片", EditCards, "\uE713")))));
+            Dashboard.Quiet("排列卡片", EditCards, "\uE713")), stackBelow: 580)));
         Body.Children.Add(report);
         Body.Children.Add(live);
 
@@ -73,20 +76,26 @@ internal sealed partial class ActivityPage : NativePage
         var reveal = Dashboard.Quiet("查询出口 IP", async () =>
         {
             var current = ++ipRequest;
-            var result = await Call("runtime:get-external-ip");
+            ip.Text = "正在查询出口 IP…";
+            JsonElement result;
+            try { result = await Call("runtime:get-external-ip"); }
+            catch { if (current == ipRequest) ip.Text = ""; throw; }
             if (!IsLoaded || current != ipRequest) return;
             ip.Text = result.ValueKind == JsonValueKind.String ? result.GetString()! : "无法获取出口 IP，请检查内核与网络。";
         });
+        var hide = Dashboard.Quiet("隐藏出口 IP", () =>
+        {
+            ipRequest++;
+            ip.Text = "";
+            return Task.CompletedTask;
+        }, "\uED1A");
+        hide.IsEnabled = false;
+        ip.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => hide.IsEnabled = ip.Text.Length > 0);
         AddCard("tools", "网络检测", ActionButton("测试延迟", TestLatency),
             Dashboard.Columns(Metric("\uE128", "代理", latency, node), Metric("\uE774", "直连", directLatency, gateway)),
             Row(Dashboard.Quiet("带宽测速", TestBandwidth), Link("DNS 查询", "/dns")), bandwidth,
             Row(service, ActionButton("检测可用性", TestServices)), services,
-            Row(reveal, Dashboard.Quiet("隐藏出口 IP", () =>
-            {
-                ipRequest++;
-                ip.Text = "";
-                return Task.CompletedTask;
-            }, "\uED1A")), ip);
+            Row(reveal, hide), ip);
         foreach (var text in new[] { services, ip, bandwidth })
         {
             text.Visibility = Visibility.Collapsed;
@@ -107,7 +116,12 @@ internal sealed partial class ActivityPage : NativePage
         value.TextWrapping = TextWrapping.NoWrap;
         button.Content = new StackPanel { Spacing = 4, IsHitTestVisible = false,
             Children = { Label(label, true), value } };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        AutomationProperties.SetName(button, label);
+        value.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+        {
+            ToolTipService.SetToolTip(button, value.Text);
+            AutomationProperties.SetHelpText(button, value.Text);
+        });
         return button;
     }
 
@@ -153,6 +167,8 @@ internal sealed partial class ActivityPage : NativePage
             network.Text = message;
             timestamp = 0;
             samples.Clear();
+            refreshed = 0;
+            probeVersion++;
             Plot();
             active = [];
             ipRequest++;
@@ -175,11 +191,9 @@ internal sealed partial class ActivityPage : NativePage
         networkName.Text = summary.Str("networkName", "未识别网络");
         profile.Text = summary.Str("profileName", "管理配置");
         modeName.Text = label + "  ▾";
-        ToolTipService.SetToolTip(change, "切换出站模式");
-        ToolTipService.SetToolTip(profile, profile.Text);
         var now = Stopwatch.GetTimestamp();
         var seconds = Stopwatch.GetElapsedTime(timestamp, now).TotalSeconds;
-        string Speed(long current, long previous) => timestamp == 0 || seconds <= 0 || current < previous
+        string Speed(long current, long previous) => timestamp == 0 || seconds is <= 0 or >= 15 || current < previous
             ? "—" : Format.Bytes((long)((current - previous) / seconds)) + "/s";
         var up = snapshot.Int("uploadTotal");
         var down = snapshot.Int("downloadTotal");
@@ -239,7 +253,7 @@ internal sealed partial class ActivityPage : NativePage
     private async Task ChangeMode()
     {
         string[] modes = ["rule", "global", "direct"];
-        var selection = new ComboBox { ItemsSource = new[] { "规则", "全局", "直连" }, SelectedIndex = Array.IndexOf(modes, mode) };
+        var selection = new ComboBox { Header = "出站模式", ItemsSource = new[] { "规则", "全局", "直连" }, SelectedIndex = Array.IndexOf(modes, mode) };
         var form = Stack(selection, Label("只更改当前内核的出站模式。切换时将断开现有连接。", true));
         if (await Dialog("切换出站模式", form, "切换").ShowAsync() != ContentDialogResult.Primary) return;
         if (selection.SelectedIndex < 0) throw new InvalidOperationException("请先选择出站模式。");
@@ -259,9 +273,12 @@ internal sealed partial class ActivityPage : NativePage
 
     private async Task TestLatency()
     {
+        var current = probeVersion;
         latency.Text = directLatency.Text = "—";
+        node.Text = "当前策略";
+        gateway.Text = "网关与 DNS";
         var result = await Call("mihomo:internet-latency");
-        if (!IsLoaded) return;
+        if (!IsLoaded || current != probeVersion) return;
         string Ms(string key) => result.Get(key) is { ValueKind: JsonValueKind.Number } value ? $"{value} ms" : "无法测量";
         latency.Text = Ms("proxyMs");
         directLatency.Text = Ms("directMs");
@@ -271,20 +288,31 @@ internal sealed partial class ActivityPage : NativePage
 
     private async Task TestBandwidth()
     {
+        var current = probeVersion;
         if (!await Confirm("带宽测速", "将通过当前策略下载最多 50 MB、上传最多 20 MB，确定继续吗？")) return;
+        if (!IsLoaded || current != probeVersion) return;
         bandwidth.Text = "";
         var result = await Call("network:bandwidth-test");
+        if (!IsLoaded || current != probeVersion) return;
         string Rate(string key) => result.Get(key) is { ValueKind: JsonValueKind.Number } value ? $"{value} Mbps" : "无法测量";
         bandwidth.Text = $"下载 {Rate("downMbps")}   上传 {Rate("upMbps")}";
     }
 
     private async Task TestServices()
     {
-        var selected = service.SelectedItem as string;
+        if (service.SelectedItem is not string selected) throw new InvalidOperationException("请选择要检测的服务。");
+        var current = probeVersion;
         services.Text = "";
-        var result = service.SelectedIndex == 0 ? await Call("network:unlock-test-all")
-            : await Call("network:unlock-test-one", selected);
-        if (!IsLoaded) return;
+        service.IsEnabled = false;
+        JsonElement result;
+        try
+        {
+            result = service.SelectedIndex == 0 ? await Call("network:unlock-test-all")
+                : await Call("network:unlock-test-one", selected);
+        }
+        finally { service.IsEnabled = true; }
+        if (!IsLoaded || current != probeVersion) return;
+        if (!result.Rows().Any()) throw new InvalidOperationException("未收到服务检测结果，请稍后重试。");
         services.Text = string.Join("\n", result.Rows().Select(service =>
         {
             var state = service.Str("status") switch { "supported" => "可用", "unsupported" => "不可用", _ => "未能确认" };

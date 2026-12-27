@@ -6,11 +6,14 @@ namespace Client.Views;
 
 internal sealed partial class ResourcesPage : NativePage
 {
+    private readonly ProvidersPage.Filters filters = new();
+
     protected override async Task LoadAsync(CancellationToken token)
     {
-        var panel = await ProvidersPage.Build(this, true, () => LoadAsync(default), token);
+        var panel = await ProvidersPage.Build(this, true, () => LoadAsync(default), token, filters);
         var settings = await Call("geodata-settings:get");
         token.ThrowIfCancellationRequested();
+        if (filters.Updating) return;
         Body.Children.Clear();
         Body.Children.Add(panel);
         Body.Children.Add(Card("地理数据库",

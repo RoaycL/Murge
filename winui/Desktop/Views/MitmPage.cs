@@ -110,9 +110,10 @@ internal sealed partial class MitmPage : MitmStatusPage
                 ActionButton("管理模块", () => { Navigate("rewrite"); return Task.CompletedTask; }))));
         var http2 = settings.Bool("http2");
         var quic = settings.Bool("blockQuic");
-        Body.Children.Add(Card("协议设置", Row(
-            Manage(http2 ? "停用 HTTP/2" : "启用 HTTP/2", "仅影响新建连接。", "mitm:set-http2", !http2),
-            Manage(quic ? "允许 QUIC" : "禁用 QUIC", "更改此设置可能影响域名范围内的连接。", "mitm:set-block-quic", !quic))));
+        Body.Children.Add(Card("协议设置",
+            Label($"当前配置：HTTP/2 {(http2 ? "已启用" : "已停用")}，QUIC {(quic ? "已禁用" : "已允许")}。", true),
+            Row(Manage(http2 ? "停用 HTTP/2" : "启用 HTTP/2", "仅影响新建连接。", "mitm:set-http2", !http2),
+                Manage(quic ? "允许 QUIC" : "禁用 QUIC", "更改此设置可能影响域名范围内的连接。", "mitm:set-block-quic", !quic))));
         Body.Children.Add(Card("本地记录", Row(ActionButton("查看请求摘要", async () =>
         {
             var rows = (await Call("mitm:recent-requests")).Rows().ToArray();

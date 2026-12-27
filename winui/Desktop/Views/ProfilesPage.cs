@@ -6,6 +6,8 @@ namespace Client.Views;
 
 internal sealed partial class ProfilesPage : NativePage
 {
+    private string _search = "";
+
     protected override async Task LoadAsync(CancellationToken token)
     {
         var profiles = await Call("profiles:list");
@@ -18,17 +20,18 @@ internal sealed partial class ProfilesPage : NativePage
         add.Items.Add(Option("订阅链接", ImportUrl));
         add.Items.Add(Option("选择文件", ImportFile));
         add.Items.Add(Option("编写 YAML", () => DocumentEditor(default)));
-        var search = new TextBox { PlaceholderText = "搜索配置", MinWidth = 144 };
+        var search = new TextBox { PlaceholderText = "搜索配置", Text = _search, MinWidth = 144 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索配置");
         var import = new Button { Content = "添加配置  ▾", Style = StyleFor("AccentButtonStyle"), Flyout = add };
         Body.Children.Add(Dashboard.Line(search, Row(
-            Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import)));
+            Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import), stackBelow: 420));
         var panel = new StackPanel { Spacing = 14 };
         Body.Children.Add(panel);
         void Render()
         {
             panel.Children.Clear();
-            var term = search.Text.Trim();
+            _search = search.Text;
+            var term = _search.Trim();
             var rows = ordered.Where(p =>
                 $"{(p.Bool("active") ? "正在使用" : "")} {p.Str("name")} {Kind(p)} {Format.Bytes(p.Int("size"))} {Time(p.Int("updatedAt"))}"
                     .Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -127,7 +130,7 @@ internal sealed partial class ProfilesPage : NativePage
             Style = StyleFor("SubtleButtonStyle")
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"{name} 的更多操作");
-        ToolTipService.SetToolTip(more, "更多操作");
+        ToolTipService.SetToolTip(more, $"{name} 的更多操作");
         var buttons = Row();
         if (source.Str("type") == "url")
             buttons.Children.Add(Dashboard.Quiet("更新订阅", () => Mutate("profiles:update-from-source", id), "\uE72C"));
@@ -135,6 +138,9 @@ internal sealed partial class ProfilesPage : NativePage
         buttons.Children.Add(more);
         var title = Dashboard.Heading(name, active);
         title.FontSize = 17;
+        title.MaxLines = 2;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(title, name);
         var status = Row(Label(Kind(profile), true));
         if (active) status.Children.Add(Dashboard.Heading("正在使用", true));
         if (airport) status.Children.Add(Label("已用作机场", true));
@@ -145,7 +151,8 @@ internal sealed partial class ProfilesPage : NativePage
             var used = usage.Int("download") + usage.Int("upload");
             var total = usage.Int("total");
             if (total > 0) info.Children.Add(new ProgressBar { Maximum = total, Value = Math.Min(used, total) });
-            info.Children.Add(Label($"已用 {Format.Bytes(used)} / {Format.Bytes(total)}", true));
+            info.Children.Add(Label(total > 0 ? $"已用 {Format.Bytes(used)} / {Format.Bytes(total)}"
+                : $"已用 {Format.Bytes(used)}，总量未知", true));
         }
         if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
         var updated = Label($"{Format.Bytes(profile.Int("size"))}   ·   {Time(profile.Int("updatedAt"))}", true);
@@ -211,6 +218,7 @@ internal sealed partial class ProfilesPage : NativePage
     // Close the import dialog before activation so a retry cannot duplicate it.
     private async Task FinishImport(JsonElement imported, bool activate)
     {
+        if (imported.ValueKind == JsonValueKind.Object) _search = "";
         if (activate)
         {
             try { await Call("profiles:activate", imported.Str("id")); }
@@ -250,8 +258,9 @@ internal sealed partial class ProfilesPage : NativePage
                 if (text == editor.Text)
                     status.Text = (report.Bool("ok") ? "校验通过" : "校验未通过") + "\n" + string.Join("\n", issues);
             }
-            catch (Exception error) { status.Text = error.Message; }
+            catch (Exception error) { if (text == editor.Text) status.Text = error.Message; }
             finally { validate.IsEnabled = true; }
+            if (status.IsLoaded && status.Text.Length > 0) status.StartBringIntoView();
         };
         editor.TextChanged += (_, _) => status.Text = "";
         var fields = new List<UIElement>();

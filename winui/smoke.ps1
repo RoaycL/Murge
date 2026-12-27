@@ -1,4 +1,6 @@
 #Requires -Version 7.4
+param([string] $EvidenceDirectory)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -136,6 +138,12 @@ rules:
     Wait-Controller $core $port $secret
     Invoke-DesktopSmoke '--smoke-live' $data.FullName
     if ($core.HasExited) { throw "mihomo exited during the smoke test with code $($core.ExitCode)" }
+    if ($EvidenceDirectory) {
+        [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
+        foreach ($page in 'overview', 'connections', 'policies', 'rules') {
+            Copy-Item -LiteralPath (Join-Path $data.FullName "$page.png") -Destination $EvidenceDirectory
+        }
+    }
 } finally {
     try {
         if ($core) { Stop-SmokeProcess $core }

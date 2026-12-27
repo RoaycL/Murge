@@ -6,6 +6,8 @@
     <RootNamespace>Client</RootNamespace>
     <Platforms>x64;ARM64</Platforms>
     <UseWinUI>true</UseWinUI>
+    <!-- Import the SDK's PRI generation and publish targets even for a loose EXE. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>

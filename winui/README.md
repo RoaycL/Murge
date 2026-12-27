@@ -28,7 +28,7 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 
 ```powershell
 cargo test --locked --manifest-path native/winui-core/Cargo.toml
-pwsh -File ./winui/smoke.ps1
+pwsh -File ./winui/smoke.ps1 -EvidenceDirectory ./out/winui-evidence
 ```
 
-第二条命令需要先构建 x64 包。它在独立的临时用户目录中依次验证无配置和真实内核已启动两种状态，逐一实例化四个原生页面并读取数据。测试下载仓库清单指定的内核，验证文件大小和 SHA-256，仅绑定回环地址，退出时清理测试进程和目录。真实服务安装、开机启动和原位升级不在此预览的验证范围内。
+第二条命令需要先构建 x64 包。它在独立的临时用户目录中依次验证无配置和真实内核已启动两种状态，逐一实例化四个原生页面并读取数据。测试下载仓库清单指定的内核，验证文件大小和 SHA-256，仅绑定回环地址，退出时清理测试进程和目录。可选参数 `-EvidenceDirectory` 指定测试画面的保存目录。CI 单独上传四张 PNG 到 `winui-evidence`。ARM64 仅交叉编译。真实服务安装、开机启动和原位升级不在此预览的验证范围内。

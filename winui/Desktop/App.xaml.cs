@@ -33,24 +33,3 @@ public partial class App : Application
         }
     }
 }
-
-internal static class Smoke
-{
-    public static readonly string? Command = Environment.GetCommandLineArgs().ElementAtOrDefault(1);
-    private static readonly string? Result = GetResultFile();
-    public static bool Enabled => Result != null;
-
-    private static string? GetResultFile()
-    {
-        if (Command is not ("--smoke-test" or "--smoke-live")) return null;
-        var data = Environment.GetEnvironmentVariable("APPDATA");
-        var path = Environment.GetEnvironmentVariable("DESKTOP_SMOKE_RESULT");
-        return data != null && Path.IsPathFullyQualified(data) && path == Path.Combine(data, "smoke-result.txt")
-            ? path : null;
-    }
-
-    public static void Record(string text)
-    {
-        if (Result != null) File.WriteAllText(Result, text);
-    }
-}

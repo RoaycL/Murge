@@ -141,43 +141,4 @@ public sealed partial class MainWindow : Window
             : error.Message;
         Problem.IsOpen = true;
     }
-
-    private async Task SmokeTestAsync(bool live)
-    {
-        try
-        {
-            Smoke.Record("Reading product name");
-            Title = Navigation.PaneTitle = Core.ProductName();
-            foreach (NavigationViewItem item in Navigation.MenuItems)
-            {
-                Smoke.Record($"Loading {item.Tag}");
-                Navigation.SelectedItem = item;
-                var page = ShowPage(item);
-                try
-                {
-                    await page.RefreshAsync(CancellationToken.None);
-                    if (!live) throw new InvalidOperationException("An empty profile must report missing settings.");
-                }
-                catch (CoreException error) when (!live && error.Code == "NOT_FOUND")
-                {
-                    Report(error);
-                }
-                await Task.Yield();
-                Host.UpdateLayout();
-            }
-            if (live && (!(await Core.PoliciesAsync(default)).Any(p => p.Name == "Smoke" && p.Type == "Selector")
-                || !(await Core.RulesAsync(default)).Any(r => r.Payload == "example.test")))
-                throw new InvalidOperationException("Missing live policy or rule.");
-            Smoke.Record("ok");
-        }
-        catch (Exception error)
-        {
-            Environment.ExitCode = 1;
-            Smoke.Record(error.ToString());
-        }
-        finally
-        {
-            Close();
-        }
-    }
 }

@@ -60,6 +60,7 @@ jobs:
         with:
           workspaces: native/winui-core -> target
           shared-key: winui-${{ matrix.arch }}
+          cache-on-failure: true
       - name: Test the native core
         if: matrix.arch == 'x64'
         run: cargo test --locked --manifest-path native/winui-core/Cargo.toml
@@ -74,7 +75,14 @@ jobs:
       - name: Smoke test offline and against the pinned loopback core
         if: matrix.arch == 'x64'
         shell: pwsh
-        run: ./winui/smoke.ps1
+        run: ./winui/smoke.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/winui-evidence"
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'x64'
+        with:
+          name: winui-evidence
+          path: ${{ runner.temp }}/winui-evidence/*.png
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: winui-preview-${{ matrix.arch }}

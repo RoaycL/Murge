@@ -57,7 +57,8 @@ internal sealed class ActiveConnections
 
     private readonly TextBox search = new() { Width = 225 };
     private readonly ComboBox order = new() { ItemsSource = new[] { "流量从高到低", "连接数从多到少", "名称顺序" }, SelectedIndex = 0 };
-    private readonly ListView list = new() { Height = 300 };
+    private readonly ListView list = new() { MaxHeight = 240 };
+    private readonly ContentControl command = new() { IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock status = Label("正在检查内核状态…", true);
     private readonly StackPanel content;
     private readonly TextBlock detail = Label("");
@@ -72,7 +73,7 @@ internal sealed class ActiveConnections
     {
         this.byProcess = byProcess;
         search.PlaceholderText = byProcess ? "筛选进程名或路径" : "筛选来源地址";
-        var button = ActionButton(action, async () =>
+        command.Content = ActionButton(action, async () =>
         {
             var group = Selected ?? throw new InvalidOperationException(byProcess ? "请先选择一个进程。" : "请先选择一台设备。");
             if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException("该设备当前没有活跃连接。");
@@ -81,7 +82,7 @@ internal sealed class ActiveConnections
         list.SelectionChanged += (_, _) => Describe();
         search.TextChanged += (_, _) => Filter();
         order.SelectionChanged += (_, _) => Filter();
-        content = Stack(Row(search, order), list, detail, button, history);
+        content = Stack(Row(search, order), list, detail, command, history);
         content.Visibility = Visibility.Collapsed;
         View = Card(byProcess ? "活跃进程" : "已连接设备", Row(status, ActivityPage.Link("前往概览", "/overview")), content);
     }
@@ -129,8 +130,10 @@ internal sealed class ActiveConnections
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
             _ => matches.OrderByDescending(g => g.Up + g.Down)
         }).ToArray();
-        status.Text = $"当前 {filtered.Length} / {groups.Length} 项   ·   列表按活跃连接统计";
+        status.Text = groups.Length == 0 ? "等待新的网络连接" :
+            $"当前 {filtered.Length} / {groups.Length} 项   ·   列表按活跃连接统计";
         if (retained != null && term.Length == 0) filtered = filtered.Append(retained).ToArray();
+        list.Visibility = filtered.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         list.ItemsSource = filtered.Select(g =>
             $"{g.Title}   ·   {g.Items.Length} 条   ↑ {Format.Bytes(g.Up)}   ↓ {Format.Bytes(g.Down)}").ToArray();
         list.SelectedIndex = previous == null ? -1 : Array.FindIndex(filtered, g => g.Name == previous.Name && g.Path == previous.Path);
@@ -139,10 +142,16 @@ internal sealed class ActiveConnections
 
     private void Describe()
     {
+        command.IsEnabled = Selected is { } selected && (byProcess
+            ? selected.Name.Length > 0 || selected.Path.Length > 0
+            : selected.Items.Length > 0 && System.Net.IPAddress.TryParse(selected.Name, out _));
+        history.Visibility = Selected == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selected is not { } group)
         {
             history.Text = "";
-            detail.Text = filtered.Length == 0 ? "暂无匹配的连接。" : "选择一项查看连接详情。";
+            detail.Text = filtered.Length > 0 ? "选择一项查看连接详情。" : search.Text.Trim().Length > 0
+                ? "没有匹配的连接，请更换筛选条件。"
+                : byProcess ? "应用通过内核联网后，活跃进程会显示在这里。" : "设备通过本机代理或网关联网后会显示在这里。";
             return;
         }
         history.Text = TrafficHistory.Describe(byProcess, group.Name, group.Path) +

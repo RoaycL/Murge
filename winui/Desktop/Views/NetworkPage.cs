@@ -26,8 +26,8 @@ internal sealed partial class NetworkPage : NativePage
                 tun.Lines("routeAddress", "包含的路由地址"),
                 tun.Lines("routeExcludeAddress", "排除的路由地址"),
                 tun.Lines("dnsHijack", "TUN DNS 端点")),
-            tun.Actions("tun-config:set", "已保存网卡参数，下次启动 TUN 时生效。", "tun-config:preview"),
-            SettingsForm.Inspect("tun", "TUN")));
+            tun.Actions("tun-config:set", "已保存网卡参数，下次启动 TUN 时生效。", "tun-config:preview",
+                inspect: SettingsForm.Inspect("tun", "TUN"))));
 
         var proxy = new SettingsForm(bypass, this);
         Body.Children.Add(Card("系统代理例外",

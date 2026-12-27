@@ -35,6 +35,9 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             if (!Smoke.Enabled) Surface.Background = null;
         }
         SizeToDisplay();
+        foreach (var bar in new[] { Problem, ActionProblem })
+            bar.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) =>
+                bar.Margin = bar.IsOpen ? new Thickness(0, 0, 12, 12) : default);
         Navigation.Loaded += Start;
         Navigation.ItemInvoked += (_, e) =>
         {

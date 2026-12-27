@@ -30,8 +30,8 @@ internal sealed partial class DnsSnifferPage : NativePage
             SettingsForm.Group("Hosts",
                 dns.Flag("useHosts", "使用 Hosts 记录"),
                 dns.Lines("hosts", "映射（每行填写域名和地址，以空格分隔）", pairKey: "address")),
-            dns.Actions("dns:set", "已保存 DNS 设置。", "dns:preview", PrepareDns),
-            SettingsForm.Inspect("dns", "DNS")));
+            dns.Actions("dns:set", "已保存 DNS 设置。", "dns:preview", PrepareDns,
+                inspect: SettingsForm.Inspect("dns", "DNS"))));
 
         Body.Children.Add(Card("域名嗅探",
             Label("供内核识别连接域名并匹配分流规则。", true),
@@ -44,8 +44,8 @@ internal sealed partial class DnsSnifferPage : NativePage
             SettingsForm.Group("域名与地址例外",
                 sniffer.Lines("skipDomain", "跳过的域名"), sniffer.Lines("forceDomain", "强制识别的域名"),
                 sniffer.Lines("skipSrcAddress", "跳过的来源地址"), sniffer.Lines("skipDstAddress", "跳过的目标地址")),
-            sniffer.Actions("sniffer:set", "已保存域名嗅探设置。", "sniffer:preview"),
-            SettingsForm.Inspect("sniffer", "域名嗅探")));
+            sniffer.Actions("sniffer:set", "已保存域名嗅探设置。", "sniffer:preview",
+                inspect: SettingsForm.Inspect("sniffer", "域名嗅探"))));
     }
 
     private static void PrepareDns(JsonObject model)

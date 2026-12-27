@@ -27,7 +27,7 @@ public sealed partial class OverviewPage : Page, IRefreshPage
         cancellationToken.ThrowIfCancellationRequested();
         var request = ++_refresh;
         // The service controls must work before a controller is listening.
-        if (_runtime != null && !await _runtime.RefreshAsync(cancellationToken))
+        if (_runtime != null && !await _runtime.RefreshAsync(cancellationToken, readMode: false))
         {
             if (request != _refresh || cancellationToken.IsCancellationRequested) return;
             UploadValue.Text = DownloadValue.Text = ConnectionsValue.Text = MemoryValue.Text = "—";
@@ -38,6 +38,7 @@ public sealed partial class OverviewPage : Page, IRefreshPage
         cancellationToken.ThrowIfCancellationRequested();
         if (request != _refresh) return;
 
+        _runtime?.ShowMode(data.Mode);
         UploadValue.Text = Format.Bytes(data.Upload);
         DownloadValue.Text = Format.Bytes(data.Download);
         ConnectionsValue.Text = data.Connections.ToString("N0");
@@ -65,7 +66,24 @@ internal sealed class RuntimePanel
     private string? _snapshot;
     private string? _installStatus;
 
-    public async Task<bool> RefreshAsync(CancellationToken token)
+    private string? _mode;
+    private Panel? _modes;
+
+    public void ShowMode(string value)
+    {
+        var selected = value.ToLowerInvariant();
+        if (_modes == null || selected == _mode) return;
+        _mode = selected;
+        _modes.Children.Clear();
+        _modes.Children.Add(Label("出站模式"));
+        foreach (var (mode, title) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
+        {
+            _modes.Children.Add(ActionButton(title, () => mode == _mode ? Task.CompletedTask
+                : Execute("mihomo:patch-config", null, new { mode }), mode == selected));
+        }
+    }
+
+    public async Task<bool> RefreshAsync(CancellationToken token, bool readMode = true)
     {
         if (_busy) return false;
         int request = ++_request;
@@ -84,8 +102,21 @@ internal sealed class RuntimePanel
         }
         token.ThrowIfCancellationRequested();
         var running = kernel.Str("phase") == "running";
+        // Overview already receives the current mode with its traffic snapshot.
+        string mode = "";
+        if (readMode && running)
+        {
+            try { mode = (await Call("mihomo:get-config")).Str("mode"); }
+            catch (CoreException) { /* Keep service controls available during controller startup. */ }
+            token.ThrowIfCancellationRequested();
+        }
         string snapshot = $"{kernel}|{proxy}|{tun}";
-        if (request != _request || snapshot == _snapshot) return running;
+        if (request != _request) return running;
+        if (snapshot == _snapshot)
+        {
+            if (readMode && running) ShowMode(mode);
+            return running;
+        }
         var body = Stack();
         var phase = kernel.Str("phase");
         var ready = phase is "running" or "stopped" or "failed";
@@ -106,15 +137,17 @@ internal sealed class RuntimePanel
         body.Children.Add(Row(Label($"系统代理 · {Phase(proxyPhase)} {proxy.Str("address")}".Trim()),
             Command(proxyOwned ? "还原系统代理" : "开启系统代理", proxyOwned ? "system-proxy:disable" : "system-proxy:enable",
                 proxy.Bool("supported") && ready && proxyPhase is not ("enabling" or "restoring"),
-                proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null),
-            Label($"TUN · {Phase(tunPhase)}"),
+                proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null)));
+        body.Children.Add(Row(Label($"TUN · {Phase(tunPhase)}"),
             Command("开启 TUN", "tun:enable", tun.Bool("supported") && ready && tunPhase is "configured" or "failed" or "restore-failed"),
             Command(tunPhase == "active" ? "关闭 TUN" : "还原 TUN", "tun:disable",
                 tun.Bool("supported") && tunPhase is "active" or "conflict" or "restore-failed" or "starting" or "restoring")));
-        if (running)
+        _mode = null;
+        _modes = running ? Row() : null;
+        if (_modes != null)
         {
-            Button Mode(string label, string mode) => ActionButton(label, () => Execute("mihomo:patch-config", null, new { mode }));
-            body.Children.Add(Row(Label("出站模式"), Mode("规则", "rule"), Mode("全局", "global"), Mode("直连", "direct")));
+            ShowMode(mode);
+            body.Children.Add(_modes);
         }
         foreach (var message in new[] { _installStatus, kernel.Str("lastError"), proxy.Str("conflictDetail", proxy.Str("errorMessage")),
                                       tun.Str("conflictDetail", tun.Str("errorMessage")) })

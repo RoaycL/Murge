@@ -34,8 +34,8 @@ internal sealed partial class ActivityPage
         var current = ++reportId;
         string[] periods = ["1h", "24h", "7d", "30d"];
         string[] metrics = ["total", "down", "up", "count"];
-        var window = LocalForms.Choice("统计周期", ["当前小时", "24 小时", "7 天", "30 天"], "24 小时");
-        var metric = LocalForms.Choice("时段排行依据", ["总流量", "下载", "上传", "连接数"]);
+        var window = LocalForms.Choice("统计周期", new[] { "当前小时", "24 小时", "7 天", "30 天" }, "24 小时");
+        var metric = LocalForms.Choice("时段排行依据", new[] { "总流量", "下载", "上传", "连接数" });
         var output = Stack();
         var busy = false;
 
@@ -107,7 +107,7 @@ internal sealed partial class ActivityPage
     private static StackPanel CalendarUsage(JsonElement hourly, DateTime today, DateTime month)
     {
         const long hour = 3_600_000;
-        var period = LocalForms.Choice("用量分布", ["最近 24 小时", "今天", "本月", "上月"]);
+        var period = LocalForms.Choice("用量分布", new[] { "最近 24 小时", "今天", "本月", "上月" });
         var chart = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var split = Label("", true);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

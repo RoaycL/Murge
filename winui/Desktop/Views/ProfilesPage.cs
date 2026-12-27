@@ -110,7 +110,7 @@ internal sealed partial class ProfilesPage : NativePage
             return line == null ? "" : line[(key.Length + 1)..].Split('#', 2)[0].Trim().Trim('\'', '"');
         }
         string[] values = ["", "rule", "global", "direct"];
-        var mode = Choice("配置模式", ["保持原值", "规则", "全局", "直连"]);
+        var mode = Choice("配置模式", new[] { "保持原值", "规则", "全局", "直连" });
         mode.SelectedIndex = Math.Max(0, Array.IndexOf(values, Scalar("mode").ToLowerInvariant()));
         var port = Field("混合端口（留空保持原值）", Scalar("mixed-port"));
         var initial = (mode.SelectedIndex, port.Text);
@@ -195,7 +195,7 @@ internal sealed partial class ProfilesPage : NativePage
         editor.TextChanged += (_, _) => status.Text = "";
         var fields = new List<UIElement>();
         if (create) fields.Add(name);
-        fields.AddRange([editor, validate, status]);
+        fields.AddRange(new UIElement[] { editor, validate, status });
         if (create) fields.Add(activate);
         JsonElement imported = default;
         if (await Edit(this, create ? "导入配置" : $"编辑 · {name.Text}", create ? "导入" : "保存", async () =>

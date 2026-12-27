@@ -11,9 +11,11 @@ internal sealed partial class RewritePage : MitmStatusPage
         var settings = state.Get("settings");
         var enabled = settings.Bool("rewriteEnabled");
         var summary = state.Get("summary");
+        var hasRules = new[] { "urlRewrites", "headerRewrites", "bodyRewrites", "mapLocals", "rules", "scripts" }
+            .Any(field => summary.Int(field) > 0);
         var status = Stack(Label(enabled ? "重写开关已开启" : "重写开关已关闭"),
-            Label($"URL 重写 {summary.Int("urlRewrites")}    请求头与响应头 {summary.Int("headerRewrites")}    正文 {summary.Int("bodyRewrites")}", true),
-            Label($"本地映射 {summary.Int("mapLocals")}    规则 {summary.Int("rules")}    脚本 {summary.Int("scripts")}", true),
+            Label(hasRules ? $"URL 重写 {summary.Int("urlRewrites")}    请求头与响应头 {summary.Int("headerRewrites")}    正文 {summary.Int("bodyRewrites")}\n" +
+                $"本地映射 {summary.Int("mapLocals")}    规则 {summary.Int("rules")}    脚本 {summary.Int("scripts")}" : "暂无生效的重写规则或脚本。", true),
             Row(Manage(enabled ? "关闭重写" : "开启重写", enabled ? "关闭重写并保留已有模块设置。" :
                     "启用已保存的重写配置。请确认规则和模块来自可信来源。", "mitm:set-rewrite-enabled", !enabled),
                 ActionButton("查看生效规则", () => ShowRules(state.Get("activeRules"))),

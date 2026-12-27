@@ -67,7 +67,7 @@ internal sealed partial class SidebarPage : NativePage
                 foreach (var entry in group)
                 {
                     int index = layout.IndexOf(entry);
-                    var toggle = new CheckBox { IsChecked = entry.Visible, Content = Route.Find(entry.Id).Title, MinWidth = 150 };
+                    var toggle = new CheckBox { IsChecked = entry.Visible, Content = Route.Find(entry.Id).Title };
                     toggle.Click += (_, _) =>
                     {
                         var next = layout.ToList();
@@ -88,7 +88,14 @@ internal sealed partial class SidebarPage : NativePage
                         action.IsEnabled = target >= 0 && target < layout.Count && layout[target].Group == entry.Group;
                         return action;
                     }
-                    rows.Add(Row(toggle, Move("上移", -1), Move("下移", 1)));
+                    var row = new Grid { ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var actions = Row(Move("上移", -1), Move("下移", 1));
+                    Grid.SetColumn(actions, 1);
+                    row.Children.Add(toggle);
+                    row.Children.Add(actions);
+                    rows.Add(row);
                 }
                 Body.Children.Add(Card(group.Key, rows.ToArray()));
             }

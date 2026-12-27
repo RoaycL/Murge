@@ -1,5 +1,8 @@
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
@@ -72,7 +75,19 @@ public sealed partial class MainWindow
             {
                 name = "WinUI",
                 source = new { type = "manual" }, activate = true,
-                document = "proxy-groups:\n  - name: Smoke\n    type: select\n    proxies: [DIRECT, REJECT]\nrules:\n  - DOMAIN-SUFFIX,example.test,DIRECT\n  - MATCH,REJECT\n"
+                document = """
+                    mode: rule
+                    hosts:
+                      app.example.test: 127.0.0.1
+                      other.example.test: 127.0.0.1
+                    proxy-groups:
+                      - name: Smoke
+                        type: select
+                        proxies: [DIRECT, REJECT]
+                    rules:
+                      - DOMAIN-SUFFIX,example.test,DIRECT
+                      - MATCH,REJECT
+                    """
             });
             stage = "persist and verify an exact local rule before the broader suffix";
             Smoke.Record(stage);
@@ -86,6 +101,28 @@ public sealed partial class MainWindow
             Smoke.Record(stage);
             await Core.SelectAsync("Smoke", "REJECT", default);
             await Core.SelectAsync("Smoke", "DIRECT", default);
+            stage = "verify both domain routes with live loopback connections";
+            Smoke.Record(stage);
+            await Ui.Call("mihomo:patch-config", new { mode = "rule" });
+            var overview = await Core.OverviewAsync(default);
+            if (!overview.Mode.Equals("rule", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Unexpected mode: {overview.Mode}");
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var exactClient = new TcpClient();
+            using var exactPeer = await ConnectAsync(listener, exactClient, overview.MixedPort, "app.example.test");
+            using var suffixClient = new TcpClient();
+            using var suffixPeer = await ConnectAsync(listener, suffixClient, overview.MixedPort, "other.example.test");
+            var rows = await Core.ConnectionsAsync(default);
+            for (int i = 0; i < 20 && rows.Count(r => r.Host.EndsWith(".example.test")) < 2; ++i)
+            {
+                await Task.Delay(100);
+                rows = await Core.ConnectionsAsync(default);
+            }
+            if (!rows.Any(r => r.Host == "app.example.test" && r.Rule == "Domain app.example.test" && r.Chain == "Smoke → DIRECT")
+                || !rows.Any(r => r.Host == "other.example.test" && r.Rule == "DomainSuffix example.test" && r.Chain == "DIRECT"))
+                throw new InvalidOperationException("Unexpected live routes: " + string.Join(", ", rows
+                    .Where(r => r.Host.EndsWith(".example.test")).Select(r => $"{r.Host} / {r.Rule} / {r.Chain}")));
             foreach (var theme in new[] { "light", "dark" })
             {
                 ApplyAppearance(theme);
@@ -96,6 +133,11 @@ public sealed partial class MainWindow
                     Smoke.Record(stage);
                     var page = ShowPage(route.Id);
                     await page.RefreshAsync(default);
+                    if (page is Views.ConnectionsPage connections)
+                    {
+                        var list = (ListView)connections.FindName("ConnectionList");
+                        list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
+                    }
                     await Task.Delay(150);
                     Surface.UpdateLayout();
                     if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
@@ -114,6 +156,16 @@ public sealed partial class MainWindow
             // Use normal shutdown to exercise service teardown and network restoration.
             await Ui.Call("winui:quit");
         }
+    }
+
+    private static async Task<TcpClient> ConnectAsync(TcpListener listener, TcpClient client, int port, string host)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        string target = $"{host}:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await client.ConnectAsync(IPAddress.Loopback, port, limit.Token);
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+            $"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\nprobe"), limit.Token);
+        return await listener.AcceptTcpClientAsync(limit.Token);
     }
 
     private static void CheckFixture(Page page)

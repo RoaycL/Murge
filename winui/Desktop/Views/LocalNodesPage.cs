@@ -154,7 +154,7 @@ internal sealed partial class LocalNodesPage : NativePage
         var config = item.Get("config");
         var name = Field("策略组名称", config.Str("name"));
         var icon = Field("图标（可选，推荐 HTTPS 地址）", config.Str("icon"));
-        var type = Choice("类型", ["select", "url-test", "fallback", "load-balance", "smart"], config.Str("type"));
+        var type = Choice("类型", new[] { "select", "url-test", "fallback", "load-balance", "smart" }, config.Str("type"));
         var members = PickMany(LocalStore.Targets(state).Where(n => n != config.Str("name")), Strings(config.Get("proxies")));
         var include = PickMany(state.Get("groups").Rows().Select(g => g.Str("name")).Where(n => n != config.Str("name")), Strings(item.Get("includeGroups")));
         var external = Field("外部代理集合（每行一个 URL，空格后填写刷新间隔秒数）",

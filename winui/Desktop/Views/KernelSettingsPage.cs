@@ -16,7 +16,7 @@ internal sealed partial class KernelSettingsPage : NativePage
         Body.Children.Add(VersionCard(manager));
 
         var form = new SettingsForm(settings, this);
-        var network = new ComboBox { Header = "出站网卡", IsEditable = true, MinWidth = 200 };
+        var network = new ComboBox { Header = "出站网卡", IsEditable = true, PlaceholderText = "自动选择", MinWidth = 200 };
         foreach (var item in interfaces.Rows()) network.Items.Add(item.GetString());
         network.Text = settings.Str("interfaceName");
         var submit = form.Actions("core-settings:set", "内核设置已保存。重启内核后应用端口和运行参数。", "core-settings:preview",
@@ -80,18 +80,23 @@ internal sealed partial class KernelSettingsPage : NativePage
             }
             finally { versionArea.IsHitTestVisible = true; busy = false; }
         }
-        versionArea.Children.Add(Row(channel, ActionButton("切换通道", async () =>
+        var change = ActionButton("切换通道", async () =>
         {
-            if (channel.SelectedIndex < 0) throw new InvalidOperationException("请先选择内核通道。");
+            if (channel.SelectedIndex < 0) return;
             await Update("kernel-manager:set-channel", channels[channel.SelectedIndex]);
-        })));
-        versionArea.Children.Add(Row(versions, ActionButton("获取版本列表", () => Update("kernel-manager:list-versions")),
-            ActionButton("安装并切换", async () =>
-            {
-                if (versions.SelectedItem is not string tag) throw new InvalidOperationException("请选择要安装的版本。");
-                if (await Confirm("切换内核", $"将下载并校验 {tag}，切换时连接可能短暂中断。"))
-                    await Update("kernel-manager:install", tag);
-            })));
+        });
+        change.IsEnabled = false;
+        channel.SelectionChanged += (_, _) => change.IsEnabled = channel.SelectedIndex >= 0;
+        versionArea.Children.Add(Row(channel, change));
+        var install = ActionButton("安装并切换", async () =>
+        {
+            if (versions.SelectedItem is not string tag) return;
+            if (await Confirm("切换内核", $"将下载并校验 {tag}，切换时连接可能短暂中断。"))
+                await Update("kernel-manager:install", tag);
+        });
+        install.IsEnabled = false;
+        versions.SelectionChanged += (_, _) => install.IsEnabled = versions.SelectedIndex >= 0;
+        versionArea.Children.Add(Row(versions, ActionButton("获取版本列表", () => Update("kernel-manager:list-versions")), install));
         Display(initial);
         return Card("内核版本", summary, versionArea, detail);
     }
@@ -203,7 +208,8 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
         return field;
     }
 
-    public StackPanel Actions(string save, string message, string? preview = null, Action<JsonObject>? prepare = null)
+    public StackPanel Actions(string save, string message, string? preview = null, Action<JsonObject>? prepare = null,
+        Button? inspect = null)
     {
         JsonObject Read()
         {
@@ -247,6 +253,7 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
             await Call(save, defaults);
             if (page.IsLoaded) await page.RefreshAsync(CancellationToken.None);
         }));
+        if (inspect != null) controls.Children.Add(inspect);
         return Stack(controls, feedback);
     }
 }

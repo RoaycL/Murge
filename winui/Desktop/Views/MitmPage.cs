@@ -45,7 +45,9 @@ internal sealed partial class MitmPage : MitmStatusPage
         var settings = state.Get("settings");
         var status = Stack(
             Label(state.Bool("active") ? "HTTPS 解密已生效" : state.Str("inactiveReason", "解密未生效")),
-            Label($"本地引擎 · {(state.Get("engine").Bool("running") ? "运行中" : "已停止")}    域名数量 · {state.Get("summary").Get("hostnames").Rows().Count()}", true));
+            Label(settings.Bool("enabled")
+                ? $"本地引擎 · {(state.Get("engine").Bool("running") ? "运行中" : "已停止")}    域名数量 · {state.Get("summary").Get("hostnames").Rows().Count()}"
+                : "仅在开启后才会处理所选域名的 HTTPS 流量。", true));
         if (settings.Bool("enabled"))
             status.Children.Add(Manage("关闭 HTTPS 解密", "将停用现有 HTTPS 解密设置，已保存的模块和证书会保留。", "mitm:set-enabled", false));
         else if (state.Get("ca").Bool("trusted") && !settings.Bool("skipServerCertVerify"))
@@ -77,11 +79,14 @@ internal sealed partial class MitmPage : MitmStatusPage
             }));
             if (state.Bool("trustSupported") && trusted != JsonValueKind.False)
                 certificate.Children.Add(Manage("移除系统信任", "将从系统信任列表中移除此证书，保留本地证书文件。", "mitm:uninstall-ca"));
+            if (state.Bool("trustSupported") && trusted == JsonValueKind.False)
+                certificate.Children.Add(Manage("在当前账户中信任", $"仅在自己的设备上继续。此操作会更改当前 Windows 用户的根证书信任列表，请先核对指纹。\n{ca.Str("fingerprint")}", "mitm:install-ca"));
             if (trusted == JsonValueKind.False)
                 certificate.Children.Add(Manage("删除本地证书", "将永久删除本地根证书及对应密钥，无法撤销。", "mitm:delete-ca"));
             Body.Children.Add(Card("本地根证书", certificate));
         }
-        else Body.Children.Add(Card("本地根证书", Label("尚无本地证书。", true)));
+        else Body.Children.Add(Card("本地根证书", Label("尚无本地证书。", true),
+            Manage("生成本地证书", "将在本机生成根证书。系统信任和 HTTPS 解密需要分别确认。", "mitm:generate-ca")));
 
         var hosts = Strings(settings.Get("hostnames"));
         var disabled = Strings(settings.Get("disabledHostnames")).ToHashSet(StringComparer.OrdinalIgnoreCase);

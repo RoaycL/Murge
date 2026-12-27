@@ -13,10 +13,11 @@ internal sealed partial class LogsPage : NativePage
     private readonly CheckBox pause = new() { Content = "暂停刷新" };
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
-    private readonly ListView list = new() { Height = 340 };
+    private readonly ListView list = new() { MaxHeight = 240 };
     private readonly List<(string Level, string Module, string Text)> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
-    private readonly Button clear, source;
+    private readonly Button source;
+    private readonly ContentControl clear = new(), export = new();
     private bool app, switching;
     private string[] visible = [];
     private long cursor, generation;
@@ -28,7 +29,8 @@ internal sealed partial class LogsPage : NativePage
         detail.IsTextSelectionEnabled = true;
         list.SelectionChanged += (_, _) =>
         {
-            if (list.SelectedItem is string text) detail.Text = text;
+            detail.Text = list.SelectedItem as string ?? "";
+            detail.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
         level.SelectionChanged += (_, _) => Filter();
         modules.SelectionChanged += (_, _) => Filter();
@@ -47,7 +49,7 @@ internal sealed partial class LogsPage : NativePage
                 if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
             }
         });
-        clear = ActionButton("清空内核日志", async () =>
+        clear.Content = ActionButton("清空内核日志", async () =>
         {
             if (!await Confirm("清空内核日志", "只清空内存中的内核日志，不会删除磁盘文件。")) return;
             var seq = (await Call("mihomo:clear-logs")).GetInt64();
@@ -58,14 +60,14 @@ internal sealed partial class LogsPage : NativePage
             detail.Text = "";
             Filter();
         });
-        Body.Children.Add(Card("日志浏览", Row(source, level, modules, search, pause), count, list, detail,
-            Row(clear, ActionButton("导出筛选结果", async () =>
-            {
-                if (visible.Length == 0)
-                    throw new InvalidOperationException("没有可导出的日志。");
-                await Save(await Call("logs:save-text", $"logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
-                    string.Join(Environment.NewLine, visible)));
-            }))));
+        export.Content = ActionButton("导出筛选结果", async () =>
+        {
+            if (visible.Length == 0) throw new InvalidOperationException("没有可导出的日志。");
+            await Save(await Call("logs:save-text", $"logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+                string.Join(Environment.NewLine, visible)));
+        });
+        Filter();
+        Body.Children.Add(Card("日志浏览", Row(source, level, modules, search, pause), count, list, detail, Row(clear, export)));
         Body.Children.Add(Card("排查问题", Label("日志包包含近期日志和诊断信息。发送给他人之前请检查内容。", true),
             Row(ActionButton("打开日志目录", () => Call("logs:open-folder")),
                 ActionButton("导出日志包", async () => await Save(await Call("logs:export-bundle"))),
@@ -125,9 +127,16 @@ internal sealed partial class LogsPage : NativePage
         visible = lines.Where(l => (selected == "" || selected == l.Level)
             && (module == null || module == l.Module)
             && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
-        count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {visible.Length} / {lines.Count} 条   ·   最新在前";
-        if (!visible.Contains(detail.Text)) detail.Text = "";
+        var summary = lines.Count == 0 ? "暂无日志" : visible.Length == 0 ? "没有匹配的日志，请调整筛选条件" :
+            $"{visible.Length} / {lines.Count} 条   ·   最新在前";
+        count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {summary}";
+        clear.IsEnabled = !app && lines.Count > 0;
+        export.IsEnabled = visible.Length > 0;
+        list.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var previous = list.SelectedItem as string;
         list.ItemsSource = visible;
+        if (previous != null && visible.Contains(previous)) list.SelectedItem = previous;
+        detail.Visibility = list.SelectedItem == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal static async Task ExportDiagnostics()

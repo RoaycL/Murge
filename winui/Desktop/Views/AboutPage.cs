@@ -39,8 +39,9 @@ internal sealed partial class AboutPage : NativePage
             foreach (var (key, title) in new[] { ("repositoryUrl", "项目主页"), ("supportUrl", "反馈问题") })
                 if (Uri.TryCreate(brand.Str(key), UriKind.Absolute, out var url) && url.Scheme == "https")
                     links.Children.Add(new HyperlinkButton { Content = title, NavigateUri = url });
-            Body.Children.Add(Card(brand.Str("productName"), Label(brand.Str("description")),
-                Label($"版本 {info.Str("version")}   ·   {info.Str("platform")} {info.Str("arch")}", true), links));
+            var platform = info.Str("platform") == "win32" ? "Windows" : info.Str("platform");
+            Body.Children.Add(Card(brand.Str("productName"), Label("基于 mihomo 内核的桌面网络客户端。"),
+                Label($"版本 {info.Str("version")}   ·   {platform} {info.Str("arch")}", true), links));
             Body.Children.Add(Card("应用更新", Label("当前使用 WinUI 3 预览版。更新通道中的安装包可能使用原版界面。", true),
                 status, Row(check, download, install, beta), notes));
             Body.Children.Add(Card("故障诊断", Label("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。", true),

@@ -206,7 +206,7 @@ internal sealed partial class LocalRulesPage : NativePage
             normalized = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(normalized).ToLowerInvariant();
             type = "DOMAIN";
         }
-        var scope = Choice("匹配范围", type == "DOMAIN" ? ["仅此域名", "包含子域名"] : ["仅此 IP 地址"]);
+        var scope = Choice("匹配范围", type == "DOMAIN" ? new[] { "仅此域名", "包含子域名" } : new[] { "仅此 IP 地址" });
         var target = Choice("出站策略", LocalStore.Targets(state), "DIRECT");
         var preview = Label("");
         string Rule() => $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{target.SelectedItem}{(type == "DOMAIN" ? "" : ",no-resolve")}";
@@ -304,7 +304,7 @@ internal sealed partial class LocalRulesPage : NativePage
         string original, JsonElement edit)
     {
         var profileId = state.Get("profile").Str("id");
-        var action = Choice("修改方式", ["更换策略", "停用", "替换为其他规则"]);
+        var action = Choice("修改方式", new[] { "更换策略", "停用", "替换为其他规则" });
         action.SelectedIndex = edit.Str("action") switch { "disable" => 1, "replace" => 2, _ => 0 };
         var target = Choice("出站策略", LocalStore.Targets(state), edit.Str("newTarget", original));
         var replacement = Field("替换为", edit.Str("replacement"));

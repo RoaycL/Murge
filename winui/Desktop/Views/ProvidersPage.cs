@@ -17,7 +17,10 @@ internal sealed partial class ProvidersPage : NativePage
     private sealed record Entry(string Kind, string Name, string Count, string TimeText, string Error,
         bool Remote, JsonElement Data, JsonElement Config)
     {
-        public string State => Error.Length != 0 ? "失败" : TimeText.Length == 0 ? "未加载" : "就绪";
+        public bool Ready => Error.Length == 0 && (TimeText.Length > 0 ||
+            (Kind == "proxy" && Data.Get("proxies").Rows().Any()) || (Kind == "rule" && Data.Int("ruleCount") > 0));
+        public string State => Error.Length != 0 ? "失败" : !Ready ? "未加载" :
+            TimeText.Length == 0 ? "更新时间未知" : "就绪";
         public string Label => Kind switch { "proxy" => "代理集合", "rule" => "规则集合", "module" => "模块", _ => "脚本" };
 
         public async Task Update()
@@ -79,16 +82,17 @@ internal sealed partial class ProvidersPage : NativePage
         }
         token.ThrowIfCancellationRequested();
 
-        var filter = Choice("类型", remoteOnly ? ["全部", "代理集合", "规则集合", "模块", "脚本"] : ["全部", "代理集合", "规则集合"]);
+        var filter = Choice("类型", remoteOnly ? new[] { "全部", "代理集合", "规则集合", "模块", "脚本" } :
+            new[] { "全部", "代理集合", "规则集合" });
         filter.MinWidth = 142;
-        var pending = new CheckBox { Content = "仅未就绪" };
+        var pending = new CheckBox { Content = "仅未就绪", VerticalAlignment = VerticalAlignment.Bottom };
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
         foreach (var warning in warnings) root.Children.Add(Label(warning, true));
 
         IEnumerable<Entry> Filtered() => entries.Where(e =>
             (filter.SelectedIndex == 0 || e.Label == (string)filter.SelectedItem) &&
-            (pending.IsChecked != true || e.State != "就绪"));
+            (pending.IsChecked != true || !e.Ready));
 
         async Task Update(IEnumerable<Entry> selected)
         {
@@ -117,7 +121,7 @@ internal sealed partial class ProvidersPage : NativePage
             var stack = Stack(Label(item.Name), Label($"{item.Count}   ·   最近更新  {(item.TimeText.Length > 0 ? item.TimeText : "—")}", true));
             if (item.Error.Length > 0) stack.Children.Add(Label(item.Error));
             var tools = new List<UIElement>();
-            if (item.Remote) tools.Add(ActionButton("更新", () => Update([item])));
+            if (item.Remote) tools.Add(ActionButton("更新", () => Update(new[] { item })));
             if (item.Kind is "proxy" or "rule")
             {
                 stack.Children.Add(Label($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  " +
@@ -150,12 +154,18 @@ internal sealed partial class ProvidersPage : NativePage
             if (tools.Count > 0) stack.Children.Add(Row(tools.ToArray()));
             return stack;
         }
-        void Render() => list.Content = Browse(Filtered(), "搜索资源",
-            e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail, "没有符合条件的资源。");
+        var update = ActionButton("更新此分类", () => Update(Filtered()));
+        void Render()
+        {
+            var rows = Filtered().ToArray();
+            update.IsEnabled = rows.Any(e => e.Remote);
+            list.Content = Browse(rows, "搜索资源",
+                e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail, "没有符合条件的资源。");
+        }
         filter.SelectionChanged += (_, _) => Render();
         pending.Click += (_, _) => Render();
         Render();
-        root.Children.Add(Row(filter, pending, ActionButton("更新此分类", () => Update(Filtered()))));
+        root.Children.Add(Row(filter, pending, update));
         root.Children.Add(list);
         return Card(remoteOnly ? "远程资源" : "内核集合", root);
     }

@@ -16,10 +16,12 @@ internal sealed partial class OverridesPage : NativePage
         string Scope(JsonElement item) => item.Str("scope") == "global" ? "全局" :
             profiles.FirstOrDefault(p => p.Str("id") == item.Str("profileId")).Str("name", "绑定配置已删除");
         var items = snapshot.Get("items").Rows().OrderBy(o => o.Int("order")).ToArray();
+        var validate = ActionButton("校验", ValidateOverrides);
+        var preview = ActionButton("预演", Preview);
+        validate.IsEnabled = preview.IsEnabled = items.Length > 0;
         Body.Children.Clear();
         Body.Children.Add(Card("配置覆写", Label("按列表顺序合入配置。全局覆写作用于所有配置，也可仅绑定到一份配置。", true),
-            Row(ActionButton("新增覆写", () => Editor(default, profiles), true),
-                ActionButton("校验", ValidateOverrides), ActionButton("预演", Preview)),
+            Row(ActionButton("新增覆写", () => Editor(default, profiles), true), validate, preview),
             Browse(items, "搜索名称、作用范围或类型",
                 o => $"{o.Int("order") + 1}.  {o.Str("name")}    {o.Str("kind").ToUpperInvariant()}  ·  {Scope(o)}  ·  {(o.Bool("enabled") ? "已启用" : "已停用")}",
                 o =>
@@ -38,15 +40,19 @@ internal sealed partial class OverridesPage : NativePage
                         })));
                 }, "尚未添加覆写。")));
         if (last.ValueKind == JsonValueKind.Object)
-            Body.Children.Add(Card("上次可用的覆写", Label($"{Time(last.Int("capturedAt"))}   ·   {last.Get("snapshot").Rows().Count()} 项", true),
-                ActionButton("恢复此版本", async () =>
-                {
-                    if (!await Confirm("恢复上次可用的覆写", "当前覆写列表将由上一次校验通过的版本替换。")) return;
-                    var current = await Call("overrides:last-known-good");
-                    if (current.Int("capturedAt") != last.Int("capturedAt"))
-                        throw new InvalidOperationException("可恢复的版本已更改，请刷新后核对。");
-                    await Write("overrides:reset-to-last-good");
-                })));
+        {
+            int savedCount = last.Get("snapshot").Rows().Count();
+            var restore = ActionButton("恢复此版本", async () =>
+            {
+                if (!await Confirm("恢复上次可用的覆写", "当前覆写列表将由上一次校验通过的版本替换。")) return;
+                var current = await Call("overrides:last-known-good");
+                if (current.Int("capturedAt") != last.Int("capturedAt"))
+                    throw new InvalidOperationException("可恢复的版本已更改，请刷新后核对。");
+                await Write("overrides:reset-to-last-good");
+            });
+            restore.IsEnabled = items.Length > 0 || savedCount > 0;
+            Body.Children.Add(Card("上次可用的覆写", Label($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项", true), restore));
+        }
     }
 
     private async Task Write(string channel, params object?[] args)
@@ -60,7 +66,7 @@ internal sealed partial class OverridesPage : NativePage
     {
         var id = item.Str("id");
         var name = Field("名称", item.Str("name"));
-        var kind = Choice("覆写类型", ["YAML", "JavaScript"], item.Str("kind") == "js" ? "JavaScript" : "YAML");
+        var kind = Choice("覆写类型", new[] { "YAML", "JavaScript" }, item.Str("kind") == "js" ? "JavaScript" : "YAML");
         var scope = Choice("作用范围", new[] { "全局" }.Concat(profiles.Select((p, i) => $"{i + 1} · {p.Str("name")}")));
         if (item.Str("scope") == "profile")
         {
@@ -103,7 +109,7 @@ internal sealed partial class OverridesPage : NativePage
         var result = await Call("overrides:preview");
         string warnings = string.Join("\n", Strings(result.Get("warnings")));
         if (result.Bool("unavailable")) { await Notice("无法预演", warnings); return; }
-        var mode = Choice("查看文档", ["应用覆写后", "应用覆写前"]);
+        var mode = Choice("查看文档", new[] { "应用覆写后", "应用覆写前" });
         var content = Field("YAML", result.Str("appliedText"), 13);
         content.IsReadOnly = true;
         mode.SelectionChanged += (_, _) => content.Text = result.Str(mode.SelectedIndex == 0 ? "appliedText" : "baseText");

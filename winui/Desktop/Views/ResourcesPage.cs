@@ -33,7 +33,7 @@ internal sealed partial class ResourcesPage : NativePage
     {
         var enabled = new CheckBox { Content = "启用地理数据库覆写", IsChecked = original.Bool("enabled") };
         var dat = new CheckBox { Content = "启用 Geodata 模式", IsChecked = original.Bool("geodataMode") };
-        var loader = Choice("加载方式", ["standard", "memconservative"], original.Str("geoipMode"));
+        var loader = Choice("加载方式", new[] { "standard", "memconservative" }, original.Str("geoipMode"));
         var auto = new CheckBox { Content = "自动更新", IsChecked = original.Bool("autoUpdate") };
         var hours = Field("更新间隔（1 至 168 小时）", original.Int("updateIntervalHours", 24).ToString());
         string[] keys = ["geoip", "geosite", "mmdb", "asn"];

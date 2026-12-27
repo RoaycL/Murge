@@ -15,6 +15,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private readonly ObservableCollection<ConnectionItem> _visible = [];
     private readonly SemaphoreSlim _reader = new(1, 1);
     private readonly LocalIcon _processIcon;
+    private readonly ContentControl? _bulkClose;
     private ConnectionRow[] _rows = [];
     private CancellationTokenSource? _closing;
     private int _revision;
@@ -45,10 +46,13 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 if (await Confirm("关闭连接", $"关闭当前列表中的 {items.Length} 个活动连接？"))
                     await CloseItemsAsync(items);
             });
+            // The action button resets itself after a click. Keep availability on
+            // its parent so an empty refreshed list stays disabled after closing.
+            _bulkClose = new ContentControl { Content = closeMany, IsEnabled = false };
             mode.SelectionChanged += async (_, _) =>
             {
                 bool history = _history = mode.SelectedIndex == 1;
-                closeMany.Visibility = CloseConnection.Visibility = _history ? Visibility.Collapsed : Visibility.Visible;
+                _bulkClose.Visibility = CloseConnection.Visibility = _history ? Visibility.Collapsed : Visibility.Visible;
                 _rows = [];
                 ApplyFilter();
                 ActionError.IsOpen = false;
@@ -62,7 +66,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 }
             };
             sort.SelectionChanged += (_, _) => { _sort = sort.SelectedIndex; ApplyFilter(); };
-            ConnectionTools.Content = Row(mode, sort, closeMany);
+            ConnectionTools.Content = Row(mode, sort, _bulkClose);
             ConnectionTools.Margin = new Thickness(0, 0, 0, 8);
         }
     }
@@ -159,6 +163,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         CountLabel.Text = query.Length == 0 ? $"{_visible.Count:N0} 个连接" : $"{_visible.Count:N0} / {_rows.Length:N0}";
         EmptyState.Text = query.Length != 0 ? "没有匹配的连接" : _history ? "暂无已关闭连接" : "暂无活动连接";
         EmptyState.Visibility = _visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_bulkClose != null) _bulkClose.IsEnabled = !_history && _visible.Count > 0;
     }
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -179,7 +184,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
 
     private async void CloseClicked(object sender, RoutedEventArgs args)
     {
-        if (ConnectionList.SelectedItem is ConnectionItem item) await CloseItemsAsync([item]);
+        if (ConnectionList.SelectedItem is ConnectionItem item) await CloseItemsAsync(new[] { item });
     }
 
     private async Task CloseItemsAsync(ConnectionItem[] items)

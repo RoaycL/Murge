@@ -11,35 +11,15 @@ Source-access instructions are installed as `SOURCE_CODE.md`.
 This notice covers *third-party* components only and does not replace their
 individual license texts.
 
-## Runtime dependencies
+## Application and runtime
 
-The following libraries are bundled inside the application runtime. All are
-MIT-licensed except `yaml` and `lucide-vue-next` (ISC) and `@tauri-apps/api`
-(MIT or Apache-2.0); all are permissive. The full
-upstream copyright notices and license texts are shipped
-alongside the application in the `licenses/` resource directory (one file per
-package) and are the authoritative copies for preserving notices.
-Each bundle is reproduced verbatim from the package's own LICENSE file, so the
-copyright owners and license terms are retained exactly as published upstream.
-
-| Package            | License file in the artifact | Version | License |
-| ------------------ | ---------------------------- | ------- | ------- |
-| vue                | `licenses/vue.txt`           | 3.x     | MIT     |
-| vue-router         | `licenses/vue-router.txt`    | 4.x     | MIT     |
-| pinia              | `licenses/pinia.txt`         | 3.x     | MIT     |
-| zod                | `licenses/zod.txt`           | 3.x     | MIT     |
-| lucide-vue-next    | `licenses/lucide-vue-next.txt` | 0.468.x | ISC   |
-| @tauri-apps/api    | `licenses/tauri-apps-api.txt` | 2.x    | MIT OR Apache-2.0 |
-| yaml               | `licenses/yaml.txt`          | 2.x     | ISC     |
-
-## Application shell
-
-The desktop shell is built with Tauri 2 and Rust crates that are statically
-linked into the application executable. Every crate, its version, its declared
-license and the verbatim license texts from the published crates are listed in
-`licenses/rust-crates.txt` (generated from `src-tauri/Cargo.lock`). The web view
-is the Microsoft Edge WebView2 runtime provided by Windows; it is not
-redistributed by the installer.
+The Windows client uses WinUI 3 and ships self-contained .NET and Windows
+App SDK runtime files. See the runtime notices shipped with the application,
+`licenses/windows-app-sdk.txt` and `licenses/windows-app-sdk-notice.txt`.
+The Lucide icon masks are distributed with `Assets/Icons/Lucide-LICENSE.txt`.
+Rust libraries are linked into desktop_core.dll. The crate versions, licenses
+and upstream texts are listed in `licenses/rust-crates.txt`, generated from
+`desktop-core/Cargo.lock`.
 
 ## Privileged Windows service
 

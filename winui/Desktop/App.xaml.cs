@@ -10,6 +10,7 @@ public partial class App : Application
     {
         if (Environment.GetCommandLineArgs().Skip(1).Contains("--restore-system-proxy"))
             Environment.Exit(Core.Installer());
+        if (!Smoke.Enabled && !SingleInstance.Start()) Environment.Exit(0);
         if (Smoke.Enabled)
         {
             Smoke.Record("Loading App.xaml");

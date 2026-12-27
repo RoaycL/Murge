@@ -1,0 +1,114 @@
+name: WinUI 3
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [winui3, main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winui-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }} installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - name: Preserve repository LF line endings on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: native/tun-service/go.sum
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-core -> target
+          shared-key: winui-${{ matrix.arch }}
+          cache-on-failure: true
+      - name: Build the unpackaged desktop app
+        run: ./winui/build.ps1 -Architecture ${{ matrix.arch }} -Configuration Release
+      - name: Prepare native fixtures
+        if: matrix.arch == 'x64'
+        run: node scripts/ci-prepare.mjs
+      - name: Test the complete backend, WinUI controller and IPC
+        if: matrix.arch == 'x64'
+        working-directory: desktop-core
+        run: cargo test --locked --lib --profile winui --target x86_64-pc-windows-msvc -- --include-ignored
+      - name: Check installer files
+        run: |
+          $brand = Get-Content brand.config.json -Raw | ConvertFrom-Json
+          foreach ($name in "$($brand.executableName).exe", 'desktop_core.dll') {
+            $file = Get-Item -LiteralPath "./out/winui/${{ matrix.arch }}/$name" -ErrorAction Stop
+            if ($file.Length -eq 0) { throw "Empty installer file: $name" }
+          }
+      - name: Smoke test offline and against the pinned loopback core
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./winui/smoke.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/winui-evidence"
+      - name: Ensure the NSIS compiler is available
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Installing NSIS failed' }
+          }
+      - name: Prepare and verify bundled kernel resources
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run kernel:prepare
+      - name: Build the service and native NSIS installer
+        run: |
+          node scripts/build-tun-service.mjs ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
+          node winui/package.mjs ${{ matrix.arch }}
+      - name: Verify installed WinUI app, service, all pages and uninstall
+        if: matrix.arch == 'x64'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./winui/verify-install.ps1
+      - name: Upgrade the published 1.2.1 installer, preserve settings and roll back
+        if: matrix.arch == 'x64'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: ./winui/verify-install.ps1 -Upgrade
+      - uses: actions/upload-artifact@v6
+        if: matrix.arch == 'x64'
+        with:
+          name: winui-evidence
+          path: |
+            ${{ runner.temp }}/winui-evidence/*.png
+            ${{ runner.temp }}/host-evidence/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v6
+        with:
+          name: winui-setup-${{ matrix.arch }}
+          path: out/winui-setup/${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 14

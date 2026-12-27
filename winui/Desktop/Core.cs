@@ -99,9 +99,9 @@ internal static class Core
     private static T Call<T>(object request)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request, Json);
-        if (bytes.Length > 32 * 1024 * 1024) throw new ArgumentException("请求内容超过 32 MiB，请缩小配置后重试。");
+        if (bytes.Length > 32 * 1024 * 1024) throw new ArgumentException(L("请求内容超过 32 MiB，请缩小配置后重试。"));
         IntPtr ptr = desktop_call_v1(bytes, (nuint)bytes.Length);
-        if (ptr == IntPtr.Zero) throw new InvalidOperationException("原生组件未能处理请求。");
+        if (ptr == IntPtr.Zero) throw new InvalidOperationException(L("原生组件未能处理请求。"));
         try
         {
             using var response = JsonDocument.Parse(Marshal.PtrToStringUTF8(ptr)!);
@@ -111,15 +111,15 @@ internal static class Core
                 var code = error.GetProperty("code").GetString()!;
                 var message = code switch
                 {
-                    "UPSTREAM_UNREACHABLE" => "无法连接本地内核，请在概览检查内核状态。",
-                    "UPSTREAM_TIMEOUT" => "等待内核响应超时，请稍后刷新。",
-                    "UNAUTHORIZED" => "控制器认证失败，请在内核设置中检查控制器。",
+                    "UPSTREAM_UNREACHABLE" => L("无法连接本地内核，请在概览检查内核状态。"),
+                    "UPSTREAM_TIMEOUT" => L("等待内核响应超时，请稍后刷新。"),
+                    "UNAUTHORIZED" => L("控制器认证失败，请在内核设置中检查控制器。"),
                     _ => error.GetProperty("message").GetString()!
                 };
                 throw new CoreException(code, message);
             }
             return root.GetProperty("data").Deserialize<T>(Json)
-                ?? throw new JsonException("内核未返回数据。");
+                ?? throw new JsonException(L("内核未返回数据。"));
         }
         finally
         {

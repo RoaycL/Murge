@@ -15,15 +15,15 @@ internal sealed partial class OverridesPage : NativePage
         var last = await Call("overrides:last-known-good");
         token.ThrowIfCancellationRequested();
 
-        string Scope(JsonElement item) => item.Str("scope") == "global" ? "全局" :
-            profiles.FirstOrDefault(p => p.Str("id") == item.Str("profileId")).Str("name", "绑定配置已删除");
+        string Scope(JsonElement item) => item.Str("scope") == "global" ? L("全局") :
+            profiles.FirstOrDefault(p => p.Str("id") == item.Str("profileId")).Str("name", L("绑定配置已删除"));
         var items = snapshot.Get("items").Rows().OrderBy(o => o.Int("order")).ToArray();
-        var validate = ActionButton("校验", ValidateOverrides);
-        var preview = ActionButton("预演", Preview);
+        var validate = ActionButton(L("校验"), ValidateOverrides);
+        var preview = ActionButton(L("预演"), Preview);
         // Both operations also work on the active profile without any overrides.
         if (items.Length == 0) _search = "";
-        var search = new TextBox { PlaceholderText = "搜索名称、作用范围或类型", Text = _search };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索覆写");
+        var search = new TextBox { PlaceholderText = L("搜索名称、作用范围或类型"), Text = _search };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, L("搜索覆写"));
         var list = Stack();
         var count = Label("", true);
         var enabled = items.Count(o => o.Bool("enabled"));
@@ -34,8 +34,8 @@ internal sealed partial class OverridesPage : NativePage
             var name = item.Str("name");
             var index = item.Int("order");
             var active = item.Bool("enabled");
-            var up = Dashboard.Quiet("上移", () => Write("overrides:move", id, "up"), "\uE74A");
-            var down = Dashboard.Quiet("下移", () => Write("overrides:move", id, "down"), "\uE74B");
+            var up = Dashboard.Quiet(L("上移"), () => Write("overrides:move", id, "up"), "\uE74A");
+            var down = Dashboard.Quiet(L("下移"), () => Write("overrides:move", id, "down"), "\uE74B");
             up.IsEnabled = index > 0;
             down.IsEnabled = index < items.Length - 1;
             var toggle = new ToggleSwitch
@@ -43,8 +43,8 @@ internal sealed partial class OverridesPage : NativePage
                 IsOn = active, Width = 52, MinWidth = 0, OnContent = "", OffContent = "",
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, $"启用{name}");
-            ToolTipService.SetToolTip(toggle, active ? "停用" : "启用");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, LF($"启用{name}"));
+            ToolTipService.SetToolTip(toggle, active ? L("停用") : L("启用"));
             toggle.Toggled += async (_, _) =>
             {
                 if (!toggle.IsEnabled || toggle.IsOn == active) return;
@@ -53,14 +53,14 @@ internal sealed partial class OverridesPage : NativePage
                 catch (Exception error)
                 {
                     toggle.IsOn = active;
-                    Ui.Window.Report(error, "切换覆写失败");
+                    Ui.Window.Report(error, L("切换覆写失败"));
                 }
                 finally { toggle.IsEnabled = true; }
             };
-            var edit = Dashboard.Quiet("编辑", () => Editor(item, profiles), "\uE70F");
-            var remove = Dashboard.Quiet("删除", async () =>
+            var edit = Dashboard.Quiet(L("编辑"), () => Editor(item, profiles), "\uE70F");
+            var remove = Dashboard.Quiet(L("删除"), async () =>
             {
-                if (await Confirm("删除覆写", name)) await Write("overrides:remove", id);
+                if (await Confirm(L("删除覆写"), name)) await Write("overrides:remove", id);
             }, "\uE74D");
             var info = new StackPanel { Spacing = 4 };
             var heading = Dashboard.Heading($"{index + 1}.  {name}");
@@ -79,45 +79,45 @@ internal sealed partial class OverridesPage : NativePage
             list.Children.Clear();
             foreach (var item in items)
             {
-                var caption = $"{item.Int("order") + 1}. {item.Str("name")} {item.Str("kind")} {Scope(item)} {(item.Bool("enabled") ? "已启用" : "已停用")}";
+                var caption = $"{item.Int("order") + 1}. {item.Str("name")} {item.Str("kind")} {Scope(item)} {(item.Bool("enabled") ? L("已启用") : L("已停用"))}";
                 if (caption.Contains(term, StringComparison.OrdinalIgnoreCase)) list.Children.Add(Item(item));
             }
-            count.Text = term.Length == 0 ? $"共 {items.Length} 项，已启用 {enabled} 项" : $"匹配 {list.Children.Count} / {items.Length} 项";
+            count.Text = term.Length == 0 ? LF($"共 {items.Length} 项，已启用 {enabled} 项") : LF($"匹配 {list.Children.Count} / {items.Length} 项");
             if (list.Children.Count == 0)
-                list.Children.Add(Label(items.Length == 0 ? "尚未添加覆写。可添加 YAML 或 JavaScript 来调整现有配置。" : "没有匹配的覆写。", true));
+                list.Children.Add(Label(items.Length == 0 ? L("尚未添加覆写。可添加 YAML 或 JavaScript 来调整现有配置。") : L("没有匹配的覆写。"), true));
         }
 
         search.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         search.TextChanged += (_, _) => Render();
         Render();
         Body.Children.Clear();
-        Body.Children.Add(Label("按顺序在配置启动前应用 YAML、脚本与资源覆写。", true));
+        Body.Children.Add(Label(L("按顺序在配置启动前应用 YAML、脚本与资源覆写。"), true));
         Body.Children.Add(new Border
         {
             Height = 1, Margin = new Thickness(0, 18, 0, 0),
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
         });
-        Body.Children.Add(Dashboard.Line(Stack(Dashboard.Heading("配置覆写"),
-            Label("在订阅配置之上叠加自定义规则、分组或 DNS。可全局生效，也可仅绑定到一份配置。", true)),
-            ActionButton("＋ 新增", () => Editor(default, profiles), true)));
+        Body.Children.Add(Dashboard.Line(Stack(Dashboard.Heading(L("配置覆写")),
+            Label(L("在订阅配置之上叠加自定义规则、分组或 DNS。可全局生效，也可仅绑定到一份配置。"), true)),
+            ActionButton(L("＋ 新增"), () => Editor(default, profiles), true)));
         if (items.Length > 0) Body.Children.Add(Stack(search, count, list));
         var actions = Row(validate, preview);
         if (last.ValueKind == JsonValueKind.Object)
         {
             int savedCount = last.Get("snapshot").Rows().Count();
-            var restore = ActionButton("回滚到最后可用", async () =>
+            var restore = ActionButton(L("回滚到最后可用"), async () =>
             {
-                if (!await Confirm("恢复上次可用的覆写", "当前覆写列表将由上一次校验通过的版本替换。")) return;
+                if (!await Confirm(L("恢复上次可用的覆写"), L("当前覆写列表将由上一次校验通过的版本替换。"))) return;
                 var current = await Call("overrides:last-known-good");
                 if (current.Int("capturedAt") != last.Int("capturedAt"))
-                    throw new InvalidOperationException("可恢复的版本已更改，请刷新后核对。");
+                    throw new InvalidOperationException(L("可恢复的版本已更改，请刷新后核对。"));
                 await Write("overrides:reset-to-last-good");
             });
             restore.IsEnabled = items.Length > 0 || savedCount > 0;
-            var hint = $"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项";
+            var hint = LF($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项");
             ToolTipService.SetToolTip(restore, hint);
             Body.Children.Add(Dashboard.Line(actions, restore));
-            if (restore.IsEnabled) Body.Children.Add(Label($"上次可用的覆写   ·   {hint}", true));
+            if (restore.IsEnabled) Body.Children.Add(Label(LF($"上次可用的覆写   ·   {hint}"), true));
         }
         else Body.Children.Add(actions);
     }
@@ -139,10 +139,10 @@ internal sealed partial class OverridesPage : NativePage
         var snapshot = await Call("overrides:list");
         var item = snapshot.Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
         if (id.Length == 0 || item.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("这项覆写已不存在，请刷新规则列表。");
+            throw new InvalidOperationException(L("这项覆写已不存在，请刷新规则列表。"));
         var profiles = (await Call("profiles:list")).Rows().ToArray();
         if (!AppliesTo(item, profiles, profile))
-            throw new InvalidOperationException("当前配置或覆写范围已变更，请刷新后再选择规则。");
+            throw new InvalidOperationException(L("当前配置或覆写范围已变更，请刷新后再选择规则。"));
         if (owner.IsLoaded) await EditDocument(owner, item, profiles, profile);
     }
 
@@ -157,40 +157,40 @@ internal sealed partial class OverridesPage : NativePage
         string? activeProfile = null)
     {
         var id = item.Str("id");
-        var name = Field("名称", item.Str("name"));
-        var kind = Choice("覆写类型", new[] { "YAML", "JavaScript" }, item.Str("kind") == "js" ? "JavaScript" : "YAML");
-        var scope = Choice("作用范围", new[] { "全局" }.Concat(profiles.Select((p, i) => $"{i + 1} · {p.Str("name")}")));
+        var name = Field(L("名称"), item.Str("name"));
+        var kind = Choice(L("覆写类型"), new[] { "YAML", "JavaScript" }, item.Str("kind") == "js" ? "JavaScript" : "YAML");
+        var scope = Choice(L("作用范围"), new[] { L("全局") }.Concat(profiles.Select((p, i) => $"{i + 1} · {p.Str("name")}")));
         if (item.Str("scope") == "profile")
         {
             int index = Array.FindIndex(profiles, p => p.Str("id") == item.Str("profileId"));
             scope.SelectedIndex = index < 0 ? -1 : index + 1;
-            scope.PlaceholderText = "原配置已删除，请选择配置";
+            scope.PlaceholderText = L("原配置已删除，请选择配置");
         }
-        var content = Field("覆写内容", item.Str("content"), 11);
+        var content = Field(L("覆写内容"), item.Str("content"), 11);
         string warning = "";
-        if (!await Edit(owner, id.Length == 0 ? "新增覆写" : "编辑整项覆写", "保存", async () =>
+        if (!await Edit(owner, id.Length == 0 ? L("新增覆写") : L("编辑整项覆写"), L("保存"), async () =>
         {
-            if (scope.SelectedIndex < 0) throw new InvalidOperationException("请选择作用范围。");
+            if (scope.SelectedIndex < 0) throw new InvalidOperationException(L("请选择作用范围。"));
             var input = new
             {
-                name = Required(name.Text, "名称"),
+                name = Required(name.Text, L("名称")),
                 scope = scope.SelectedIndex == 0 ? "global" : "profile",
                 profileId = scope.SelectedIndex == 0 ? null : profiles[scope.SelectedIndex - 1].Str("id"),
                 kind = kind.SelectedIndex == 0 ? "yaml" : "js",
                 content = Document(content, item.Str("content"))
             };
-            if (input.content.Trim().Length == 0) throw new InvalidOperationException("请填写覆写内容。");
+            if (input.content.Trim().Length == 0) throw new InvalidOperationException(L("请填写覆写内容。"));
             if (id.Length > 0)
             {
                 var current = (await Call("overrides:list")).Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
                 if (current.ValueKind != JsonValueKind.Object || !JsonElement.DeepEquals(current, item))
-                    throw new InvalidOperationException("这项覆写已被修改或删除，请重新打开后核对。");
+                    throw new InvalidOperationException(L("这项覆写已被修改或删除，请重新打开后核对。"));
                 if (activeProfile != null && !AppliesTo(current, (await Call("profiles:list")).Rows().ToArray(), activeProfile))
-                    throw new InvalidOperationException("当前配置已变更，请重新打开规则列表。");
+                    throw new InvalidOperationException(L("当前配置已变更，请重新打开规则列表。"));
             }
             var saved = id.Length == 0 ? await Call("overrides:create", input) : await Call("overrides:update", id, input);
             warning = saved.Str("reloadError");
-        }, name, kind, scope, content, Label("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。", true))) return false;
+        }, name, kind, scope, content, Label(L("YAML 使用 +rules 在原规则前插入，使用 rules+ 在末尾追加。JavaScript 需定义 main(config)。"), true))) return false;
         await LocalStore.Feedback(warning);
         return true;
     }
@@ -199,8 +199,8 @@ internal sealed partial class OverridesPage : NativePage
     {
         var result = await Call("overrides:validate");
         var lines = result.Get("issues").Rows().Select(i => $"{i.Str("itemName")}  {i.Str("message")}".Trim()).ToArray();
-        await Notice(result.Bool("valid") ? "覆写校验通过" : "覆写校验未通过",
-            lines.Length > 0 ? string.Join("\n", lines) : result.Bool("valid") ? "当前配置的覆写未发现问题。" : "未返回详细原因，请检查覆写内容。");
+        await Notice(result.Bool("valid") ? L("覆写校验通过") : L("覆写校验未通过"),
+            lines.Length > 0 ? string.Join("\n", lines) : result.Bool("valid") ? L("当前配置的覆写未发现问题。") : L("未返回详细原因，请检查覆写内容。"));
         await LoadAsync(default);
     }
 
@@ -208,8 +208,8 @@ internal sealed partial class OverridesPage : NativePage
     {
         var result = await Call("overrides:preview");
         string warnings = string.Join("\n", Strings(result.Get("warnings")));
-        if (result.Bool("unavailable")) { await Notice("无法预演", warnings); return; }
-        var mode = Choice("查看文档", new[] { "应用覆写后", "应用覆写前" });
+        if (result.Bool("unavailable")) { await Notice(L("无法预演"), warnings); return; }
+        var mode = Choice(L("查看文档"), new[] { L("应用覆写后"), L("应用覆写前") });
         var content = Field("YAML", result.Str("appliedText"), 13);
         content.IsReadOnly = true;
         mode.SelectionChanged += (_, _) => content.Text = result.Str(mode.SelectedIndex == 0 ? "appliedText" : "baseText");
@@ -218,7 +218,7 @@ internal sealed partial class OverridesPage : NativePage
             var panel = Stack(mode);
             if (warnings.Length > 0) panel.Children.Add(Label(warnings));
             panel.Children.Add(content);
-            await Dialog("覆写预演（已脱敏）", ScrollContent(panel)).ShowAsync();
+            await Dialog(L("覆写预演（已脱敏）"), ScrollContent(panel)).ShowAsync();
         }
     }
 }

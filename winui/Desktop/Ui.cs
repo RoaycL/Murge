@@ -156,7 +156,7 @@ internal static class Ui
                 await task;
             }
             catch (OperationCanceledException) when (!button.IsLoaded) { }
-            catch (Exception error) { Window.Report(error, $"{text}失败"); }
+            catch (Exception error) { Window.Report(error, LF($"{text}失败")); }
             finally
             {
                 busy = false;
@@ -208,9 +208,10 @@ internal static class Ui
     internal static ContentDialog Dialog(string title, object content, string accept = "") => new()
     {
         XamlRoot = Window.Content.XamlRoot,
+        Language = LanguageTag,
         RequestedTheme = ((FrameworkElement)Window.Content).ActualTheme,
         Title = title, Content = content, PrimaryButtonText = accept, CornerRadius = new CornerRadius(16),
-        CloseButtonText = accept.Length > 0 ? "取消" : "关闭",
+        CloseButtonText = accept.Length > 0 ? L("取消") : L("关闭"),
         DefaultButton = ContentDialogButton.Close
     };
 
@@ -222,7 +223,7 @@ internal static class Ui
     };
 
     public static async Task<bool> Confirm(string title, string message) =>
-        await Dialog(title, ScrollContent(Label(message)), "确认").ShowAsync() == ContentDialogResult.Primary;
+        await Dialog(title, ScrollContent(Label(message)), L("确认")).ShowAsync() == ContentDialogResult.Primary;
 
     public static async Task Notice(string title, string message) =>
         await Dialog(title, ScrollContent(Label(message))).ShowAsync();
@@ -235,7 +236,7 @@ internal static class Ui
             TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap, MaxHeight = 320,
             MinHeight = multiline ? 132 : 32, MaxLength = 0
         };
-        var dialog = Dialog(title, box, "确定");
+        var dialog = Dialog(title, box, L("确定"));
         dialog.DefaultButton = multiline ? ContentDialogButton.None : ContentDialogButton.Primary;
         dialog.Opened += (_, _) =>
         {

@@ -61,7 +61,7 @@ internal sealed partial class SidebarPage : NativePage
         void Render(List<SidebarEntry> layout, string? focus = null)
         {
             Body.Children.Clear();
-            Body.Children.Add(Label("更改立即生效。隐藏的页面仍可在“更多”中打开。", true));
+            Body.Children.Add(Label(L("更改立即生效。隐藏的页面仍可在“更多”中打开。"), true));
             foreach (var group in layout.GroupBy(entry => entry.Group))
             {
                 var rows = new List<UIElement>();
@@ -77,7 +77,7 @@ internal sealed partial class SidebarPage : NativePage
                         var next = layout.ToList();
                         next[index] = entry with { Visible = toggle.IsChecked == true };
                         try { Apply(next, entry.Id); }
-                        catch (Exception e) { toggle.IsChecked = entry.Visible; Ui.Window.Report(e, "无法保存侧边栏"); }
+                        catch (Exception e) { toggle.IsChecked = entry.Visible; Ui.Window.Report(e, L("无法保存侧边栏")); }
                     };
                     Button Move(string title, int offset)
                     {
@@ -96,15 +96,15 @@ internal sealed partial class SidebarPage : NativePage
                     var row = new Grid { ColumnSpacing = 8 };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var actions = Row(Move("上移", -1), Move("下移", 1));
+                    var actions = Row(Move(L("上移"), -1), Move(L("下移"), 1));
                     Grid.SetColumn(actions, 1);
                     row.Children.Add(toggle);
                     row.Children.Add(actions);
                     rows.Add(row);
                 }
-                Body.Children.Add(Card(group.Key, rows.ToArray()));
+                Body.Children.Add(Card(L(group.Key), rows.ToArray()));
             }
-            Body.Children.Add(ActionButton("恢复默认布局", () => { Apply(SidebarEntry.Defaults()); return Task.CompletedTask; }));
+            Body.Children.Add(ActionButton(L("恢复默认布局"), () => { Apply(SidebarEntry.Defaults()); return Task.CompletedTask; }));
         }
         Render(Ui.Window.Layout);
         return Task.CompletedTask;

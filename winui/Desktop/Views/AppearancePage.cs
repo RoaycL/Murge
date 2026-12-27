@@ -29,7 +29,7 @@ internal sealed partial class AppearancePage : NativePage
         catch (Exception error)
         {
             Synchronize();
-            Ui.Window.Report(error, "无法保存窗口外观");
+            Ui.Window.Report(error, L("无法保存窗口外观"));
         }
     }
 
@@ -115,8 +115,8 @@ internal sealed partial class AppearancePage : NativePage
         Body.Spacing = 25;
         var choices = new Grid { ColumnSpacing = 12, MaxWidth = 804 };
         var ticks = new Dictionary<string, FontIcon>();
-        var themes = new[] { ("system", "跟随系统", "自动匹配 Windows 的浅色或深色外观。"), ("light", "浅色", "始终使用浅色界面。"),
-            ("dark", "深色", "始终使用深色界面。") };
+        var themes = new[] { ("system", L("跟随系统"), L("自动匹配 Windows 的浅色或深色外观。")), ("light", L("浅色"), L("始终使用浅色界面。")),
+            ("dark", L("深色"), L("始终使用深色界面。")) };
         Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
         foreach (var (theme, title, hint) in themes)
         {
@@ -144,7 +144,7 @@ internal sealed partial class AppearancePage : NativePage
             choices.ColumnDefinitions.Add(new ColumnDefinition());
             choices.Children.Add(button);
         }
-        Body.Children.Add(Stack(new TextBlock { Text = "主题", Style = StyleFor("SectionHeading") }, choices));
+        Body.Children.Add(Stack(new TextBlock { Text = L("主题"), Style = StyleFor("SectionHeading") }, choices));
         var glass = new ToggleSwitch();
         var contrast = new ToggleSwitch();
         var motion = new ToggleSwitch();
@@ -166,37 +166,37 @@ internal sealed partial class AppearancePage : NativePage
                     item.Background = new SolidColorBrush(color);
                 }
                 else item.Background = BrushFor("CardBackgroundFillColorDefaultBrush");
-                AutomationProperties.SetItemStatus(item, selected ? "已选择" : "");
+                AutomationProperties.SetItemStatus(item, selected ? L("已选择") : "");
             }
             glass.IsOn = Ui.Window.Material.Length != 0;
             glass.IsEnabled = Ui.Window.TransparencyAvailable && (!settings.Translucent || glass.IsOn);
             contrast.IsOn = Ui.Window.ContrastEnabled;
             contrast.IsEnabled = !Ui.Window.SystemContrast;
             motion.IsOn = settings.ReduceMotion;
-            material.Text = Ui.Window.ContrastEnabled ? "高对比度下使用不透明背景。" :
-                !Ui.Window.TransparencyAvailable ? "Windows 已关闭透明效果。可在系统的“视觉效果”中调整。" :
-                !settings.Translucent ? "已关闭磨砂效果，使用不透明背景。" :
-                Ui.Window.Material.Length == 0 ? "Windows 当前未启用透明效果或设备不支持，已使用不透明背景。" :
-                $"窗口使用 {Ui.Window.Material}，透明度由 Windows 根据系统状态调整。";
+            material.Text = Ui.Window.ContrastEnabled ? L("高对比度下使用不透明背景。") :
+                !Ui.Window.TransparencyAvailable ? L("Windows 已关闭透明效果。可在系统的“视觉效果”中调整。") :
+                !settings.Translucent ? L("已关闭磨砂效果，使用不透明背景。") :
+                Ui.Window.Material.Length == 0 ? L("Windows 当前未启用透明效果或设备不支持，已使用不透明背景。") :
+                LF($"窗口使用 {Ui.Window.Material}，透明度由 Windows 根据系统状态调整。");
             syncing = false;
         };
         Synchronize();
         glass.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { Translucent = glass.IsOn }); };
         contrast.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { HighContrast = contrast.IsOn }); };
         motion.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { ReduceMotion = motion.IsOn }); };
-        Body.Children.Add(Stack(Dashboard.Heading("窗口", true), Group(Preference("磨砂半透明背景", material, glass))));
+        Body.Children.Add(Stack(Dashboard.Heading(L("窗口"), true), Group(Preference(L("磨砂半透明背景"), material, glass))));
         string[] scales = ["small", "default", "large", "larger"];
         var size = new SelectorBar();
-        foreach (var name in new[] { "小", "标准", "大", "特大" }) size.Items.Add(new SelectorBarItem { Text = name });
+        foreach (var name in new[] { L("小"), L("标准"), L("大"), L("特大") }) size.Items.Add(new SelectorBarItem { Text = name });
         size.SelectedItem = size.Items[Math.Max(0, Array.IndexOf(scales, style.Str("fontScale", "default")))];
         int SizeIndex() => size.SelectedItem == null ? -1 : size.Items.IndexOf(size.SelectedItem);
-        var font = new TextBox { Text = style.Str("fontFamily"), PlaceholderText = "系统默认", Width = 260 };
-        var accent = new TextBox { Header = "自定义强调色", Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
-        AutomationProperties.SetName(accent, "强调色十六进制值");
+        var font = new TextBox { Text = style.Str("fontFamily"), PlaceholderText = L("系统默认"), Width = 260 };
+        var accent = new TextBox { Header = L("自定义强调色"), Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
+        AutomationProperties.SetName(accent, L("强调色十六进制值"));
         var palette = AccentPalette(accent);
         var validation = Label("", true);
         validation.Visibility = Visibility.Collapsed;
-        var preview = Label("显示效果预览  ·  Windows  123");
+        var preview = Label(L("显示效果预览  ·  Windows  123"));
         void Preview()
         {
             preview.FontSize = SizeIndex() switch { 0 => 13, 2 => 15, 3 => 16, _ => 14 };
@@ -207,47 +207,47 @@ internal sealed partial class AppearancePage : NativePage
         Preview();
         var apply = new ContentControl
         {
-            Content = ActionButton("应用样式", async () =>
+            Content = ActionButton(L("应用样式"), async () =>
             {
                 var color = accent.Text.Trim().ToLowerInvariant();
-                if (SizeIndex() < 0) throw new ArgumentException("请选择字号。");
+                if (SizeIndex() < 0) throw new ArgumentException(L("请选择字号。"));
                 var requestedFont = font.Text.Trim();
                 var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[SizeIndex()] });
                 ApplyStyle(saved);
                 if (!IsLoaded) return;
                 if (accent.Text.Trim().Equals(color, StringComparison.OrdinalIgnoreCase)) accent.Text = saved.Str("accent");
                 if (requestedFont.Length > 0 && saved.Str("fontFamily").Length == 0)
-                    throw new ArgumentException("无法识别字体名称，已恢复系统字体。");
-                await Notice("样式已保存", "部分控件会在重新打开页面后采用新样式。");
+                    throw new ArgumentException(L("无法识别字体名称，已恢复系统字体。"));
+                await Notice(L("样式已保存"), L("部分控件会在重新打开页面后采用新样式。"));
             }, true)
         };
         void ValidateAccent()
         {
             bool invalid = accent.Text.Trim().Length > 0 && ParseAccent(accent.Text) == null;
-            validation.Text = invalid ? "请在调色板中输入 #RGB 或 #RRGGBB，例如 #1587F8。" : "";
+            validation.Text = invalid ? L("请在调色板中输入 #RGB 或 #RRGGBB，例如 #1587F8。") : "";
             validation.Visibility = invalid ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = !invalid;
         }
         accent.TextChanged += (_, _) => ValidateAccent();
         ValidateAccent();
-        var reset = ActionButton("填入默认值", () =>
+        var reset = ActionButton(L("填入默认值"), () =>
         {
             size.SelectedItem = size.Items[1];
             accent.Text = font.Text = "";
             return Task.CompletedTask;
         });
-        Body.Children.Add(Stack(Dashboard.Line(Dashboard.Heading("样式", true), reset),
-            Group(Preference("强调色", Label("按钮、开关和选中项的颜色。", true), palette),
-                Preference("字体", Label("填写已安装的字体名，留空使用系统默认字体。", true), font),
-                Preference("字号", Label("调整界面文字的大小。", true), size)),
+        Body.Children.Add(Stack(Dashboard.Line(Dashboard.Heading(L("样式"), true), reset),
+            Group(Preference(L("强调色"), Label(L("按钮、开关和选中项的颜色。"), true), palette),
+                Preference(L("字体"), Label(L("填写已安装的字体名，留空使用系统默认字体。"), true), font),
+                Preference(L("字号"), Label(L("调整界面文字的大小。"), true), size)),
             validation, Dashboard.Line(preview, apply),
-            Label("网页自定义 CSS 会保留，原生控件不加载 CSS。", true)));
-        Body.Children.Add(Stack(Dashboard.Heading("辅助功能", true),
-            Group(Preference("高对比度", Label("加强文字与边框对比，始终遵循 Windows 对比度主题。", true), contrast),
-                Preference("减少动态效果", Label("关闭页面切换动效，系统控件动画由 Windows 管理。", true), motion)),
-            Row(ActionButton("对比度主题", () => OpenSettings("easeofaccess-highcontrast")),
-                ActionButton("视觉效果", () => OpenSettings("easeofaccess-visualeffects")))));
-        Body.Children.Add(Card("导航", ActionButton("自定义侧栏", () =>
+            Label(L("网页自定义 CSS 会保留，原生控件不加载 CSS。"), true)));
+        Body.Children.Add(Stack(Dashboard.Heading(L("辅助功能"), true),
+            Group(Preference(L("高对比度"), Label(L("加强文字与边框对比，始终遵循 Windows 对比度主题。"), true), contrast),
+                Preference(L("减少动态效果"), Label(L("关闭页面切换动效，系统控件动画由 Windows 管理。"), true), motion)),
+            Row(ActionButton(L("对比度主题"), () => OpenSettings("easeofaccess-highcontrast")),
+                ActionButton(L("视觉效果"), () => OpenSettings("easeofaccess-visualeffects")))));
+        Body.Children.Add(Card(L("导航"), ActionButton(L("自定义侧栏"), () =>
         {
             Navigate("/sidebar");
             return Task.CompletedTask;
@@ -258,8 +258,8 @@ internal sealed partial class AppearancePage : NativePage
     {
         // Match the web preferences and keep custom colors editable as hex.
         (string Name, string Hex)[] presets = [
-            ("默认蓝", ""), ("紫色", "#8e5af7"), ("粉色", "#e5508f"), ("红色", "#e0443e"),
-            ("橙色", "#f2862e"), ("黄色", "#e8b21c"), ("绿色", "#3fb34f"), ("石墨色", "#8c8c91")
+            (L("默认蓝"), ""), (L("紫色"), "#8e5af7"), (L("粉色"), "#e5508f"), (L("红色"), "#e0443e"),
+            (L("橙色"), "#f2862e"), (L("黄色"), "#e8b21c"), (L("绿色"), "#3fb34f"), (L("石墨色"), "#8c8c91")
         ];
         var palette = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var blue = ParseAccent("#1587f8")!.Value;
@@ -282,7 +282,7 @@ internal sealed partial class AppearancePage : NativePage
             {
                 var selected = (field.Text.Trim().Length == 0 ? blue : ParseAccent(field.Text)) == color;
                 mark.Opacity = selected ? 1 : 0;
-                AutomationProperties.SetItemStatus(option, selected ? "已选择" : "");
+                AutomationProperties.SetItemStatus(option, selected ? L("已选择") : "");
                 option.BorderThickness = new Thickness(selected ? 2 : 0);
                 option.BorderBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
             }
@@ -294,8 +294,8 @@ internal sealed partial class AppearancePage : NativePage
         var flyout = new Flyout { Content = ScrollContent(Stack(field, pickerHost), 320) };
         var pick = new Button { Flyout = flyout, Width = 34, Height = 32, Padding = new Thickness(0),
             Content = AppIcons.Create("Palette", 16) };
-        AutomationProperties.SetName(pick, "自定义强调色");
-        ToolTipService.SetToolTip(pick, "自定义强调色");
+        AutomationProperties.SetName(pick, L("自定义强调色"));
+        ToolTipService.SetToolTip(pick, L("自定义强调色"));
         flyout.Opening += (_, _) =>
         {
             var picker = new ColorPicker { Color = ParseAccent(field.Text) ?? blue, IsAlphaEnabled = false, IsMoreButtonVisible = false };
@@ -309,6 +309,6 @@ internal sealed partial class AppearancePage : NativePage
     private static async Task OpenSettings(string section)
     {
         if (!await Launcher.LaunchUriAsync(new Uri($"ms-settings:{section}")))
-            throw new InvalidOperationException("无法打开 Windows 设置，请在系统设置的“辅助功能”中调整。");
+            throw new InvalidOperationException(L("无法打开 Windows 设置，请在系统设置的“辅助功能”中调整。"));
     }
 }

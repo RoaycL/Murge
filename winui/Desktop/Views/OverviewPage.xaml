@@ -1,4 +1,5 @@
 <Page
+    xmlns:lang="using:Client"
     x:Class="Client.Views.OverviewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -24,7 +25,7 @@
         <StackPanel Spacing="24" Padding="0,0,12,20">
             <StackPanel x:Name="RuntimeArea" Visibility="Collapsed" />
             <StackPanel Spacing="12">
-                <TextBlock Text="流量与连接" Style="{StaticResource SectionHeading}" Foreground="{ThemeResource UploadBrush}" />
+                <TextBlock Text="{lang:Local Text='流量与连接'}" Style="{StaticResource SectionHeading}" Foreground="{ThemeResource UploadBrush}" />
                 <Border Style="{StaticResource PanelCard}">
                     <StackPanel Spacing="16">
                         <Grid x:Name="Metrics" ColumnSpacing="16">
@@ -41,28 +42,28 @@
                             <StackPanel Spacing="6">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE898;" FontSize="14" Foreground="{ThemeResource UploadBrush}" />
-                                    <TextBlock Text="累计上传" Style="{StaticResource MetricName}" />
+                                    <TextBlock Text="{lang:Local Text='累计上传'}" Style="{StaticResource MetricName}" />
                                 </StackPanel>
                                 <TextBlock x:Name="UploadValue" Text="—" Style="{StaticResource MetricValue}" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Spacing="6">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="{ThemeResource DownloadBrush}" />
-                                    <TextBlock Text="累计下载" Style="{StaticResource MetricName}" />
+                                    <TextBlock Text="{lang:Local Text='累计下载'}" Style="{StaticResource MetricName}" />
                                 </StackPanel>
                                 <TextBlock x:Name="DownloadValue" Text="—" Style="{StaticResource MetricValue}" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Spacing="6">
-                                <TextBlock Text="活跃连接" Style="{StaticResource MetricName}" />
+                                <TextBlock Text="{lang:Local Text='活跃连接'}" Style="{StaticResource MetricName}" />
                                 <TextBlock x:Name="ConnectionsValue" Text="—" Style="{StaticResource MetricValue}" />
                             </StackPanel>
                             <StackPanel Grid.Column="3" Spacing="6">
-                                <TextBlock Text="内存占用" Style="{StaticResource MetricName}" />
+                                <TextBlock Text="{lang:Local Text='内存占用'}" Style="{StaticResource MetricName}" />
                                 <TextBlock x:Name="MemoryValue" Text="—" Style="{StaticResource MetricValue}" />
                             </StackPanel>
                         </Grid>
                         <Grid x:Name="TrafficSplit" Height="5" CornerRadius="3" Visibility="Collapsed"
-                              AutomationProperties.Name="累计上传与下载流量比例">
+                              AutomationProperties.Name="{lang:Local Text='累计上传与下载流量比例'}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition x:Name="UploadShare" Width="*" />
                                 <ColumnDefinition x:Name="DownloadShare" Width="*" />
@@ -74,7 +75,7 @@
                 </Border>
             </StackPanel>
             <StackPanel Spacing="12">
-                <TextBlock Text="内核运行信息" Style="{StaticResource SectionHeading}"
+                <TextBlock Text="{lang:Local Text='内核运行信息'}" Style="{StaticResource SectionHeading}"
                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                 <Border Style="{StaticResource PanelCard}">
                     <Grid ColumnSpacing="12" RowSpacing="12">
@@ -90,15 +91,15 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <TextBlock Text="内核版本" Style="{StaticResource MetricName}" />
+                        <TextBlock Text="{lang:Local Text='内核版本'}" Style="{StaticResource MetricName}" />
                         <TextBlock Grid.Column="1" Grid.ColumnSpan="4" x:Name="VersionValue" Style="{StaticResource Detail}" Text="—" />
-                        <TextBlock Grid.Row="1" Text="出站模式" Style="{StaticResource MetricName}" />
+                        <TextBlock Grid.Row="1" Text="{lang:Local Text='出站模式'}" Style="{StaticResource MetricName}" />
                         <TextBlock Grid.Row="1" Grid.Column="1" x:Name="ModeValue" Style="{StaticResource Detail}" Text="—" />
-                        <TextBlock Grid.Row="1" Grid.Column="3" Text="TUN 模式" Style="{StaticResource MetricName}" />
+                        <TextBlock Grid.Row="1" Grid.Column="3" Text="{lang:Local Text='TUN 模式'}" Style="{StaticResource MetricName}" />
                         <TextBlock Grid.Row="1" Grid.Column="4" x:Name="TunValue" Style="{StaticResource Detail}" Text="—" />
-                        <TextBlock Grid.Row="2" Text="混合端口" Style="{StaticResource MetricName}" ToolTipService.ToolTip="HTTP / SOCKS5" />
+                        <TextBlock Grid.Row="2" Text="{lang:Local Text='混合端口'}" Style="{StaticResource MetricName}" ToolTipService.ToolTip="HTTP / SOCKS5" />
                         <TextBlock Grid.Row="2" Grid.Column="1" x:Name="MixedValue" Style="{StaticResource Detail}" Text="—" />
-                        <TextBlock Grid.Row="2" Grid.Column="3" Text="控制器端口" Style="{StaticResource MetricName}" />
+                        <TextBlock Grid.Row="2" Grid.Column="3" Text="{lang:Local Text='控制器端口'}" Style="{StaticResource MetricName}" />
                         <TextBlock Grid.Row="2" Grid.Column="4" x:Name="ControllerValue" Style="{StaticResource Detail}" Text="—" />
                     </Grid>
                 </Border>

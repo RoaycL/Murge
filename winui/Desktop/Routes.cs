@@ -16,12 +16,14 @@ internal static class AppIcons
     };
 }
 
-internal sealed record Route(string Id, string Title, string Icon, Func<Page> Create, string Group = "", bool Hidden = false)
+internal sealed record Route(string Id, string TitleKey, string Icon, Func<Page> Create, string Group = "", bool Hidden = false)
 {
+    // Keep stable keys in the sidebar layout and resolve them when rendering.
+    internal string Title => L(TitleKey);
     internal string PageTitle => Id switch
     {
-        "devices" => "已发现设备", "mitm" => "HTTPS 解密", "rewrite" => "重写 & 映射",
-        "dns" => "DNS", "dns-sniffer" => "DNS 与嗅探", "kernel-settings" => "内核", _ => Title
+        "devices" => L("已发现设备"), "mitm" => L("HTTPS 解密"), "rewrite" => L("重写 & 映射"),
+        "dns" => "DNS", "dns-sniffer" => L("DNS 与嗅探"), "kernel-settings" => L("内核"), _ => Title
     };
 
     internal static readonly Route[] All =
@@ -55,27 +57,27 @@ internal sealed record Route(string Id, string Title, string Icon, Func<Page> Cr
     ];
 
     internal static Route Find(string id) => All.FirstOrDefault(r => r.Id == id)
-        ?? throw new ArgumentException($"找不到页面 {id}。");
+        ?? throw new ArgumentException(LF($"找不到页面 {id}。"));
 }
 
 internal sealed partial class MorePage : NativePage
 {
     private static string Hint(string id) => id switch
     {
-        "general" => "启动、窗口、代理守护与备份",
-        "appearance" => "主题、字体、动态效果与侧边栏布局",
-        "network" => "TUN、系统代理例外与局域网网关",
-        "dns-sniffer" => "解析模式、服务器与域名嗅探",
-        "kernel-settings" => "端口、控制器与内核版本",
-        "logs" => "筛选运行日志，导出诊断报告",
-        "about" => "应用版本、更新与诊断信息",
-        "dns" => "测试域名解析，管理 DNS 缓存",
-        "providers" => "查看和更新代理集合与规则集合",
-        "local-rules" => "管理本地分流规则与订阅修改",
-        "local-nodes" => "导入节点，创建和编辑策略组",
-        "devices" => "局域网设备与流量",
-        "substore" => "订阅管理与转换",
-        _ => "可在“外观”中恢复侧边栏入口"
+        "general" => L("启动、窗口、代理守护与备份"),
+        "appearance" => L("主题、字体、动态效果与侧边栏布局"),
+        "network" => L("TUN、系统代理例外与局域网网关"),
+        "dns-sniffer" => L("解析模式、服务器与域名嗅探"),
+        "kernel-settings" => L("端口、控制器与内核版本"),
+        "logs" => L("筛选运行日志，导出诊断报告"),
+        "about" => L("应用版本、更新与诊断信息"),
+        "dns" => L("测试域名解析，管理 DNS 缓存"),
+        "providers" => L("查看和更新代理集合与规则集合"),
+        "local-rules" => L("管理本地分流规则与订阅修改"),
+        "local-nodes" => L("导入节点，创建和编辑策略组"),
+        "devices" => L("局域网设备与流量"),
+        "substore" => L("订阅管理与转换"),
+        _ => L("可在“外观”中恢复侧边栏入口")
     };
 
     private static Button Link(Route route)
@@ -138,9 +140,9 @@ internal sealed partial class MorePage : NativePage
             Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
         });
         Body.Children.Add(Menu(settings));
-        if (hidden.Length != 0) Section("已从侧边栏隐藏", hidden);
-        Section("常用工具", tools.Select(Route.Find));
-        Body.Children.Add(Row(ActionButton("退出应用", () => Call("winui:quit"))));
+        if (hidden.Length != 0) Section(L("已从侧边栏隐藏"), hidden);
+        Section(L("常用工具"), tools.Select(Route.Find));
+        Body.Children.Add(Row(ActionButton(L("退出应用"), () => Call("winui:quit"))));
         return Task.CompletedTask;
     }
 }

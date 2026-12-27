@@ -40,14 +40,14 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         _processIcon = new(ProcessIcon);
         ConnectionList.ItemsSource = _visible;
         Filter.TextChanged += (_, _) => ApplyFilter();
-        Order.ItemsSource = new[] { "默认顺序", "开始时间", "流量最多", "进程名称", "目标地址" };
+        Order.ItemsSource = new[] { L("默认顺序"), L("开始时间"), L("流量最多"), L("进程名称"), L("目标地址") };
         Order.SelectedIndex = 0;
         Order.SelectionChanged += (_, _) => { _sort = Order.SelectedIndex; ApplyFilter(); };
         Mode.SelectedItem = Active;
         SetTabColors();
         if (Core.IsStandalone)
         {
-            Diagnose.Content = SheetAction("检查当前网络", DiagnoseAsync);
+            Diagnose.Content = SheetAction(L("检查当前网络"), DiagnoseAsync);
             Mode.SelectionChanged += async (_, _) =>
             {
                 if (Mode.SelectedItem == null || _history == (Mode.SelectedItem == Closed)) return;
@@ -61,7 +61,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 catch (Exception error)
                 {
                     if (!IsLoaded || history != _history) return;
-                    ActionError.Title = "无法读取连接";
+                    ActionError.Title = L("无法读取连接");
                     ActionError.Message = error.Message;
                     ActionError.IsOpen = true;
                 }
@@ -109,10 +109,10 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         if (_history || _closing != null || items.Length == 0) return;
         try
         {
-            if (await Confirm("关闭连接", $"关闭当前列表中的 {items.Length} 个活动连接？应用可能会自动重连。"))
+            if (await Confirm(L("关闭连接"), LF($"关闭当前列表中的 {items.Length} 个活动连接？应用可能会自动重连。")))
                 await CloseItemsAsync(items);
         }
-        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "无法关闭连接"); }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("无法关闭连接")); }
     }
 
     private void IconLoaded(object sender, RoutedEventArgs e)
@@ -135,7 +135,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         try
         {
             SaveRuleButton = null;
-            AddRule.Content = Label("正在读取可用策略…", true);
+            AddRule.Content = Label(L("正在读取可用策略…"), true);
             var state = await Call("local:get-state");
             if (revision != _selection || !Drawer.IsPaneOpen) return;
             string normalized = host.Trim().TrimEnd('.');
@@ -149,26 +149,26 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             else
             {
                 if (Uri.CheckHostName(normalized) != UriHostNameType.Dns)
-                    throw new InvalidOperationException("这条连接没有可用的域名或 IP 地址。");
+                    throw new InvalidOperationException(L("这条连接没有可用的域名或 IP 地址。"));
                 normalized = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(normalized).ToLowerInvariant();
                 type = "DOMAIN";
             }
-            var scope = LocalForms.Choice("", type == "DOMAIN" ? new[] { "仅此域名", "包含子域名" } : new[] { "仅此 IP 地址" });
+            var scope = LocalForms.Choice("", type == "DOMAIN" ? new[] { L("仅此域名"), L("包含子域名") } : new[] { L("仅此 IP 地址") });
             var targets = LocalStore.Targets(state);
-            if (targets.Length == 0) throw new InvalidOperationException("没有可用的出站策略。请检查当前配置，再重新打开连接详情。");
+            if (targets.Length == 0) throw new InvalidOperationException(L("没有可用的出站策略。请检查当前配置，再重新打开连接详情。"));
             // Display a friendly caption without aliasing a user-defined group or changing the saved rule.
-            string direct = targets.Contains("直连 · DIRECT") ? "DIRECT" : "直连 · DIRECT";
+            string direct = targets.Contains(L("直连 · DIRECT")) ? "DIRECT" : L("直连 · DIRECT");
             var target = new ComboBox
             {
                 ItemsSource = targets.Select(t => t == "DIRECT" ? direct : t).ToArray(),
                 SelectedIndex = Math.Max(0, Array.IndexOf(targets, "DIRECT")),
-                PlaceholderText = "请选择策略"
+                PlaceholderText = L("请选择策略")
             };
             var preview = Label("");
             preview.FontFamily = new FontFamily("Consolas");
             preview.FontSize = 12;
             var message = new InfoBar { IsClosable = false };
-            string Rule() => target.SelectedIndex < 0 ? "请选择出站策略" :
+            string Rule() => target.SelectedIndex < 0 ? L("请选择出站策略") :
                 $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{targets[target.SelectedIndex]}{(type == "DOMAIN" ? "" : ",no-resolve")}";
             void RefreshPreview()
             {
@@ -194,13 +194,13 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 grid.Children.Add(input);
                 return grid;
             }
-            var save = SheetAction("保存规则", async () =>
+            var save = SheetAction(L("保存规则"), async () =>
             {
                 if (revision != _selection || !Drawer.IsPaneOpen) return;
                 if (_saving)
                 {
                     message.Severity = InfoBarSeverity.Informational;
-                    message.Message = "上一条规则还在保存，请稍后重试。";
+                    message.Message = L("上一条规则还在保存，请稍后重试。");
                     message.IsOpen = true;
                     return;
                 }
@@ -210,7 +210,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 message.IsOpen = false;
                 try
                 {
-                    if (target.SelectedItem is null) throw new InvalidOperationException("请选择出站策略。");
+                    if (target.SelectedItem is null) throw new InvalidOperationException(L("请选择出站策略。"));
                     JsonElement saved = default;
                     var warning = await LocalRulesPage.SaveLine(default, line, state => saved = state);
                     if (warning.Length > 0)
@@ -222,9 +222,9 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     {
                         string result;
                         try { result = await LocalRulesPage.CheckRuntime(line, saved); }
-                        catch (Exception error) { result = $"尚未确认内核是否加载。{error.Message}"; }
+                        catch (Exception error) { result = LF($"尚未确认内核是否加载。{error.Message}"); }
                         message.Severity = InfoBarSeverity.Informational;
-                        message.Message = $"本地规则已保存。{result} 可在“规则 → 本地与覆写规则”调整顺序。";
+                        message.Message = LF($"本地规则已保存。{result} 可在“规则 → 本地与覆写规则”调整顺序。");
                     }
                 }
                 catch (Exception error)
@@ -244,15 +244,15 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             SaveRuleButton = save;
             var heading = new TextBlock
             {
-                Text = type == "DOMAIN" ? "为此域名创建分流规则" : "为此 IP 地址创建分流规则",
+                Text = type == "DOMAIN" ? L("为此域名创建分流规则") : L("为此 IP 地址创建分流规则"),
                 FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontSize = 16, TextWrapping = TextWrapping.Wrap
             };
             var note = new TextBlock
             {
-                Text = "规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。",
+                Text = L("规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。"),
                 Style = (Style)Resources["SheetCaption"]
             };
-            var caption = Label("保存前预览", true);
+            var caption = Label(L("保存前预览"), true);
             caption.FontSize = 11;
             var code = new Border
             {
@@ -263,14 +263,14 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             AddRule.Content = new Border
             {
                 Style = (Style)Resources["SheetCard"],
-                Child = Stack(heading, note, Field("匹配范围", scope), Field("出站策略", target),
+                Child = Stack(heading, note, Field(L("匹配范围"), scope), Field(L("出站策略"), target),
                     code, new StackPanel { Children = { save, message } })
             };
         }
         catch (Exception error)
         {
             if (revision == _selection && Drawer.IsPaneOpen)
-                AddRule.Content = Card("添加本地规则", Label(error.Message));
+                AddRule.Content = Card(L("添加本地规则"), Label(error.Message));
         }
     }
 
@@ -278,7 +278,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     {
         if (Details.DataContext is not ConnectionItem item) return;
         static string Latency(JsonElement row, string key) =>
-            row.Get(key).ValueKind == JsonValueKind.Number ? $"{row.Get(key)} 毫秒" : "未测得";
+            row.Get(key).ValueKind == JsonValueKind.Number ? LF($"{row.Get(key)} 毫秒") : L("未测得");
         static async Task<string> Probe(string title, Task<JsonElement> operation, Func<JsonElement, string> display)
         {
             try { return $"{title}    {display(await operation)}"; }
@@ -286,19 +286,19 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         }
         var probes = new List<Task<string>>
         {
-            Probe("网关", Call("mihomo:internet-latency"), result =>
-                $"{Latency(result, "gatewayMs")}\nDNS    {Latency(result, "dnsMs")}\n默认节点    {result.Str("proxyNode")}  {Latency(result, "proxyMs")}"),
-            Probe("直连", Call("mihomo:delay-test", "DIRECT", new { timeout = 5000 }), result => Latency(result, "delay")),
-            Probe("TUN", Call("tun:get-status"), result => result.Str("phase") == "active" ? "已启用" : "未启用或未就绪"),
-            Probe("系统代理", Call("system-proxy:get-status"), result => result.Str("phase") == "enabled" ? "已启用" : "未启用或未就绪")
+            Probe(L("网关"), Call("mihomo:internet-latency"), result =>
+                LF($"{Latency(result, "gatewayMs")}\nDNS    {Latency(result, "dnsMs")}\n默认节点    {result.Str("proxyNode")}  {Latency(result, "proxyMs")}")),
+            Probe(L("直连"), Call("mihomo:delay-test", "DIRECT", new { timeout = 5000 }), result => Latency(result, "delay")),
+            Probe("TUN", Call("tun:get-status"), result => result.Str("phase") == "active" ? L("已启用") : L("未启用或未就绪")),
+            Probe(L("系统代理"), Call("system-proxy:get-status"), result => result.Str("phase") == "enabled" ? L("已启用") : L("未启用或未就绪"))
         };
         if (Uri.CheckHostName(item.Host) == UriHostNameType.Dns)
             foreach (string type in new[] { "A", "AAAA" })
                 probes.Add(Probe(type, Call("mihomo:dns-query", item.Host, type), result =>
-                    string.Join("、", result.Get("Answer").Rows().Select(a => a.Str("data")).DefaultIfEmpty("没有应答"))));
+                    string.Join("、", result.Get("Answer").Rows().Select(a => a.Str("data")).DefaultIfEmpty(L("没有应答")))));
         string text = string.Join("\n", await Task.WhenAll(probes));
         if (IsLoaded && Drawer.IsPaneOpen && Details.DataContext == item)
-            await Notice("网络诊断", $"{item.Host}\n{item.Rule}\n{item.Chain}\n\n{text}\n\n检测结果反映当前网络状态，不能还原建立连接时的网络环境。");
+            await Notice(L("网络诊断"), LF($"{item.Host}\n{item.Rule}\n{item.Chain}\n\n{text}\n\n检测结果反映当前网络状态，不能还原建立连接时的网络环境。"));
     }
 
     public Task RefreshAsync(CancellationToken cancellationToken) =>
@@ -322,8 +322,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             var snapshots = await Task.WhenAll(Read(false), Read(true));
             if (token.IsCancellationRequested || revision != _revision) return;
             _rows = snapshots[history ? 1 : 0]!;
-            Active.Text = $"活动中   {snapshots[0]?.Length.ToString("N0") ?? "—"}";
-            Closed.Text = $"已关闭   {snapshots[1]?.Length.ToString("N0") ?? "—"}";
+            Active.Text = LF($"活动中   {snapshots[0]?.Length.ToString("N0") ?? "—"}");
+            Closed.Text = LF($"已关闭   {snapshots[1]?.Length.ToString("N0") ?? "—"}");
             ApplyFilter();
             ShowProcessIcon();
         }
@@ -391,12 +391,12 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             }
         }
         finally { _rendering = false; }
-        CountLabel.Text = query.Length == 0 ? "" : $"匹配 {_visible.Count:N0} / {_rows.Length:N0}";
-        EmptyState.Text = query.Length != 0 ? "没有匹配的连接" : _history ? "暂无已关闭连接" : "暂无活动连接";
-        EmptyHint.Text = query.Length != 0 ? "请调整筛选条件。" : _history ? "这里保留最近关闭的 500 条连接。" : "应用产生网络请求后，连接会实时显示在这里。";
+        CountLabel.Text = query.Length == 0 ? "" : LF($"匹配 {_visible.Count:N0} / {_rows.Length:N0}");
+        EmptyState.Text = query.Length != 0 ? L("没有匹配的连接") : _history ? L("暂无已关闭连接") : L("暂无活动连接");
+        EmptyHint.Text = query.Length != 0 ? L("请调整筛选条件。") : _history ? L("这里保留最近关闭的 500 条连接。") : L("应用产生网络请求后，连接会实时显示在这里。");
         Empty.Visibility = _visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         BulkClose.IsEnabled = !_history && _visible.Count > 0 && _closing == null;
-        CloseLabel.Text = _closing != null ? "关闭中…" : query.Length == 0 ? "关闭全部" : "关闭筛选结果";
+        CloseLabel.Text = _closing != null ? L("关闭中…") : query.Length == 0 ? L("关闭全部") : L("关闭筛选结果");
     }
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -449,7 +449,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         ++_revision;
         CloseConnection.IsEnabled = false;
         Mode.IsEnabled = BulkClose.IsEnabled = false;
-        CloseLabel.Text = "关闭中…";
+        CloseLabel.Text = L("关闭中…");
         ActionError.IsOpen = false;
         var closed = new HashSet<string>();
         var errors = new List<string>();
@@ -471,7 +471,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             await ReadAsync(request.Token);
             if (!request.IsCancellationRequested && errors.Count > 0)
             {
-                ActionError.Title = $"已关闭 {closed.Count} 个连接，{errors.Count} 个未能确认";
+                ActionError.Title = LF($"已关闭 {closed.Count} 个连接，{errors.Count} 个未能确认");
                 ActionError.Message = errors[0];
                 ActionError.IsOpen = true;
             }
@@ -479,7 +479,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         catch (Exception error)
         {
             if (request.IsCancellationRequested) return;
-            ActionError.Title = $"已确认关闭 {closed.Count} / {items.Length} 个连接，刷新列表失败";
+            ActionError.Title = LF($"已确认关闭 {closed.Count} / {items.Length} 个连接，刷新列表失败");
             ActionError.Message = error.Message;
             ActionError.IsOpen = true;
         }
@@ -492,7 +492,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 CloseConnection.IsEnabled = true;
                 Mode.IsEnabled = true;
                 BulkClose.IsEnabled = !_history && _visible.Count > 0;
-                CloseLabel.Text = Filter.Text.Trim().Length == 0 ? "关闭全部" : "关闭筛选结果";
+                CloseLabel.Text = Filter.Text.Trim().Length == 0 ? L("关闭全部") : L("关闭筛选结果");
             }
         }
     }
@@ -519,7 +519,7 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
         IsClosed = closed;
     }
     public bool IsClosed { get; private set; }
-    public string Status => IsClosed ? "已关闭" : "活动中";
+    public string Status => IsClosed ? L("已关闭") : L("活动中");
     public Visibility CloseVisibility => IsClosed ? Visibility.Collapsed : Visibility.Visible;
     internal void MarkClosed()
     {
@@ -531,7 +531,7 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
     public string Id => _row.Id;
     public string Host => Display(_row.Host);
     public string Address => Display(_row.Address);
-    public string Process => string.IsNullOrWhiteSpace(_row.Process) ? "未知进程" : _row.Process;
+    public string Process => string.IsNullOrWhiteSpace(_row.Process) ? L("未知进程") : _row.Process;
     public string Identity => $"{Process}  →  {Host}";
     public string Subtitle => $"{Process} · {Host}";
     public Visibility SelectionVisibility { get; private set; } = Visibility.Collapsed;
@@ -542,7 +542,7 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectionVisibility)));
     }
 
-    public string CloseDescription => $"关闭连接，{Identity}";
+    public string CloseDescription => LF($"关闭连接，{Identity}");
     private bool _canClose = true;
     public bool CanClose
     {
@@ -570,8 +570,8 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
             if (!DateTimeOffset.TryParse(_row.Start, out var start)) return "";
             if (IsClosed) return start.ToLocalTime().ToString("MM-dd HH:mm");
             var age = DateTimeOffset.Now - start;
-            return age.TotalHours >= 1 ? $"{(int)age.TotalHours} 小时前" :
-                age.TotalMinutes >= 1 ? $"{(int)age.TotalMinutes} 分钟前" : $"{Math.Max(1, age.Seconds)} 秒前";
+            return age.TotalHours >= 1 ? LF($"{(int)age.TotalHours} 小时前") :
+                age.TotalMinutes >= 1 ? LF($"{(int)age.TotalMinutes} 分钟前") : LF($"{Math.Max(1, age.Seconds)} 秒前");
         }
     }
 

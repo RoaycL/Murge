@@ -18,41 +18,41 @@ internal sealed partial class LocalRulesPage : NativePage
         string profileId = profile.Str("id");
         Button Move(JsonElement rule, bool up)
         {
-            var button = ActionButton(up ? "上移" : "下移", () => ChangeRule(rule, up ? "up" : "down"));
+            var button = ActionButton(up ? L("上移") : L("下移"), () => ChangeRule(rule, up ? "up" : "down"));
             button.IsEnabled = rule.Str("id") != (up ? rules[0] : rules[^1]).Str("id");
             return button;
         }
         Body.Children.Clear();
-        Body.Children.Add(Card("本地规则",
-            Label("保存在订阅之外，按列表顺序优先匹配。更新订阅后仍会保留。", true),
-            Row(ActionButton("添加规则", () => EditRule(default), true),
-                ActionButton("运行规则", () => { Ui.Navigate("/rules"); return Task.CompletedTask; })),
-            Browse(rules, "搜索本地规则", r =>
-                $"{(!r.Bool("enabled") ? "已停用" : skipped.Contains(r.Str("id")) ? "策略不存在，已跳过" : "已启用")}    {r.Str("rule")}",
+        Body.Children.Add(Card(L("本地规则"),
+            Label(L("保存在订阅之外，按列表顺序优先匹配。更新订阅后仍会保留。"), true),
+            Row(ActionButton(L("添加规则"), () => EditRule(default), true),
+                ActionButton(L("运行规则"), () => { Ui.Navigate("/rules"); return Task.CompletedTask; })),
+            Browse(rules, L("搜索本地规则"), r =>
+                $"{(!r.Bool("enabled") ? L("已停用") : skipped.Contains(r.Str("id")) ? L("策略不存在，已跳过") : L("已启用"))}    {r.Str("rule")}",
                 r => Stack(Label(r.Str("rule")),
-                    Row(ActionButton("编辑", () => EditRule(r)),
-                        ActionButton(r.Bool("enabled") ? "停用" : "启用", () => ChangeRule(r, "toggle")),
+                    Row(ActionButton(L("编辑"), () => EditRule(r)),
+                        ActionButton(r.Bool("enabled") ? L("停用") : L("启用"), () => ChangeRule(r, "toggle")),
                         Move(r, true), Move(r, false),
-                        ActionButton("删除", () => ChangeRule(r, "delete")))), "尚未添加本地规则。")));
+                        ActionButton(L("删除"), () => ChangeRule(r, "delete")))), L("尚未添加本地规则。"))));
 
         if (profileId.Length == 0) return;
         var edits = settings.Get("profileEdits").Get(profileId).Rows();
         var stale = Strings(state.Get("staleEdits")).ToHashSet();
-        Body.Children.Add(Card("订阅规则修改", Label($"当前配置 · {profile.Str("name")}", true),
-            Browse(edits, "搜索已修改规则", e =>
-                $"{(stale.Contains(e.Str("id")) ? "已失效 · " : "")}{e.Str("ruleType")}  {e.Str("payload")} → {e.Str("target")}",
+        Body.Children.Add(Card(L("订阅规则修改"), Label(LF($"当前配置 · {profile.Str("name")}"), true),
+            Browse(edits, L("搜索已修改规则"), e =>
+                $"{(stale.Contains(e.Str("id")) ? L("已失效 · ") : "")}{e.Str("ruleType")}  {e.Str("payload")} → {e.Str("target")}",
                 e => Stack(Label(e.Str("action") switch
                 {
-                    "disable" => "已停用",
-                    "replace" => $"替换为 {e.Str("replacement")}",
-                    _ => $"改用 {e.Str("newTarget")}"
-                }), Row(ActionButton("修改", async () =>
+                    "disable" => L("已停用"),
+                    "replace" => LF($"替换为 {e.Str("replacement")}"),
+                    _ => LF($"改用 {e.Str("newTarget")}")
+                }), Row(ActionButton(L("修改"), async () =>
                 {
                     await EditSubscription(this, state, e.Str("ruleType"), e.Str("payload"), e.Str("target"), e);
                     await LoadAsync(default);
-                }), ActionButton("恢复原规则", async () =>
+                }), ActionButton(L("恢复原规则"), async () =>
                 {
-                    if (!await Confirm("恢复原规则", "删除这项本地修改，改用订阅中的原规则？")) return;
+                    if (!await Confirm(L("恢复原规则"), L("删除这项本地修改，改用订阅中的原规则？"))) return;
                     var warning = await LocalStore.Change(s =>
                     {
                         var list = s["profileEdits"]![profileId]!.AsArray();
@@ -60,7 +60,7 @@ internal sealed partial class LocalRulesPage : NativePage
                     }, activeProfile: profileId);
                     await LoadAsync(default);
                     await LocalStore.Feedback(warning);
-                }))), "可在运行规则列表中点击对应行右侧的“修改”。")));
+                }))), L("可在运行规则列表中点击对应行右侧的“修改”。"))));
     }
 
     private async Task ChangeRule(JsonElement row, string action)
@@ -74,14 +74,14 @@ internal sealed partial class LocalRulesPage : NativePage
     internal static async Task<string?> MutateRule(JsonElement row, string action, Action<JsonElement>? readBack = null, string? neighbor = null)
     {
         string id = row.Str("id");
-        if (action == "delete" && !await Confirm("删除本地规则", row.Str("rule"))) return null;
+        if (action == "delete" && !await Confirm(L("删除本地规则"), row.Str("rule"))) return null;
         return await LocalStore.Change(s =>
         {
             var list = LocalStore.Array(s, "rules");
             int index = LocalStore.Find(list, id);
             var rule = list[index]!;
             if (rule["rule"]?.ToString() != row.Str("rule") || rule["enabled"]?.GetValue<bool>() != row.Bool("enabled"))
-                throw new InvalidOperationException("规则已被修改，请刷新后重试。");
+                throw new InvalidOperationException(L("规则已被修改，请刷新后重试。"));
             if (action == "toggle") rule["enabled"] = !row.Bool("enabled");
             else if (action == "delete") list.RemoveAt(index);
             else if (action is "up" or "down")
@@ -90,10 +90,10 @@ internal sealed partial class LocalRulesPage : NativePage
                 int target = neighbor == null ? index + delta : LocalStore.Find(list, neighbor);
                 if (target < 0 || target >= list.Count || Math.Sign(target - index) != delta ||
                     (neighbor != null && list[target]?["enabled"]?.GetValue<bool>() != row.Bool("enabled")))
-                    throw new InvalidOperationException("规则顺序或状态已变更，请刷新后重试。");
+                    throw new InvalidOperationException(L("规则顺序或状态已变更，请刷新后重试。"));
                 SwapRules(list, index, target);
             }
-            else throw new InvalidOperationException("不支持的规则操作。");
+            else throw new InvalidOperationException(L("不支持的规则操作。"));
         }, state => { readBack?.Invoke(state); return true; });
     }
 
@@ -135,7 +135,7 @@ internal sealed partial class LocalRulesPage : NativePage
     {
         var (fields, index) = SplitRule(line);
         if (line.IndexOfAny(['\r', '\n']) >= 0 || fields.Length <= index || fields.Take(index + 1).Any(string.IsNullOrWhiteSpace))
-            throw new InvalidOperationException("请填写完整的单行规则，格式为 类型,匹配值,策略 或 MATCH,策略。");
+            throw new InvalidOperationException(L("请填写完整的单行规则，格式为 类型,匹配值,策略 或 MATCH,策略。"));
         return line;
     }
 
@@ -143,7 +143,7 @@ internal sealed partial class LocalRulesPage : NativePage
         JsonElement state = default, Action<JsonElement>? readBack = null)
     {
         if (state.ValueKind != JsonValueKind.Object) state = await Call("local:get-state");
-        var line = Field("规则内容（可直接修改）", existing.Str("rule"));
+        var line = Field(L("规则内容（可直接修改）"), existing.Str("rule"));
         line.TextWrapping = TextWrapping.Wrap;
         line.MaxHeight = 108;
         line.PlaceholderText = "DOMAIN,example.com,DIRECT";
@@ -151,10 +151,10 @@ internal sealed partial class LocalRulesPage : NativePage
         string[] kinds = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "DOMAIN-REGEX",
             "GEOSITE", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN", "SRC-IP-CIDR", "DST-PORT", "PROCESS-NAME",
             "PROCESS-PATH", "RULE-SET", "NETWORK", "MATCH"];
-        var kind = Choice("类型", parts[0].Length == 0 ? kinds : kinds.Append(parts[0]), parts[0]);
-        var payload = Field("匹配值", index == 2 && parts.Length >= 2 ? parts[1] : "");
+        var kind = Choice(L("类型"), parts[0].Length == 0 ? kinds : kinds.Append(parts[0]), parts[0]);
+        var payload = Field(L("匹配值"), index == 2 && parts.Length >= 2 ? parts[1] : "");
         var originalTarget = parts.ElementAtOrDefault(index) ?? "DIRECT";
-        var target = Choice("出站策略", LocalStore.Targets(state).Append(originalTarget), originalTarget);
+        var target = Choice(L("出站策略"), LocalStore.Targets(state).Append(originalTarget), originalTarget);
         string Compose()
         {
             var type = (string)kind.SelectedItem;
@@ -169,11 +169,11 @@ internal sealed partial class LocalRulesPage : NativePage
         payload.TextChanged += (_, _) => line.Text = Compose();
         target.SelectionChanged += (_, _) => line.Text = Compose();
         string warning = "";
-        bool ok = await Edit(owner, existing.Str("id").Length == 0 ? "添加本地规则" : "编辑本地规则", "保存", async () =>
+        bool ok = await Edit(owner, existing.Str("id").Length == 0 ? L("添加本地规则") : L("编辑本地规则"), L("保存"), async () =>
         {
-            var text = Required(line.Text, "规则内容");
+            var text = Required(line.Text, L("规则内容"));
             warning = await SaveLine(existing, text, readBack);
-        }, kind, payload, target, line, Label("更改类型、匹配值或策略会重新生成规则内容。保存时以规则内容为准，新规则放在首位。", true));
+        }, kind, payload, target, line, Label(L("更改类型、匹配值或策略会重新生成规则内容。保存时以规则内容为准，新规则放在首位。"), true));
         if (ok) await LocalStore.Feedback(warning);
         return ok;
     }
@@ -192,14 +192,14 @@ internal sealed partial class LocalRulesPage : NativePage
             if (create)
             {
                 if (rules.Any(r => r?["rule"]?.ToString() == line))
-                    throw new InvalidOperationException("该规则已存在，请在本地规则中检查顺序和启用状态。");
+                    throw new InvalidOperationException(L("该规则已存在，请在本地规则中检查顺序和启用状态。"));
                 rules.Insert(0, new JsonObject { ["id"] = id, ["enabled"] = true, ["rule"] = line });
             }
             else
             {
                 var current = rules[LocalStore.Find(rules, id)]!;
                 if (current["rule"]?.ToString() != existing.Str("rule"))
-                    throw new InvalidOperationException("规则已被修改，请刷新后重试。");
+                    throw new InvalidOperationException(L("规则已被修改，请刷新后重试。"));
                 current["rule"] = line;
             }
         }, read =>
@@ -212,8 +212,8 @@ internal sealed partial class LocalRulesPage : NativePage
             return entry.Str("id") == id && entry.Str("rule") == line && (!create || entry.Bool("enabled"));
         });
         if (warning.Length > 0) return warning;
-        if (inactive) return "规则已保存。启用配置后才能应用此规则。";
-        return skipped ? "规则已保存。当前配置缺少所选策略，内核已跳过这条规则。" : "";
+        if (inactive) return L("规则已保存。启用配置后才能应用此规则。");
+        return skipped ? L("规则已保存。当前配置缺少所选策略，内核已跳过这条规则。") : "";
     }
 
     private static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
@@ -230,12 +230,12 @@ internal sealed partial class LocalRulesPage : NativePage
         var id = saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
         var match = new RuntimeSources(saved, rules).Inline.FirstOrDefault(r =>
             !r.IsOverride && r.Source.Str("id") == id && r.Line == line);
-        if (match?.Position is not int index) return "尚未在内核中确认这条本地规则。请重载配置后核对。";
+        if (match?.Position is not int index) return L("尚未在内核中确认这条本地规则。请重载配置后核对。");
         var config = await Call("mihomo:get-config");
-        var position = $"内核已加载，顺序为第 {index} 条。";
+        var position = LF($"内核已加载，顺序为第 {index} 条。");
         if (!config.Str("mode").Equals("rule", StringComparison.OrdinalIgnoreCase))
-            return position + "当前未使用规则模式，切换到规则模式后才会按规则分流。";
-        if (match.AfterMatch) return position + "前方已有 MATCH，这条规则不会命中。";
+            return position + "\n" + L("当前未使用规则模式，切换到规则模式后才会按规则分流。");
+        if (match.AfterMatch) return position + "\n" + L("前方已有 MATCH，这条规则不会命中。");
         var earlier = match.CoveredBy;
         if (TypeKey(rules[index - 1].Type) == "DOMAIN")
         {
@@ -245,7 +245,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 rules[index - 1].Payload.Contains(r.Payload, StringComparison.OrdinalIgnoreCase)) ?? earlier;
         }
         return earlier == null ? position :
-            position + $"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。";
+            position + "\n" + LF($"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。");
     }
 
     internal enum Origin { Managed, Local, Tailnet, Edited, Override, Subscription, Fixed, Unconfirmed }
@@ -383,7 +383,7 @@ internal sealed partial class LocalRulesPage : NativePage
         internal bool MatchesSource(RuleRow row, string query)
         {
             if (!_confirmed.TryGetValue(row.Index, out var source)) return false;
-            var label = source.Str("kind") switch { "override" => "覆写", "local" => "本地", _ => "" };
+            var label = source.Str("kind") switch { "override" => L("覆写"), "local" => L("本地"), _ => "" };
             return label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 source.Str("name").Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 source.Str("rule").Contains(query, StringComparison.OrdinalIgnoreCase);
@@ -413,17 +413,17 @@ internal sealed partial class LocalRulesPage : NativePage
         var state = await Call("local:get-state");
         if (!owner.IsLoaded) return;
         if (state.Get("profile").Str("id") != profile)
-            throw new InvalidOperationException("当前配置已变更，请刷新后再选择规则。");
+            throw new InvalidOperationException(L("当前配置已变更，请刷新后再选择规则。"));
         var rows = await Core.RulesAsync(default);
         if (!owner.IsLoaded) return;
         var previous = displayed.Find(row, out var before);
         var origin = new RuntimeSources(state, rows).Find(row, out var source);
         if (row.Index < 1 || row.Index > rows.Length || !SameRule(rows[row.Index - 1], row) ||
             previous != origin || source.Str("id") != before.Str("id") || source.Str("editId") != before.Str("editId"))
-            throw new InvalidOperationException("规则顺序或来源已变更，请刷新后再选择规则。");
-        if (origin == Origin.Unconfirmed) throw new InvalidOperationException("当前配置与内核规则不一致，请重载后再试。");
+            throw new InvalidOperationException(L("规则顺序或来源已变更，请刷新后再选择规则。"));
+        if (origin == Origin.Unconfirmed) throw new InvalidOperationException(L("当前配置与内核规则不一致，请重载后再试。"));
         if (origin == Origin.Tailnet) { Ui.Navigate("/local-nodes"); return; }
-        if (origin == Origin.Managed) throw new InvalidOperationException("这条规则由应用自动管理。");
+        if (origin == Origin.Managed) throw new InvalidOperationException(L("这条规则由应用自动管理。"));
         var settings = state.Get("settings");
         if (origin == Origin.Local)
         {
@@ -436,9 +436,9 @@ internal sealed partial class LocalRulesPage : NativePage
             await OverridesPage.EditById(owner, source.Str("id"), profile);
             return;
         }
-        if (origin == Origin.Fixed) throw new InvalidOperationException("复合规则请在配置文档中编辑。");
+        if (origin == Origin.Fixed) throw new InvalidOperationException(L("复合规则请在配置文档中编辑。"));
         if (profile.Length == 0)
-            throw new InvalidOperationException("请先启用一个配置。");
+            throw new InvalidOperationException(L("请先启用一个配置。"));
         var edit = source.Str("editId").Length == 0 ? default :
             settings.Get("profileEdits").Get(profile).Rows().Single(e => e.Str("id") == source.Str("editId"));
         await EditSubscription(owner, state, edit.Str("ruleType", row.Type), edit.Str("payload", row.Payload),
@@ -449,10 +449,10 @@ internal sealed partial class LocalRulesPage : NativePage
         string original, JsonElement edit)
     {
         var profileId = state.Get("profile").Str("id");
-        var action = Choice("修改方式", new[] { "更换策略", "停用", "替换为其他规则" });
+        var action = Choice(L("修改方式"), new[] { L("更换策略"), L("停用"), L("替换为其他规则") });
         action.SelectedIndex = edit.Str("action") switch { "disable" => 1, "replace" => 2, _ => 0 };
-        var target = Choice("出站策略", LocalStore.Targets(state), edit.Str("newTarget", original));
-        var replacement = Field("替换为", edit.Str("replacement"));
+        var target = Choice(L("出站策略"), LocalStore.Targets(state), edit.Str("newTarget", original));
+        var replacement = Field(L("替换为"), edit.Str("replacement"));
         replacement.TextWrapping = TextWrapping.Wrap;
         replacement.MaxHeight = 108;
         void DisplayFields()
@@ -463,17 +463,17 @@ internal sealed partial class LocalRulesPage : NativePage
         action.SelectionChanged += (_, _) => DisplayFields();
         DisplayFields();
         string warning = "";
-        if (!await Edit(owner, "修改当前配置的规则", "保存", async () =>
+        if (!await Edit(owner, L("修改当前配置的规则"), L("保存"), async () =>
         {
             string mode = action.SelectedIndex switch { 1 => "disable", 2 => "replace", _ => "retarget" };
             if (mode == "retarget" && (target.SelectedItem is not string selected || selected == original))
-                throw new InvalidOperationException("请选择不同的策略。");
+                throw new InvalidOperationException(L("请选择不同的策略。"));
             string id = edit.Str("id", Guid.NewGuid().ToString());
             var value = new JsonObject
             {
                 ["id"] = id, ["ruleType"] = kind, ["payload"] = payload, ["target"] = original, ["action"] = mode,
                 ["newTarget"] = mode == "retarget" ? (string)target.SelectedItem : null,
-                ["replacement"] = mode == "replace" ? CheckRule(Required(replacement.Text, "替换规则")) : null
+                ["replacement"] = mode == "replace" ? CheckRule(Required(replacement.Text, L("替换规则"))) : null
             };
             warning = await LocalStore.Change(settings =>
             {
@@ -482,7 +482,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 if (edit.Str("id").Length == 0) edits.Add(value);
                 else edits[LocalStore.Find(edits, id)] = value;
             }, snapshot => !Strings(snapshot.Get("staleEdits")).Contains(id), profileId);
-        }, Label($"{kind}  {payload} → {original}"), Label("当前配置中类型、值和原策略均相同的订阅与覆写规则会一起修改。", true),
+        }, Label($"{kind}  {payload} → {original}"), Label(L("当前配置中类型、值和原策略均相同的订阅与覆写规则会一起修改。"), true),
             action, target, replacement)) return;
         await LocalStore.Feedback(warning);
     }

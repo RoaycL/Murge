@@ -71,7 +71,7 @@ internal static class TrafficHistory
     internal static string Rate(bool process, string name, string path)
     {
         if (seconds is <= 0 or >= 15 || !Entries.TryGetValue((process, name, path), out var entry))
-            return "正在采样";
+            return L("正在采样");
         return Format.Bytes((long)((entry.Up + (double)entry.Down) / seconds)) + "/s";
     }
 
@@ -79,16 +79,16 @@ internal static class TrafficHistory
     {
         if (!Entries.TryGetValue((process, name, path), out var item)) return "";
         var speed = seconds is > 0 and < 15
-            ? $"↑ {Format.Bytes((long)(item.Up / seconds))}/s   ↓ {Format.Bytes((long)(item.Down / seconds))}/s" : "正在采样";
+            ? $"↑ {Format.Bytes((long)(item.Up / seconds))}/s   ↓ {Format.Bytes((long)(item.Down / seconds))}/s" : L("正在采样");
         var minute = last / 60000;
         var midnight = new DateTimeOffset(DateTime.Today).ToUnixTimeMilliseconds() / 60000;
         string Pair(long up, long down) => $"↑ {Format.Bytes(up)}   ↓ {Format.Bytes(down)}";
-        var lines = new List<string> { $"实时  {speed}    ·   累计观测 {item.Connections} 条连接",
-            $"观测累计  {Pair(item.TotalUp, item.TotalDown)}" };
+        var lines = new List<string> { LF($"实时  {speed}    ·   累计观测 {item.Connections} 条连接"),
+            LF($"观测累计  {Pair(item.TotalUp, item.TotalDown)}") };
         foreach (var minutes in new[] { 0, 5, 15, 60, 360, 720, 1440 })
         {
             var start = minutes == 0 ? midnight : minute - minutes + 1;
-            var label = minutes == 0 ? "今天" : minutes < 60 ? $"{minutes} 分钟" : $"{minutes / 60} 小时";
+            var label = minutes == 0 ? L("今天") : minutes < 60 ? LF($"{minutes} 分钟") : LF($"{minutes / 60} 小时");
             long up = 0, down = 0;
             foreach (var (time, value) in item.Minutes)
                 if (time >= start) { up += value.Up; down += value.Down; }

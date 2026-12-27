@@ -16,20 +16,20 @@ internal sealed partial class AboutPage : NativePage
     private int generation;
     private string phase = "";
 
-    public override bool AutoRefresh => !busy && phase is "checking" or "downloading";
+    public override bool AutoRefresh => !busy && phase is "checking" or "available" or "downloading";
 
     public AboutPage()
     {
-        check = ActionButton("检查更新", () => Update("updates:check"), true);
-        download = ActionButton("下载更新", () => Update("updates:download"), true);
-        install = ActionButton("重启并安装", async () =>
+        check = ActionButton(L("检查更新"), () => Update("updates:check"), true);
+        download = ActionButton(L("下载更新"), () => Update("updates:download"), true);
+        install = ActionButton(L("重启并安装"), async () =>
         {
-            if (await Confirm("重启并安装", "应用将退出并安装已下载的版本。正式更新可能将 WinUI 预览版替换为原版界面。请先保存工作。"))
+            if (await Confirm(L("重启并安装"), L("应用将退出并安装已验证的更新，安装完成后重新启动。请先保存工作。")))
                 await Update("updates:install");
         }, true);
-        beta = ActionButton("包括 Beta 版本", () => Update("app-settings:set"));
+        beta = ActionButton(L("包括 Beta 版本"), () => Update("app-settings:set"));
         actions.Content = Row(beta, check, download, install);
-        status.Text = "正在读取更新状态…";
+        status.Text = L("正在读取更新状态…");
         notes.Visibility = Visibility.Collapsed;
     }
 
@@ -80,33 +80,33 @@ internal sealed partial class AboutPage : NativePage
             name.FontSize = Ui.Scale(20);
             var identity = Card("", new StackPanel { Spacing = 4, Children =
             {
-                Row(BrandMark(), name), Caption($"版本 {info.Str("version")} · {platform} / {info.Str("arch")}")
+                Row(BrandMark(), name), Caption(LF($"版本 {info.Str("version")} · {platform} / {info.Str("arch")}"))
             }});
             identity.Padding = new Thickness(18, 20, 18, 24);
             Body.Children.Add(identity);
 
             var updates = new StackPanel { Spacing = 6, Children =
             {
-                Dashboard.Heading("检查并安装更新"),
-                Caption("当前使用 WinUI 3 预览版。更新通道中的安装包可能使用原版界面。"), status
+                Dashboard.Heading(L("检查并安装更新")),
+                Caption(L("发现新版本后将自动下载并校验签名。可立即重启安装，也可在退出应用时安装。")), status
             }};
-            Body.Children.Add(Card("更新", Dashboard.Line(updates, actions, stackBelow: 560), notes));
+            Body.Children.Add(Card(L("更新"), Dashboard.Line(updates, actions, stackBelow: 560), notes));
 
             var links = Row();
             if (Uri.TryCreate(brand.Str("supportUrl"), UriKind.Absolute, out var support) && support.Scheme == "https")
-                links.Children.Add(new HyperlinkButton { Content = "反馈问题", NavigateUri = support });
+                links.Children.Add(new HyperlinkButton { Content = L("反馈问题"), NavigateUri = support });
             if (Uri.TryCreate(brand.Str("repositoryUrl"), UriKind.Absolute, out var repo) && repo.Scheme == "https")
             {
-                var open = new HyperlinkButton { Content = "打开", NavigateUri = repo };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "打开源代码仓库");
+                var open = new HyperlinkButton { Content = L("打开"), NavigateUri = repo };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, L("打开源代码仓库"));
                 links.Children.Add(open);
-                var project = new StackPanel { Spacing = 4, Children = { Dashboard.Heading("源代码仓库"), Caption(repo.AbsoluteUri) } };
-                Body.Children.Add(Card("支持", Dashboard.Line(project, links, stackBelow: 420)));
+                var project = new StackPanel { Spacing = 4, Children = { Dashboard.Heading(L("源代码仓库")), Caption(repo.AbsoluteUri) } };
+                Body.Children.Add(Card(L("支持"), Dashboard.Line(project, links, stackBelow: 420)));
             }
-            else if (links.Children.Count > 0) Body.Children.Add(Card("支持", links));
-            Body.Children.Add(Card("诊断", Caption("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。"),
-                Row(ActionButton("导出诊断报告", LogsPage.ExportDiagnostics, true),
-                    ActionButton("打开日志目录", () => Call("logs:open-folder")))));
+            else if (links.Children.Count > 0) Body.Children.Add(Card(L("支持"), links));
+            Body.Children.Add(Card(L("诊断"), Caption(L("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。")),
+                Row(ActionButton(L("导出诊断报告"), LogsPage.ExportDiagnostics, true),
+                    ActionButton(L("打开日志目录"), () => Call("logs:open-folder")))));
             Body.Children.Add(Caption(brand.Str("copyright")));
         }
         var settings = await Call("app-settings:get");
@@ -125,10 +125,10 @@ internal sealed partial class AboutPage : NativePage
         actions.IsEnabled = false;
         status.Text = channel switch
         {
-            "app-settings:set" => "正在保存更新通道…",
-            "updates:install" => "正在启动安装程序…",
-            "updates:download" => "正在下载更新…",
-            _ => "正在检查更新…"
+            "app-settings:set" => L("正在保存更新通道…"),
+            "updates:install" => L("正在启动安装程序…"),
+            "updates:download" => L("正在下载更新…"),
+            _ => L("正在检查更新…")
         };
         try
         {
@@ -136,7 +136,7 @@ internal sealed partial class AboutPage : NativePage
             {
                 var applied = await Call(channel, new { updateIncludeBeta = !includeBeta });
                 if (applied.Bool("updateIncludeBeta") == includeBeta)
-                    throw new InvalidOperationException("更新通道未保存，请刷新并重试。");
+                    throw new InvalidOperationException(L("更新通道未保存，请刷新并重试。"));
                 includeBeta = !includeBeta;
                 channel = "updates:get-state";
             }
@@ -145,7 +145,7 @@ internal sealed partial class AboutPage : NativePage
         }
         catch
         {
-            status.Text = "操作失败，请刷新确认更新状态。";
+            status.Text = L("操作失败，请刷新确认更新状态。");
             throw;
         }
         finally
@@ -164,14 +164,14 @@ internal sealed partial class AboutPage : NativePage
         var version = state.Str("availableVersion");
         status.Text = phase switch
         {
-            "checking" => "正在检查更新…",
-            "available" => $"可更新到 {version}",
+            "checking" => L("正在检查更新…"),
+            "available" => LF($"可更新到 {version}"),
             "downloading" => state.Get("progress").Get("percent") is { ValueKind: JsonValueKind.Number } percent
-                ? $"正在下载 {version}   {percent.GetDouble():0.#}%" : $"正在下载 {version}…",
-            "downloaded" => $"{version} 已下载",
-            "not-available" => "当前已是最新版本。",
-            "error" => state.Str("error", "检查更新失败。"),
-            _ => "可手动检查新版本。"
+                ? LF($"正在下载 {version}   {percent.GetDouble():0.#}%") : LF($"正在下载 {version}…"),
+            "downloaded" => LF($"{version} 已下载"),
+            "not-available" => L("当前已是最新版本。"),
+            "error" => state.Str("error", L("检查更新失败。")),
+            _ => L("可手动检查新版本。")
         };
         notes.Text = state.Str("releaseNotes");
         notes.Visibility = notes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -180,6 +180,6 @@ internal sealed partial class AboutPage : NativePage
         install.Visibility = state.Bool("canInstall") ? Visibility.Visible : Visibility.Collapsed;
         download.Visibility = phase == "available" ? Visibility.Visible : Visibility.Collapsed;
         beta.Visibility = state.Bool("channelsSupported") ? Visibility.Visible : Visibility.Collapsed;
-        beta.Content = includeBeta ? "切回稳定版" : "包括 Beta 版本";
+        beta.Content = includeBeta ? L("切回稳定版") : L("包括 Beta 版本");
     }
 }

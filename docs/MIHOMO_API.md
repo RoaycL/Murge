@@ -23,7 +23,7 @@ secret: <random-per-install-secret>
 Authorization: Bearer <secret>
 ```
 
-绝不要把 secret 暴露给渲染进程。主进程负责持有 base URL、secret 与套接字。
+控制器地址、密钥与套接字由 Rust 后端管理。WinUI 通过 `winui/Desktop/Core.cs` 调用同进程的 `desktop_core.dll`。界面和诊断报告中不得显示控制器密钥。
 
 ## 各里程碑所需端点
 
@@ -53,7 +53,7 @@ Authorization: Bearer <secret>
 | P2 | GET/WS | `/memory` | 内核内存遥测 |
 | P2 | PUT | `/configs?force=true` | 重载完整配置 |
 
-内核与 UI 更新端点必须在设计出发布签名、校验和验证与回滚机制之前保持禁用状态。
+应用更新由 `desktop-core/src/updates.rs` 管理，签名与渠道规则见[发布说明](RELEASES.md)。
 
 ## 消息结构
 
@@ -191,9 +191,9 @@ interface MihomoRuleProvider {
 - `ipv6`
 - `tun`
 
-仅通过 `PATCH /configs` 更改白名单字段。完整 profile 激活使用 `PUT /configs?force=true` 并携带 `{ path, payload }`，且必须保持在主进程中。工作目录之外的路径可能需要上游配置 `SAFE_PATHS`；请优先将受管 profile 保留在内核工作目录内。
+仅通过 `PATCH /configs` 更改白名单字段。完整 profile 激活使用 `PUT /configs?force=true` 并携带 `{ path, payload }`，由 Rust 后端处理。工作目录之外的路径可能需要上游配置 `SAFE_PATHS`；请优先将受管 profile 保留在内核工作目录内。
 
-`GET /version` 与 `GET /configs` 也被 Windows 系统代理实时探针复用（`src/main/system-proxy/probe.ts`）：在启用每用户代理之前，它会先读取 `/version`（内核必须正在运行）和 `/configs` 中的 `mixed-port`，并且除非该 mixed-port 是有效的回环端口（`127.0.0.1`），否则拒绝启用。代理针对回环 mixed-port 进行注册；system-proxy 功能本身不会打开任何新的控制器或代理监听器。
+Windows 系统代理在启用前通过 `desktop-core/src/system_proxy.rs` 的 `live_probe` 核对内核运行状态和 `GET /version`，再从 `GET /configs` 读取 `mixed-port`。只有端口有效且 `127.0.0.1` 上 HTTP 与 SOCKS 两种探测都成功，才会将当前用户的系统代理指向该端口。此操作复用已有监听。
 
 ### 规则
 
@@ -220,15 +220,15 @@ interface Rule {
 
 ### 日志
 
-支持时使用 `WS /logs?level=info&format=structured`。结构化消息包含 `time`、`level`、`message` 与 `fields`。标准模式使用 `type` 与 `payload`。解析器必须同时接受这两种格式，并限制渲染进程缓冲区大小。
+支持时使用 `WS /logs?level=info&format=structured`。结构化消息包含 `time`、`level`、`message` 与 `fields`。标准模式使用 `type` 与 `payload`。解析器必须同时接受这两种格式，并限制日志缓冲区大小。
 
 ## WebSocket 生命周期
 
 1. 仅在 `/version` 健康检查成功后连接。
-2. 从 Electron 主进程在升级请求中包含 bearer 头。
+2. 由 Rust 后端在升级请求中附加 Bearer 身份验证头。
 3. 每条消息解析一个 JSON 对象。
-4. 通过每个流一个 IPC 事件，将归一化后的样本发布给渲染进程订阅者。
-5. 无论存在多少 Vue 组件，都保持单一上游套接字。
+4. 由 `desktop-core/src/events.rs` 将归一化后的样本分发给对应流的订阅者。
+5. 每类流共享上游套接字，避免每个页面单独建连。
 6. 使用带抖动的退避重试网络故障：250 ms、500 ms、1 s、2 s，最大 5 s。
 7. 在稳定连接 10 秒后重置退避。
 8. 在内核有意关停时立即停止。

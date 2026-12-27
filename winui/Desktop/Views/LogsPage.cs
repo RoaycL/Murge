@@ -22,12 +22,12 @@ public sealed record LogEntry(string Time, string Level, string Module, string M
 
 internal sealed partial class LogsPage : NativePage
 {
-    private readonly TextBox search = new() { PlaceholderText = "筛选日志", IsSpellCheckEnabled = false };
+    private readonly TextBox search = new() { PlaceholderText = L("筛选日志"), IsSpellCheckEnabled = false };
     private readonly ComboBox level = new()
     {
-        ItemsSource = new[] { "全部级别", "调试", "信息", "警告", "错误" }, SelectedIndex = 0
+        ItemsSource = new[] { L("全部级别"), L("调试"), L("信息"), L("警告"), L("错误") }, SelectedIndex = 0
     };
-    private readonly CheckBox pause = new() { Content = "暂停刷新" };
+    private readonly CheckBox pause = new() { Content = L("暂停刷新") };
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
     private readonly ListView list = new() { Height = 240, Padding = new Thickness(0) };
@@ -55,12 +55,12 @@ internal sealed partial class LogsPage : NativePage
         // in ContainerContentChanging left realized rows empty after layout.
         list.ItemTemplate = (DataTemplate)Application.Current.Resources["LogRowTemplate"];
         list.ItemContainerStyle = StyleFor("LogRowContainer");
-        AutomationProperties.SetName(search, "筛选消息或模块");
-        ToolTipService.SetToolTip(search, "筛选消息或模块 (Ctrl+F)");
-        AutomationProperties.SetName(level, "日志级别");
-        AutomationProperties.SetName(modules, "日志模块");
-        AutomationProperties.SetName(list, "日志列表");
-        AutomationProperties.SetHelpText(list, "选择一条日志以查看和复制完整内容。");
+        AutomationProperties.SetName(search, L("筛选消息或模块"));
+        ToolTipService.SetToolTip(search, L("筛选消息或模块 (Ctrl+F)"));
+        AutomationProperties.SetName(level, L("日志级别"));
+        AutomationProperties.SetName(modules, L("日志模块"));
+        AutomationProperties.SetName(list, L("日志列表"));
+        AutomationProperties.SetHelpText(list, L("选择一条日志以查看和复制完整内容。"));
         var find = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
         find.Invoked += (_, args) =>
         {
@@ -82,17 +82,17 @@ internal sealed partial class LogsPage : NativePage
             Filter();
             if (IsLoaded) await Ui.Window.RefreshAsync();
         };
-        var core = new SelectorBarItem { Text = "内核" };
-        var application = new SelectorBarItem { Text = "应用" };
+        var core = new SelectorBarItem { Text = L("内核") };
+        var application = new SelectorBarItem { Text = L("应用") };
         var source = new SelectorBar { Items = { core, application }, SelectedItem = core };
-        AutomationProperties.SetName(source, "日志来源");
+        AutomationProperties.SetName(source, L("日志来源"));
         source.SelectionChanged += async (_, _) =>
         {
             if (switching || source.SelectedItem == null || app == (source.SelectedItem == application)) return;
             switching = true;
             source.IsEnabled = false;
             try { await LoadSource(!app, CancellationToken.None); }
-            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "切换日志来源失败"); }
+            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("切换日志来源失败")); }
             finally
             {
                 source.SelectedItem = app ? application : core;
@@ -101,9 +101,9 @@ internal sealed partial class LogsPage : NativePage
                 if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
             }
         };
-        clear.Content = ActionButton("清空", async () =>
+        clear.Content = ActionButton(L("清空"), async () =>
         {
-            if (!await Confirm("清空内核日志", "只清空内存中的内核日志，不会删除磁盘文件。")) return;
+            if (!await Confirm(L("清空内核日志"), L("只清空内存中的内核日志，不会删除磁盘文件。"))) return;
             var seq = (await Call("mihomo:clear-logs")).GetInt64();
             if (app) return;
             generation++;
@@ -112,23 +112,23 @@ internal sealed partial class LogsPage : NativePage
             detail.Text = "";
             Filter();
         });
-        export.Content = ActionButton("导出", async () =>
+        export.Content = ActionButton(L("导出"), async () =>
         {
-            if (visible.Length == 0) throw new InvalidOperationException("没有可导出的日志。");
+            if (visible.Length == 0) throw new InvalidOperationException(L("没有可导出的日志。"));
             await Save(await Call("logs:save-text", $"logs-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
                 string.Join(Environment.NewLine, visible.Select(line => line.Text))));
         });
-        ToolTipService.SetToolTip(clear, "清空内核日志");
-        ToolTipService.SetToolTip(export, "导出筛选结果");
+        ToolTipService.SetToolTip(clear, L("清空内核日志"));
+        ToolTipService.SetToolTip(export, L("导出筛选结果"));
         Filter();
         var header = Dashboard.Line(count, Row(source, clear, export), stackBelow: 455);
-        var hint = Label("日志包含诊断信息，发送前请检查。", true);
+        var hint = Label(L("日志包含诊断信息，发送前请检查。"), true);
         hint.FontSize = Ui.Scale(11);
-        var title = Dashboard.Heading("问题排查");
+        var title = Dashboard.Heading(L("问题排查"));
         title.FontSize = Ui.Scale(12);
-        var actions = Row(Tool("日志文件夹", new FontIcon { Glyph = "\uE8B7", FontSize = 13 }, () => Call("logs:open-folder")),
-            Tool("导出诊断", AppIcons.Create("Cpu", 13), ExportDiagnostics),
-            Tool("导出日志包", new FontIcon { Glyph = "\uE896", FontSize = 13 },
+        var actions = Row(Tool(L("日志文件夹"), new FontIcon { Glyph = "\uE8B7", FontSize = 13 }, () => Call("logs:open-folder")),
+            Tool(L("导出诊断"), AppIcons.Create("Cpu", 13), ExportDiagnostics),
+            Tool(L("导出日志包"), new FontIcon { Glyph = "\uE896", FontSize = 13 },
                 async () => await Save(await Call("logs:export-bundle")), true));
         var help = Card("", Dashboard.Line(Row(title, hint), actions, stackBelow: 486));
         help.Padding = new Thickness(12, 7, 8, 7);
@@ -185,7 +185,7 @@ internal sealed partial class LogsPage : NativePage
         if (app)
         {
             var previous = modules.SelectedItem as string;
-            var names = LocalForms.Strings(snapshot.Get("modules")).Prepend("全部模块").ToArray();
+            var names = LocalForms.Strings(snapshot.Get("modules")).Prepend(L("全部模块")).ToArray();
             modules.ItemsSource = names;
             modules.SelectedIndex = Math.Max(0, Array.IndexOf(names, previous));
         }
@@ -221,9 +221,9 @@ internal sealed partial class LogsPage : NativePage
         visible = lines.Where(l => (selected == "" || selected == l.Level)
             && (module == null || module == l.Module)
             && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Reverse().ToArray();
-        var summary = lines.Count == 0 ? "暂无日志" : visible.Length == 0 ? "没有匹配的日志" :
-            visible.Length == lines.Count ? $"{visible.Length} 条" : $"{visible.Length} / {lines.Count} 条";
-        count.Text = $"{(app ? "应用日志" : pause.IsChecked == true ? "已暂停" : "内核日志")} · {summary}";
+        var summary = lines.Count == 0 ? L("暂无日志") : visible.Length == 0 ? L("没有匹配的日志") :
+            visible.Length == lines.Count ? LF($"{visible.Length} 条") : LF($"{visible.Length} / {lines.Count} 条");
+        count.Text = $"{(app ? L("应用日志") : pause.IsChecked == true ? L("已暂停") : L("内核日志"))} · {summary}";
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;
         if (prior.SequenceEqual(visible)) return;
@@ -241,6 +241,6 @@ internal sealed partial class LogsPage : NativePage
 
     private static async Task Save(JsonElement result)
     {
-        if (result.Bool("saved")) await Notice("文件已导出", result.Str("path"));
+        if (result.Bool("saved")) await Notice(L("文件已导出"), result.Str("path"));
     }
 }

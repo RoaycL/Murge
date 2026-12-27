@@ -14,7 +14,7 @@ internal sealed partial class ProcessesPage : NativePage
 
     public ProcessesPage()
     {
-        groups = new ActiveConnections(true, "新增进程规则", AddRule);
+        groups = new ActiveConnections(true, L("新增进程规则"), AddRule);
         Body.Children.Add(groups.View);
     }
 
@@ -30,28 +30,28 @@ internal sealed partial class ProcessesPage : NativePage
     {
         static bool Valid(string value) => value.Length > 0 && value.IndexOfAny([',', '\r', '\n']) < 0;
         var options = new Dictionary<string, string>();
-        if (Valid(group.Path)) options.Add("完整路径", $"PROCESS-PATH,{group.Path}");
-        if (Valid(group.Name)) options.Add("进程名称", $"PROCESS-NAME,{group.Name}");
+        if (Valid(group.Path)) options.Add(L("完整路径"), $"PROCESS-PATH,{group.Path}");
+        if (Valid(group.Name)) options.Add(L("进程名称"), $"PROCESS-NAME,{group.Name}");
         if (options.Count == 0)
-            throw new InvalidOperationException("无法创建规则。进程名或路径为空，或包含逗号、换行符。");
+            throw new InvalidOperationException(L("无法创建规则。进程名或路径为空，或包含逗号、换行符。"));
         var targets = LocalStore.Targets(await Call("local:get-state"));
         if (!IsLoaded) return;
-        var match = LocalForms.Choice("匹配方式", options.Keys);
-        var route = LocalForms.Choice("目标策略", targets, "DIRECT");
+        var match = LocalForms.Choice(L("匹配方式"), options.Keys);
+        var route = LocalForms.Choice(L("目标策略"), targets, "DIRECT");
         var preview = Label("");
         void Preview() => preview.Text = $"{options[(string)match.SelectedItem]},{route.SelectedItem}";
         match.SelectionChanged += (_, _) => Preview();
         route.SelectionChanged += (_, _) => Preview();
         Preview();
         string warning = "";
-        if (!await LocalForms.Edit(this, "新增进程规则", "保存", async () =>
+        if (!await LocalForms.Edit(this, L("新增进程规则"), L("保存"), async () =>
         {
-            if (route.SelectedItem == null) throw new InvalidOperationException("请选择出站策略。");
+            if (route.SelectedItem == null) throw new InvalidOperationException(L("请选择出站策略。"));
             warning = await LocalRulesPage.SaveLine(default, preview.Text);
-        }, Label("新增规则将排在本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
+        }, Label(L("新增规则将排在本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。"), true),
             match, route, preview)) return;
         if (warning.Length != 0) await LocalStore.Feedback(warning);
-        else await Notice("本地规则已保存并回读确认", $"{preview.Text}\n可在“规则”中的“本地规则”查看、调整顺序或删除。");
+        else await Notice(L("本地规则已保存并回读确认"), LF($"{preview.Text}\n可在“规则”中的“本地规则”查看、调整顺序或删除。"));
     }
 }
 
@@ -64,7 +64,7 @@ internal sealed class ActiveConnections
     private readonly ComboBox order = new() { Width = Ui.Scale(132), FontSize = Ui.Scale(12) };
     private readonly ListView list = new() { MaxHeight = 410, SingleSelectionFollowsFocus = false };
     private readonly ContentControl command = new() { IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
-    private readonly TextBlock status = Label("正在检查内核状态…", true);
+    private readonly TextBlock status = Label(L("正在检查内核状态…"), true);
     private readonly StackPanel content;
     private readonly StackPanel overview;
     private readonly Panel tools;
@@ -81,16 +81,16 @@ internal sealed class ActiveConnections
     internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run)
     {
         this.byProcess = byProcess;
-        order.ItemsSource = new[] { "按流量排序", "按连接数排序", byProcess ? "按名称排序" : "按 IP 排序" };
+        order.ItemsSource = new[] { L("按流量排序"), L("按连接数排序"), byProcess ? L("按名称排序") : L("按 IP 排序") };
         order.SelectedIndex = byProcess ? 0 : 2;
-        search.PlaceholderText = byProcess ? "筛选进程名或路径" : "筛选来源地址";
+        search.PlaceholderText = byProcess ? L("筛选进程名或路径") : L("筛选来源地址");
         AutomationProperties.SetName(search, search.PlaceholderText);
-        AutomationProperties.SetName(order, byProcess ? "进程排序" : "设备排序");
-        AutomationProperties.SetName(list, byProcess ? "活跃进程" : "已连接设备");
+        AutomationProperties.SetName(order, byProcess ? L("进程排序") : L("设备排序"));
+        AutomationProperties.SetName(list, byProcess ? L("活跃进程") : L("已连接设备"));
         command.Content = ActionButton(action, async () =>
         {
-            var group = Selected ?? throw new InvalidOperationException(byProcess ? "请先选择一个进程。" : "请先选择一台设备。");
-            if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException("该设备当前没有活跃连接。");
+            var group = Selected ?? throw new InvalidOperationException(byProcess ? L("请先选择一个进程。") : L("请先选择一台设备。"));
+            if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException(L("该设备当前没有活跃连接。"));
             await run(group);
         });
         details = Card("", detail, command, history);
@@ -106,9 +106,9 @@ internal sealed class ActiveConnections
         content = Stack(search, list, details);
         content.Visibility = Visibility.Collapsed;
         status.FontSize = Ui.Scale(11);
-        overview = Stack(ActivityPage.Link("前往概览", "/overview"));
+        overview = Stack(ActivityPage.Link(L("前往概览"), "/overview"));
         View = Stack(status, overview, content);
-        var find = Dashboard.Quiet("筛选 (Ctrl+F)", () =>
+        var find = Dashboard.Quiet(L("筛选 (Ctrl+F)"), () =>
         {
             if (search.Visibility == Visibility.Visible)
             {
@@ -130,7 +130,7 @@ internal sealed class ActiveConnections
         tools = Row();
         if (byProcess)
         {
-            var link = Dashboard.Quiet("前往概览", () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950");
+            var link = Dashboard.Quiet(L("前往概览"), () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950");
             link.Content = AppIcons.Create("LayoutDashboard", 15);
             tools.Children.Add(link);
         }
@@ -172,10 +172,10 @@ internal sealed class ActiveConnections
         }).Select(group =>
         {
             var (name, path) = group.Key;
-            var title = name.Length == 0 ? (byProcess ? "未知进程" : "未知来源") : name;
+            var title = name.Length == 0 ? (byProcess ? L("未知进程") : L("未知来源")) : name;
             var meta = group.First().Get("metadata");
             var subtitle = describeAddress?.Invoke(name) ?? (path.Length > 0 ? path :
-                $"{meta.Str("network", "未知网络")} · {meta.Str("type", "连接")}");
+                $"{meta.Str("network", L("未知网络"))} · {meta.Str("type", L("连接"))}");
             return new Group(name, path, title, subtitle, group.ToArray(), group.Sum(c => c.Int("upload")), group.Sum(c => c.Int("download")));
         }).ToArray();
         Filter();
@@ -197,8 +197,8 @@ internal sealed class ActiveConnections
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
             _ => matches.OrderByDescending(g => g.Up + g.Down)
         }).ToArray();
-        status.Text = groups.Length == 0 ? "等待新的网络连接" : term.Length > 0 ?
-            $"匹配 {filtered.Length} / {groups.Length} 项" : $"{groups.Length} 个活动进程 · 点击查看详情";
+        status.Text = groups.Length == 0 ? L("等待新的网络连接") : term.Length > 0 ?
+            LF($"匹配 {filtered.Length} / {groups.Length} 项") : LF($"{groups.Length} 个活动进程 · 点击查看详情");
         status.Visibility = byProcess || term.Length > 0 || groups.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (retained != null && (retained.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
             || retained.Subtitle.Contains(term, StringComparison.OrdinalIgnoreCase))) filtered = filtered.Append(retained).ToArray();
@@ -281,8 +281,8 @@ internal sealed class ActiveConnections
         }
         cells.Name.Text = group.Title;
         cells.Subtitle.Text = group.Subtitle;
-        cells.Rate.Text = group.Items.Length == 0 ? "已结束" : TrafficHistory.Rate(byProcess, group.Name, group.Path);
-        cells.Total.Text = $"总计 {Format.Bytes(group.Up + group.Down)} · {group.Items.Length} 个连接";
+        cells.Rate.Text = group.Items.Length == 0 ? L("已结束") : TrafficHistory.Rate(byProcess, group.Name, group.Path);
+        cells.Total.Text = LF($"总计 {Format.Bytes(group.Up + group.Down)} · {group.Items.Length} 个连接");
         cells.Icon.Show(group.Path);
         var description = $"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}";
         ToolTipService.SetToolTip(item, description);
@@ -300,15 +300,15 @@ internal sealed class ActiveConnections
         {
             history.Text = "";
             detail.Text = search.Text.Trim().Length > 0
-                ? "没有匹配的连接，请更换筛选条件。"
-                : byProcess ? "应用通过内核联网后，活跃进程会显示在这里。" : "设备通过本机代理或网关联网后会显示在这里。";
+                ? L("没有匹配的连接，请更换筛选条件。")
+                : byProcess ? L("应用通过内核联网后，活跃进程会显示在这里。") : L("设备通过本机代理或网关联网后会显示在这里。");
             return;
         }
         history.Text = TrafficHistory.Describe(byProcess, group.Name, group.Path) +
-            "\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。";
+            L("\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。");
         if (group.Items.Length == 0)
         {
-            detail.Text = $"{group.Title}   ·   所有连接均已结束";
+            detail.Text = LF($"{group.Title}   ·   所有连接均已结束");
             return;
         }
         var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();
@@ -316,7 +316,7 @@ internal sealed class ActiveConnections
         var peers = metadata.Select(m => m.Str(byProcess ? "sourceIP" : "process")).Where(p => p.Length > 0).Distinct().Take(6);
         var hosts = metadata.Select(m => m.Str("host") is { Length: > 0 } host ? host : m.Str("destinationIP"))
             .Where(h => h.Length > 0).GroupBy(h => h).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
-        detail.Text = $"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}\n入站  {string.Join("、", types)}\n" +
-            $"{(byProcess ? "来源" : "进程")}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}";
+        detail.Text = LF($"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}\n入站  {string.Join("、", types)}\n") +
+            LF($"{(byProcess ? L("来源") : L("进程"))}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}");
     }
 }

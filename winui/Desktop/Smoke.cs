@@ -355,6 +355,31 @@ public sealed partial class MainWindow
                     }
                 }
             }
+            stage = "switch the running window to English and back without translating user content";
+            Smoke.Record(stage);
+            if (ResolveLanguage("system", 0x0404) != "zh-CN" || ResolveLanguage("system", 0x0407) != "en-US" ||
+                ResolveLanguage("en", 0x0804) != "en-US" || ResolveLanguage("zh-CN", 0x0409) != "zh-CN")
+                throw new InvalidOperationException("System language resolution failed.");
+            // Exercise the same navigation path as saving preferences, without changing the host's settings.
+            await NavigateAsync("general");
+            await ChangeLanguageAsync("en");
+            Surface.UpdateLayout();
+            if (Problem.IsOpen || Heading.Text != "General" || _items["rules"].Content is not "Rules" ||
+                !Descendants<TextBlock>(Host).Any(t => t.Text == "Interface, tray and notification language"))
+                throw new InvalidOperationException("General settings or navigation did not switch to English.");
+            await NavigateAsync("rules");
+            Surface.UpdateLayout();
+            if (Problem.IsOpen || Heading.Text != "Rules" || _page is not Views.RulesPage english ||
+                english.FindName("LocalAdd") is not Button { Content: "Add rule" } ||
+                english.FindName("LocalList") is not ListView englishList ||
+                !englishList.Items.OfType<Views.InlineRule>().Any(r => r.Line == prependedLine &&
+                    r.Caption.Contains($"Override · {overrideName}", StringComparison.Ordinal)))
+                throw new InvalidOperationException("English XAML, dynamic rule caption or original override name was lost.");
+            await ChangeLanguageAsync("zh-CN");
+            _timer.Stop();
+            if (Problem.IsOpen || Heading.Text != "规则" || _items["rules"].Content is not "规则" ||
+                _page is not Views.RulesPage chinese || chinese.FindName("LocalAdd") is not Button { Content: "添加规则" })
+                throw new InvalidOperationException("The current page did not switch back to Chinese.");
             Smoke.Record("ok");
         }
         catch (Exception error)

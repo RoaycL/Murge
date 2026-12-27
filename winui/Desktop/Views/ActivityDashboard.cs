@@ -70,7 +70,7 @@ internal sealed partial class ActivityPage
                 var item = (Button)panel.Children[i];
                 if (i == index) item.Background = Color("NavigationViewItemBackgroundSelected");
                 else item.ClearValue(Control.BackgroundProperty);
-                AutomationProperties.SetName(item, names[i] + (i == index ? "，已选中" : ""));
+                AutomationProperties.SetName(item, names[i] + (i == index ? L("，已选中") : ""));
             }
         }
         foreach (var name in names)
@@ -114,11 +114,11 @@ internal sealed partial class ActivityPage
             return new StackPanel { Spacing = 3, Children = { label, value } };
         }
 
-        cards.Add("latency", ("网络延迟", Summary(
-            Dashboard.Line(Caption("网络延迟"), Outline("网络诊断", TestLatency)),
+        cards.Add("latency", (L("网络延迟"), Summary(
+            Dashboard.Line(Caption(L("网络延迟")), Outline(L("网络诊断"), TestLatency)),
             Number(latency, Dashboard.Heading("ms")),
-            Breakdown(Detail(Caption("路由"), gateway), Detail(Caption("DNS"), dnsDelay), Detail(node, proxyDelay)))));
-        cards.Add("traffic", ("上传与下载", new Border { Child = Dashboard.Columns(upRate.View, downRate.View) }));
+            Breakdown(Detail(Caption(L("路由")), gateway), Detail(Caption("DNS"), dnsDelay), Detail(node, proxyDelay)))));
+        cards.Add("traffic", (L("上传与下载"), new Border { Child = Dashboard.Columns(upRate.View, downRate.View) }));
 
         Button LinkCount(string title, string route, TextBlock count)
         {
@@ -130,26 +130,26 @@ internal sealed partial class ActivityPage
             count.IsTextSelectionEnabled = false;
             button.Content = new StackPanel { Children = { count, Caption(title) } };
             count.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
-                AutomationProperties.SetName(button, $"查看{title}，共 {count.Text} 项"));
+                AutomationProperties.SetName(button, LF($"查看{title}，共 {count.Text} 项")));
             return button;
         }
-        var open = Link("查看连接", "/connections");
+        var open = Link(L("查看连接"), "/connections");
         open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         open.HorizontalAlignment = HorizontalAlignment.Stretch;
         open.Padding = new Thickness(0);
         connections.IsTextSelectionEnabled = false;
         connections.FontSize = Ui.Scale(34);
         connections.Style = StyleFor("BodyStrongTextBlockStyle");
-        open.Content = Dashboard.Line(Row(connections, Caption("查看连接")), AppIcons.Create("ChevronRight", 14));
+        open.Content = Dashboard.Line(Row(connections, Caption(L("查看连接"))), AppIcons.Create("ChevronRight", 14));
         connections.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
-            AutomationProperties.SetName(open, $"查看连接，共 {connections.Text} 条"));
-        cards.Add("connections", ("活动连接", Summary(Caption("活动连接"), open, Breakdown(
-            LinkCount("进程", "/processes", processes), LinkCount("设备", "/devices", devices), LinkCount("域名", "/connections", domains)))));
+            AutomationProperties.SetName(open, LF($"查看连接，共 {connections.Text} 条")));
+        cards.Add("connections", (L("活动连接"), Summary(Caption(L("活动连接")), open, Breakdown(
+            LinkCount(L("进程"), "/processes", processes), LinkCount(L("设备"), "/devices", devices), LinkCount(L("域名"), "/connections", domains)))));
 
-        var scope = Segments(["全部", "仅代理"], i => { proxyOnly = i != 0; ShowRanking(); });
+        var scope = Segments([L("全部"), L("仅代理")], i => { proxyOnly = i != 0; ShowRanking(); });
         scope.Width = 132;
         var graph = new Grid { Height = 66 };
-        AutomationProperties.SetName(graph, "最近下载速率");
+        AutomationProperties.SetName(graph, L("最近下载速率"));
         for (int i = 0; i < bars.Length; ++i)
         {
             var bar = new Border { Style = StyleFor("UsageBar"), Background = Color("DownloadBrush"), Height = 0, Width = 5 };
@@ -158,11 +158,11 @@ internal sealed partial class ActivityPage
             graph.Children.Add(bars[i] = bar);
         }
         period.HorizontalAlignment = HorizontalAlignment.Right;
-        var history = new StackPanel { Spacing = 3, Children = { graph, Dashboard.Line(Caption("最近"), period) } };
-        var tabs = Segments(["进程与设备", "域名", "策略"], i => { rank = i; ShowRanking(); });
+        var history = new StackPanel { Spacing = 3, Children = { graph, Dashboard.Line(Caption(L("最近")), period) } };
+        var tabs = Segments([L("进程与设备"), L("域名"), L("策略")], i => { rank = i; ShowRanking(); });
         top.Spacing = 6;
         top.MinHeight = 155;
-        cards.Add("top", ("流量排行", Card("", Dashboard.Line(Caption("流量"), scope), history, tabs, top)));
+        cards.Add("top", (L("流量排行"), Card("", Dashboard.Line(Caption(L("流量")), scope), history, tabs, top)));
 
         var split = new Grid { Height = 22, CornerRadius = new CornerRadius(6), Background = Color("ButtonBackground") };
         split.ColumnDefinitions.Add(directShare);
@@ -173,12 +173,12 @@ internal sealed partial class ActivityPage
         split.Children.Add(proxy);
         var summary = new StackPanel { Spacing = 3, Children =
         {
-            Dashboard.Line(Caption("DIRECT"), Caption("代理")),
+            Dashboard.Line(Caption("DIRECT"), Caption(L("代理"))),
             Dashboard.Line(directBytes, proxyBytes), split
         }};
-        var total = Summary(Dashboard.Line(Caption("总计"), Outline("查看历史", ShowUsage)), Number(totalBytes, unit), summary);
-        ToolTipService.SetToolTip(total, "本次打开活动页以来观测到的直连和代理流量。");
-        cards.Add("total", ("总计", total));
+        var total = Summary(Dashboard.Line(Caption(L("总计")), Outline(L("查看历史"), ShowUsage)), Number(totalBytes, unit), summary);
+        ToolTipService.SetToolTip(total, L("本次打开活动页以来观测到的直连和代理流量。"));
+        cards.Add("total", (L("总计"), total));
     }
 
     // Keep only active counters. Closed connections stay in the observed totals, not in memory.
@@ -225,9 +225,9 @@ internal sealed partial class ActivityPage
                 var before = group.GetValueOrDefault(name);
                 group[name] = (before.All + delta, before.Proxy + (direct ? 0 : delta), before.Proxied || !direct);
             }
-            Add(0, app.Length > 0 ? app : source.Length > 0 ? source : "未知进程");
-            Add(1, host.Length > 0 ? host : "未知目标");
-            Add(2, chain.LastOrDefault() ?? row.Str("rule", "未知策略"));
+            Add(0, app.Length > 0 ? app : source.Length > 0 ? source : L("未知进程"));
+            Add(1, host.Length > 0 ? host : L("未知目标"));
+            Add(2, chain.LastOrDefault() ?? row.Str("rule", L("未知策略")));
         }
         counters = next;
         foreach (var group in rankings)
@@ -238,7 +238,7 @@ internal sealed partial class ActivityPage
         processes.Text = apps.Count.ToString("N0");
         devices.Text = sources.Count.ToString("N0");
         domains.Text = hosts.Count.ToString("N0");
-        directCount.Text = $"直连 {directCountNow:N0} 条";
+        directCount.Text = LF($"直连 {directCountNow:N0} 条");
         var parts = Format.Bytes(observedDirect + observedProxy).Split(' ');
         totalBytes.Text = parts[0];
         unit.Text = parts.ElementAtOrDefault(1) ?? "";
@@ -255,7 +255,7 @@ internal sealed partial class ActivityPage
             .Select(row => (row.Key, Size: proxyOnly ? row.Value.Proxy : row.Value.All))
             .OrderByDescending(row => row.Size).Take(5).ToArray();
         top.Children.Clear();
-        if (ranked.Length == 0) top.Children.Add(Caption(proxyOnly ? "尚未观测到代理流量。" : "尚未观测到连接。"));
+        if (ranked.Length == 0) top.Children.Add(Caption(proxyOnly ? L("尚未观测到代理流量。") : L("尚未观测到连接。")));
         foreach (var row in ranked)
         {
             var name = new TextBlock { Text = row.Key, FontSize = Ui.Scale(12), TextTrimming = TextTrimming.CharacterEllipsis };

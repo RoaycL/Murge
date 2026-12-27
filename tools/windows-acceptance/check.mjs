@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
-import { bundleResources, root } from '../../scripts/tauri-package.mjs'
+import { bundleResources, root } from '../../scripts/windows-resources.mjs'
 
 const source = path => readFileSync(join(root, path), 'utf8')
 const manifest = path => JSON.parse(source(path))
@@ -16,21 +16,20 @@ function sourceChecks() {
   const pkg = manifest('package.json')
   const lock = manifest('package-lock.json').packages['']
   const brand = manifest('brand.config.json')
-  const app = manifest('src-tauri/tauri.conf.json')
+  const installer = source('winui/installer.nsi')
   const [major, minor] = process.versions.node.split('.').map(Number)
   const checks = {
     'node-version': (major === 20 && minor >= 19) || major > 22 || (major === 22 && minor >= 12),
     'npm-lock': lock.version === pkg.version && ['dependencies', 'devDependencies']
       .every(key => isDeepStrictEqual(pkg[key], lock[key])),
-    'release-version': /^version = "([^"]+)"/m.exec(source('src-tauri/Cargo.toml'))?.[1] === pkg.version &&
-      source('src-tauri/Cargo.lock').replaceAll('\r\n', '\n')
+    'release-version': /^version = "([^"]+)"/m.exec(source('desktop-core/Cargo.toml'))?.[1] === pkg.version &&
+      source('desktop-core/Cargo.lock').replaceAll('\r\n', '\n')
         .includes('\nname = "' + brand.executableName + '"\nversion = "' + pkg.version + '"\n'),
-    'app-identity': brand.appId === app.identifier && brand.executableName === app.mainBinaryName,
-    'per-machine': app.bundle.windows.nsis.installMode === 'perMachine',
-    'bridge-test': pkg.scripts['tauri:bridge'] === 'vitest run tests/tauri-bridge-runtime.test.ts' &&
-      existsSync(join(root, 'tests/tauri-bridge-runtime.test.ts')) &&
-      existsSync(join(root, 'src/renderer/src/platform/desktop-api.ts')) &&
-      !existsSync(join(root, 'src/renderer/src/platform/generated/desktop-api.ts'))
+    'app-identity': source('winui/package.mjs').includes('BUNDLEID: brand.appId') &&
+      source('winui/build.ps1').includes('brand.config.json'),
+    'per-machine': installer.includes('RequestExecutionLevel admin') && installer.includes('$PROGRAMFILES64'),
+    'bridge-test': existsSync(join(root, 'desktop-core/src/winui/tests.rs')) &&
+      existsSync(join(root, 'winui/Desktop/Core.cs'))
   }
   return Object.keys(checks).filter(key => !checks[key])
 }

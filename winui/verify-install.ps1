@@ -1,4 +1,6 @@
 #Requires -Version 7.4
+param([switch] $Upgrade)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -17,6 +19,10 @@ $root = Split-Path -Parent $PSScriptRoot
 $publish = Join-Path $root 'out/winui/x64'
 $brand = Get-Content -LiteralPath "$root/brand.config.json" -Raw | ConvertFrom-Json
 $template = Get-Content -LiteralPath "$publish/resources/tun-service/service-template.json" -Raw | ConvertFrom-Json
+$version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
+$registration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($brand.productName)"
+$notification = "HKLM:\Software\Classes\AppUserModelId\$($brand.appId)"
+$historical = @{}
 $install = Join-Path $env:ProgramFiles $brand.productName
 $desktop = Join-Path $install "$($brand.executableName).exe"
 $uninstall = Join-Path $install 'uninstall.exe'
@@ -32,7 +38,7 @@ if ((Get-Content -LiteralPath "$installer.sha256" -Raw).Trim() -ne "$hash  $($se
 }
 
 # The shared pre-install hook can take over a legacy installation too.
-$legacy = Select-String -LiteralPath "$root/src-tauri/nsis/hooks.nsh" -Pattern '^!define \w+_ELECTRON_GUID "([^"]+)"'
+$legacy = Select-String -LiteralPath "$root/desktop-core/nsis/hooks.nsh" -Pattern '^!define \w+_ELECTRON_GUID "([^"]+)"'
 $legacyId = $legacy.Matches[0].Groups[1].Value
 foreach ($hive in 'HKLM:\Software', 'HKLM:\Software\WOW6432Node', 'HKCU:\Software') {
     $apps = "$hive\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -40,7 +46,7 @@ foreach ($hive in 'HKLM:\Software', 'HKLM:\Software\WOW6432Node', 'HKCU:\Softwar
         if (Test-Path -LiteralPath $key) { throw "Existing product registration: $key" }
     }
 }
-foreach ($path in $install, $serviceRoot, "$env:APPDATA/$($brand.appId)", "$env:LOCALAPPDATA/$($brand.appId)",
+foreach ($path in $install, $serviceRoot, $notification, "$env:APPDATA/$($brand.appId)", "$env:LOCALAPPDATA/$($brand.appId)",
         "$env:APPDATA/$($brand.productName)", "$env:LOCALAPPDATA/Programs/$($brand.productName)") {
     if (Test-Path -LiteralPath $path) { throw "Existing product files: $path" }
 }
@@ -50,8 +56,9 @@ if ((Get-CimInstance Win32_Service -Filter $serviceFilter) -or
     throw 'An existing service, application process or startup task was detected.'
 }
 
-function Invoke-SilentSetup([string] $File) {
-    $process = Start-Process -FilePath $File -ArgumentList '/S' -PassThru
+function Invoke-SilentSetup([string] $File, [string] $Options = '/S') {
+    Write-Host "Running $(Split-Path -Leaf $File) $Options"
+    $process = Start-Process -FilePath $File -ArgumentList $Options -PassThru -Environment @{ GH_TOKEN = $null }
     try {
         if (!$process.WaitForExit(240000)) {
             $process.Kill($true)
@@ -63,9 +70,18 @@ function Invoke-SilentSetup([string] $File) {
     }
 }
 
-try {
-    Invoke-SilentSetup $installer
+function Assert-Installation([string] $ExpectedVersion, [switch] $WinUI) {
+    if (Get-Process -Name $brand.executableName -ErrorAction SilentlyContinue) {
+        throw "Silent setup of $ExpectedVersion unexpectedly started the desktop app."
+    }
+    $entry = Get-ItemProperty -LiteralPath $registration
+    if ($entry.DisplayVersion -ne $ExpectedVersion -or !$entry.UninstallString.Contains($uninstall, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Expected version $ExpectedVersion and the default uninstaller, found $($entry.DisplayVersion) at $($entry.UninstallString)."
+    }
     if (!(Test-Path -LiteralPath $uninstall -PathType Leaf)) { throw 'Missing uninstaller in the default installation directory.' }
+    if ($WinUI -and (Get-ItemPropertyValue -LiteralPath $notification -Name DisplayName) -ne $brand.productName) {
+        throw 'The notification identity was not registered for the desktop app.'
+    }
     $failure = "$install/resources/tun-service/install-failure.txt"
     if (Test-Path -LiteralPath $failure) { throw "Service installation failed: $(Get-Content -LiteralPath $failure -Raw)" }
     $service = Get-CimInstance Win32_Service -Filter $serviceFilter
@@ -75,10 +91,113 @@ try {
     }
     $config = Get-Content -LiteralPath "$serviceRoot/service/service-config.json" -Raw | ConvertFrom-Json
     if ($config.allowedClientPath -ne $desktop -or $config.allowedClientSha256 -ne (Get-FileHash -LiteralPath $desktop).Hash -or
-        (Get-FileHash -LiteralPath $serviceExe).Hash -ne (Get-FileHash -LiteralPath "$publish/resources/tun-service/tun-service.exe").Hash) {
+        (Get-FileHash -LiteralPath $serviceExe).Hash -ne (Get-FileHash -LiteralPath "$install/resources/tun-service/tun-service.exe").Hash) {
         throw 'The service binary or its pinned desktop client does not match this installation.'
     }
 
+    Write-Host "Verified version $ExpectedVersion, running service and desktop client pin."
+}
+
+function Remove-TestInstallation {
+    Invoke-SilentSetup $uninstall
+    # NSIS may finish from a temporary copy after the launcher exits.
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    while ((Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $uninstall) -or
+           (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $notification) -or
+           (Test-Path -LiteralPath $serviceRoot) -or
+           (Get-CimInstance Win32_Service -Filter $serviceFilter)) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Uninstall left application files or service state behind.' }
+        Start-Sleep -Seconds 1
+    }
+    if (Test-Path -LiteralPath $install) {
+        foreach ($file in Get-ChildItem -LiteralPath $install -File -Recurse -Force) {
+            if (!$historical.ContainsKey($file.FullName) -or
+                (Get-FileHash -LiteralPath $file.FullName).Hash -ne $historical[$file.FullName]) {
+                throw "Uninstall left an unexpected file: $($file.FullName)"
+            }
+            Write-Host "Preserved unchanged pre-upgrade resource: $($file.Name)"
+        }
+    }
+    Write-Host 'Verified silent uninstall and service removal.'
+}
+
+function New-UpgradeFixture {
+    # Write the previous release's actual on-disk format without starting its
+    # UI, polling subscriptions, or changing system proxy/TUN settings.
+    $data = Join-Path $env:APPDATA $brand.appId
+    $profiles = Join-Path $data 'profiles'
+    [void][IO.Directory]::CreateDirectory($profiles)
+    $id = [Guid]::NewGuid().ToString()
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $yaml = "mode: rule`nrules:`n  - MATCH,REJECT`n"
+    $meta = @{
+        id = $id; name = '升级验证'; source = @{ type = 'manual' }; active = $false
+        createdAt = $now; updatedAt = $now; size = [Text.Encoding]::UTF8.GetByteCount($yaml)
+    }
+    $fixtures = @{
+        "$data/app-settings.json" = '{"silentLaunch":false,"closeToTray":false,"autoCheckUpdate":false,"language":"en"}'
+        "$profiles/$id.yaml" = $yaml
+        "$profiles/$id.meta.json" = ($meta | ConvertTo-Json -Compress)
+        "$profiles/active.json" = $id
+    }
+    foreach ($file in $fixtures.Keys) {
+        [IO.File]::WriteAllText($file, $fixtures[$file])
+        Get-FileHash -LiteralPath $file
+    }
+}
+
+function Assert-UserData([object[]] $Files) {
+    foreach ($file in $Files) {
+        if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) {
+            throw "Installer changed user data: $($file.Path)"
+        }
+    }
+}
+
+function Get-ProxySnapshot {
+    Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' |
+        Select-Object -Property @('ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL') | ConvertTo-Json -Compress
+}
+
+if ($Upgrade) {
+    $asset = 'Murge_1.2.1_x64-setup.exe'
+    $previous = Join-Path $env:RUNNER_TEMP $asset
+    gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to download the published 1.2.1 installer.' }
+    if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne 'c3cf5cbb7f1fdadb149af69e884bd49b5eed589e30cf3b5788c3a381ca42da08') {
+        throw 'Published 1.2.1 installer checksum mismatch.'
+    }
+    $proxy = Get-ProxySnapshot
+}
+
+try {
+    if ($Upgrade) {
+        Invoke-SilentSetup $previous
+        Assert-Installation '1.2.1'
+        $oldHash = (Get-FileHash -LiteralPath $desktop).Hash
+        $saved = @(New-UpgradeFixture)
+        # Only an unchanged historical resource absent from this payload may
+        # remain. New files, executables, scripts and DLLs must always be gone.
+        foreach ($file in Get-ChildItem -LiteralPath "$install/resources" -File -Recurse -Force) {
+            $relative = [IO.Path]::GetRelativePath($install, $file.FullName)
+            if ($file.Extension -in '.zip', '.json', '.dat', '.mmdb', '.metadb', '.txt', '.md', '.png', '.yaml' -and
+                !(Test-Path -LiteralPath (Join-Path $publish $relative))) {
+                $historical[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
+            }
+        }
+        # A full uninstall/reinstall can look like a successful update. The
+        # service state marker distinguishes that path from an in-place update.
+        $marker = "$serviceRoot/state/upgrade-probe.txt"
+        [IO.File]::WriteAllText($marker, $oldHash)
+        Invoke-SilentSetup $installer '/S /UPDATE'
+        Assert-UserData $saved
+        if ([IO.File]::ReadAllText($marker) -ne $oldHash -or (Get-FileHash -LiteralPath $desktop).Hash -eq $oldHash) {
+            throw 'In-place update lost service state or kept the old desktop binary.'
+        }
+    } else {
+        Invoke-SilentSetup $installer
+    }
+    Assert-Installation $version -WinUI
     $files = @(Get-ChildItem -LiteralPath $publish -Recurse -Force -File)
     foreach ($source in $files) {
         $relative = [IO.Path]::GetRelativePath($publish, $source.FullName)
@@ -88,21 +207,26 @@ try {
         }
     }
     Write-Host "Verified the running service and $($files.Count) installed files."
-    & "$PSScriptRoot/smoke.ps1" -HostOnly -DesktopPath $desktop -EvidenceDirectory "$env:RUNNER_TEMP/host-evidence"
-} finally {
-    if (Test-Path -LiteralPath $uninstall -PathType Leaf) {
-        Invoke-SilentSetup $uninstall
-        # NSIS may finish from a temporary copy after the launcher exits.
-        $deadline = [DateTime]::UtcNow.AddSeconds(90)
-        while ((Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $uninstall) -or
-               (Test-Path -LiteralPath "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($brand.productName)") -or
-               (Test-Path -LiteralPath $serviceRoot) -or (Get-CimInstance Win32_Service -Filter $serviceFilter)) {
-            if ([DateTime]::UtcNow -ge $deadline) { throw 'Uninstall left application files or service state behind.' }
-            Start-Sleep -Seconds 1
+    if ($Upgrade) {
+        # Supported rollback: remove the new runtime before reinstalling the
+        # pinned release, so side-by-side WinUI DLLs cannot mask a failed revert.
+        Remove-TestInstallation
+        Assert-UserData $saved
+        $historical.Clear()
+        Invoke-SilentSetup $previous
+        Assert-Installation '1.2.1'
+        Assert-UserData $saved
+        if ((Get-FileHash -LiteralPath $desktop).Hash -ne $oldHash -or (Test-Path -LiteralPath "$install/desktop_core.dll")) {
+            throw 'Rollback did not restore the original desktop payload.'
         }
-        if ((Test-Path -LiteralPath $install) -and (Get-ChildItem -LiteralPath $install -File -Recurse -Force)) {
-            throw 'Uninstall left files in the installation directory.'
-        }
-        Write-Host 'Verified silent uninstall and service removal.'
+    } else {
+        & "$PSScriptRoot/smoke.ps1" -HostOnly -DesktopPath $desktop -EvidenceDirectory "$env:RUNNER_TEMP/host-evidence"
     }
+} finally {
+    if (Test-Path -LiteralPath $uninstall -PathType Leaf) { Remove-TestInstallation }
+    if ($Upgrade -and (Get-ProxySnapshot) -cne $proxy) { throw 'System proxy settings changed during upgrade or rollback.' }
+}
+if ($Upgrade) {
+    Assert-UserData $saved
+    Write-Host "Verified 1.2.1 -> $version in-place upgrade, rollback to 1.2.1 and user data retention."
 }

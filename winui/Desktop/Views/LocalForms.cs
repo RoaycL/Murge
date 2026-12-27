@@ -37,7 +37,7 @@ internal static class LocalForms
 
     internal static string Required(string text, string field)
     {
-        if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException($"请填写{field}。");
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException(LF($"请填写{field}。"));
         return text.Trim();
     }
 
@@ -104,10 +104,10 @@ internal static class LocalForms
 
     // A bounded ListView keeps large provider and local-rule collections virtualized.
     internal static UIElement Browse<T>(IEnumerable<T> source, string hint, Func<T, string> caption,
-        Func<T, UIElement> details, string empty = "暂无记录")
+        Func<T, UIElement> details, string? empty = null)
     {
         var rows = source.Select(item => (Item: item, Caption: caption(item))).ToArray();
-        if (rows.Length == 0) return Label(empty, true);
+        if (rows.Length == 0) return Label(empty ?? L("暂无记录"), true);
         var search = new TextBox { PlaceholderText = hint };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, hint);
         var list = new ListView { MaxHeight = 245, SelectionMode = ListViewSelectionMode.Single };
@@ -129,7 +129,7 @@ internal static class LocalForms
             var key = search.Text.Trim();
             filtered = rows.Where(r => r.Caption.Contains(key, StringComparison.OrdinalIgnoreCase)).ToArray();
             list.ItemsSource = filtered.Select(r => r.Caption).ToArray();
-            if (filtered.Length == 0) panel.Content = Label("没有匹配的项目", true);
+            if (filtered.Length == 0) panel.Content = Label(L("没有匹配的项目"), true);
             else list.SelectedIndex = 0;
         }
         search.TextChanged += (_, _) => FilterRows();
@@ -149,7 +149,7 @@ internal static class LocalStore
     {
         for (int i = 0; i < items.Count; i++)
             if (items[i]?["id"]?.ToString() == id) return i;
-        throw new InvalidOperationException("项目已不存在，请刷新后重试。");
+        throw new InvalidOperationException(L("项目已不存在，请刷新后重试。"));
     }
 
     // local:save replaces the entire document. Start every mutation with a fresh
@@ -162,7 +162,7 @@ internal static class LocalStore
         {
             var before = await Call("local:get-state");
             if (activeProfile != null && before.Get("profile").Str("id") != activeProfile)
-                throw new InvalidOperationException("使用中的配置已更改，请刷新后重试。");
+                throw new InvalidOperationException(L("使用中的配置已更改，请刷新后重试。"));
             var settings = Object(before.Get("settings"));
             change(settings);
             var saved = await Call("local:save", settings);
@@ -173,11 +173,11 @@ internal static class LocalStore
                 var read = await Call("local:get-state");
                 if (!JsonNode.DeepEquals(Object(saved.Get("settings")), Object(read.Get("settings"))) ||
                     (verify != null && !verify(warning.Length > 0 ? saved : read)))
-                    return "已提交，但回读结果与预期不符。请刷新后核对。\n" + warning;
+                    return L("已提交，但回读结果与预期不符。请刷新后核对。\n") + warning;
             }
             catch (Exception error)
             {
-                return $"已提交，但回读失败。请刷新后核对。\n{error.Message}\n{warning}";
+                return LF($"已提交，但回读失败。请刷新后核对。\n{error.Message}\n{warning}");
             }
             return warning;
         }
@@ -185,7 +185,7 @@ internal static class LocalStore
     }
 
     internal static Task Feedback(string warning) => warning.Length == 0
-        ? Task.CompletedTask : Notice("请核对保存结果", warning);
+        ? Task.CompletedTask : Notice(L("请核对保存结果"), warning);
 
     internal static string[] Targets(JsonElement state) => LocalForms.Strings(state.Get("targets"))
         .Except(LocalForms.Strings(state.Get("managedProxies")), StringComparer.Ordinal)

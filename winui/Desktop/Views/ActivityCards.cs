@@ -91,7 +91,7 @@ internal sealed partial class ActivityPage
     private readonly Queue<(double Up, double Down)> samples = new();
     private readonly TextBlock events = Label("");
     private readonly TextBlock delays = Label("");
-    private readonly CheckBox warnings = new() { Content = "仅警告和错误" };
+    private readonly CheckBox warnings = new() { Content = L("仅警告和错误") };
     private readonly Dictionary<string, (string Title, Border View)> cards = [];
     private string[] order = [];
     private JsonElement[] entries = [];
@@ -142,7 +142,7 @@ internal sealed partial class ActivityPage
                 Style = StyleFor("PanelCard"), Padding = new Thickness(0), MinHeight = 184,
                 Child = content
             };
-            AutomationProperties.SetName(Plot, title + "速率趋势");
+            AutomationProperties.SetName(Plot, LF($"{title}速率趋势"));
         }
 
         internal void Update(string rate, long bytes)
@@ -152,7 +152,7 @@ internal sealed partial class ActivityPage
             value.FontSize = Ui.Scale(parts[0].Length > 5 ? 23 : 32);
             unit.Text = parts.Length == 2 ? parts[1] : "";
             unit.Visibility = parts.Length == 2 ? Visibility.Visible : Visibility.Collapsed;
-            Total.Text = $"累计{caption} {Format.Bytes(bytes)}";
+            Total.Text = LF($"累计{caption} {Format.Bytes(bytes)}");
         }
 
         internal void Draw(double[] series)
@@ -163,7 +163,7 @@ internal sealed partial class ActivityPage
             var scale = Math.Pow(2, Math.Ceiling(Math.Log2(Math.Max(1024, max * 1.15))));
             peak.Text = Format.Bytes((long)scale) + "/s";
             middle.Text = Format.Bytes((long)(scale / 2)) + "/s";
-            ToolTipService.SetToolTip(View, series.Length == 0 ? "正在采样…" : $"峰值 {Format.Bytes((long)max)}/s");
+            ToolTipService.SetToolTip(View, series.Length == 0 ? L("正在采样…") : LF($"峰值 {Format.Bytes((long)max)}/s"));
             area.Visibility = line.Visibility = series.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             var path = new PointCollection();
             var fill = new PointCollection { new Point(0, height) };
@@ -190,7 +190,7 @@ internal sealed partial class ActivityPage
         var max = Math.Max(1, recent.Select(row => row.Down).DefaultIfEmpty().Max());
         for (int i = 0; i < bars.Length; ++i)
             bars[i].Height = i < recent.Length ? Math.Max(3, 66 * recent[i].Down / max) : 0;
-        period.Text = recent.Length == 0 ? "正在采样…" : $"{recent.Length} 次采样";
+        period.Text = recent.Length == 0 ? L("正在采样…") : LF($"{recent.Length} 次采样");
     }
 
     private static string CardFile => System.IO.Path.Combine(Ui.DataDirectory, "activity-layout.txt");
@@ -208,9 +208,9 @@ internal sealed partial class ActivityPage
         };
         warnings.Checked += (_, _) => ShowEvents();
         warnings.Unchecked += (_, _) => ShowEvents();
-        AddCard("delays", "节点延迟", Link("前往策略", "/policies"),
-            Label("按最近一次测速结果排序", true), delays);
-        AddCard("events", "应用事件", Link("全部日志", "/logs"), warnings, events);
+        AddCard("delays", L("节点延迟"), Link(L("前往策略"), "/policies"),
+            Label(L("按最近一次测速结果排序"), true), delays);
+        AddCard("events", L("应用事件"), Link(L("全部日志"), "/logs"), warnings, events);
         var saved = new List<string>();
         try
         {
@@ -224,7 +224,7 @@ internal sealed partial class ActivityPage
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Ui.Window.Report(ex, "读取卡片布局失败");
+            Ui.Window.Report(ex, L("读取卡片布局失败"));
         }
         saved.AddRange(cards.Keys.Where(key => !saved.Any(x => x.TrimStart('-') == key)).ToArray());
         ApplyCards(saved.All(x => x.StartsWith('-')) ? cards.Keys.ToArray() : saved.ToArray());
@@ -267,10 +267,10 @@ internal sealed partial class ActivityPage
     {
         var items = order.ToList();
         var list = new ListView { MaxHeight = 240 };
-        AutomationProperties.SetName(list, "活动卡片顺序与显示状态");
+        AutomationProperties.SetName(list, L("活动卡片顺序与显示状态"));
         void Display(int selected)
         {
-            list.ItemsSource = items.Select(id => $"{(id.StartsWith('-') ? "隐藏" : "显示")}    {cards[id.TrimStart('-')].Title}").ToArray();
+            list.ItemsSource = items.Select(id => $"{(id.StartsWith('-') ? L("隐藏") : L("显示"))}    {cards[id.TrimStart('-')].Title}").ToArray();
             list.SelectedIndex = selected;
         }
         Button Edit(string title, int move)
@@ -280,7 +280,7 @@ internal sealed partial class ActivityPage
             {
                 var index = list.SelectedIndex;
                 button.IsEnabled = index >= 0 && index + move >= 0 && index + move < items.Count;
-                if (move == 0 && index >= 0) button.Content = items[index].StartsWith('-') ? "显示" : "隐藏";
+                if (move == 0 && index >= 0) button.Content = items[index].StartsWith('-') ? L("显示") : L("隐藏");
             };
             button.Click += (_, _) =>
             {
@@ -293,16 +293,16 @@ internal sealed partial class ActivityPage
             };
             return button;
         }
-        var controls = Row(Edit("上移", -1), Edit("下移", 1), Edit("显示或隐藏", 0), ActionButton("重置", () =>
+        var controls = Row(Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
         {
             items = cards.Keys.ToList();
             Display(0);
             return Task.CompletedTask;
         }));
         Display(0);
-        if (!await LocalForms.Edit(this, "排列活动卡片", "保存", () =>
+        if (!await LocalForms.Edit(this, L("排列活动卡片"), L("保存"), () =>
         {
-            if (items.All(id => id.StartsWith('-'))) throw new InvalidOperationException("请至少显示一张卡片。");
+            if (items.All(id => id.StartsWith('-'))) throw new InvalidOperationException(L("请至少显示一张卡片。"));
             Directory.CreateDirectory(Ui.DataDirectory);
             var temp = CardFile + ".tmp";
             try
@@ -323,7 +323,7 @@ internal sealed partial class ActivityPage
             ? row.Str("level") is "warning" or "error" : row.Str("level") != "debug")
             .TakeLast(3).Reverse().Select(row =>
                 $"{row.Str("time")}   ·   {row.Str("module")}   ·   {row.Str("level")}\n{row.Str("message")}").ToArray();
-        events.Text = lines.Length == 0 ? "暂无匹配事件。" : string.Join("\n\n", lines);
+        events.Text = lines.Length == 0 ? L("暂无匹配事件。") : string.Join("\n\n", lines);
     }
 
     private async Task RefreshCards(CancellationToken token)
@@ -339,7 +339,7 @@ internal sealed partial class ActivityPage
                 entries = logs.Get("entries").Rows().TakeLast(300).ToArray();
                 ShowEvents();
             }
-            catch (Exception error) when (!token.IsCancellationRequested) { events.Text = $"读取事件失败。{error.Message}"; }
+            catch (Exception error) when (!token.IsCancellationRequested) { events.Text = LF($"读取事件失败。{error.Message}"); }
         }
         if (!order.Contains("delays")) return;
         try
@@ -351,8 +351,8 @@ internal sealed partial class ActivityPage
                 .Select(p => (p.Name, Delay: p.Value.Get("history").Rows().LastOrDefault().Int("delay")))
                 .Where(row => row.Delay > 0).OrderBy(row => row.Delay).Take(8)
                 .Select(row => $"{row.Delay} ms    {row.Name}").ToArray();
-            delays.Text = nodes.Length == 0 ? "暂无有效延迟记录，可在策略页测速。" : string.Join("\n", nodes);
+            delays.Text = nodes.Length == 0 ? L("暂无有效延迟记录，可在策略页测速。") : string.Join("\n", nodes);
         }
-        catch (Exception error) when (!token.IsCancellationRequested) { delays.Text = $"读取延迟失败。{error.Message}"; }
+        catch (Exception error) when (!token.IsCancellationRequested) { delays.Text = LF($"读取延迟失败。{error.Message}"); }
     }
 }

@@ -2,7 +2,7 @@
     x:Class="Client.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid x:Name="Surface" Language="zh-CN">
+    <Grid x:Name="Surface">
         <NavigationView x:Name="Navigation" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                         PaneDisplayMode="Auto" ExpandedModeThresholdWidth="832" OpenPaneLength="191"
                         IsTitleBarAutoPaddingEnabled="False" Background="Transparent"
@@ -27,8 +27,7 @@
                         Background="{ThemeResource ContentPanelBrush}" BorderBrush="{ThemeResource ContentEdgeBrush}" />
                 <Button x:Name="Back" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" Click="BackClicked"
                     Height="32" Width="32" CornerRadius="16" Padding="0" Background="{ThemeResource DesktopPopoverBrush}"
-                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                    AutomationProperties.Name="返回" ToolTipService.ToolTip="返回 (Alt+←)">
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                     <Button.KeyboardAccelerators>
                         <KeyboardAccelerator Key="Left" Modifiers="Menu" />
                     </Button.KeyboardAccelerators>
@@ -59,8 +58,7 @@
                         </Grid>
                         <Border x:Name="HeaderAccessory" Grid.Column="2" VerticalAlignment="Center" />
                         <ProgressRing Grid.Column="1" Width="18" Height="18" x:Name="Progress" IsActive="False"/>
-                        <Button x:Name="Reload" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Click="ReloadClicked"
-                                AutomationProperties.Name="刷新当前页面">
+                        <Button x:Name="Reload" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Click="ReloadClicked">
                             <BitmapIcon UriSource="ms-appx:///Assets/Icons/RotateCw.png" Width="16" Height="16"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </Button>

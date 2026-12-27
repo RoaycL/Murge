@@ -1,4 +1,5 @@
 <Page
+    xmlns:lang="using:Client"
     x:Class="Client.Views.ConnectionsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -34,7 +35,7 @@
                 <Border x:Name="Details" Style="{StaticResource PanelCard}" Background="{ThemeResource DesktopPopoverBrush}"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                         Padding="20,28,10,20" Margin="0,12,12,12" CornerRadius="19"
-                        TabFocusNavigation="Cycle" AutomationProperties.Name="连接详情">
+                        TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='连接详情'}">
                     <Grid RowSpacing="18">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -46,34 +47,34 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4">
-                                <TextBlock Text="连接详情" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="20" FontWeight="Bold" />
+                                <TextBlock Text="{lang:Local Text='连接详情'}" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="20" FontWeight="Bold" />
                                 <TextBlock Text="{Binding Subtitle}" ToolTipService.ToolTip="{Binding Subtitle}"
                                            Style="{StaticResource ColumnLabel}" FontSize="11" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <Button x:Name="Dismiss" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="CollapseClicked"
                                     Width="32" Height="32" Padding="0" CornerRadius="7" VerticalAlignment="Top"
                                     Background="{ThemeResource ButtonBackground}"
-                                    AutomationProperties.Name="收起详情" ToolTipService.ToolTip="收起详情 (Esc)" />
+                                    AutomationProperties.Name="{lang:Local Text='收起详情'}" ToolTipService.ToolTip="{lang:Local Text='收起详情 (Esc)'}" />
                         </Grid>
                         <ScrollViewer x:Name="DetailScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="0,0,12,0" Spacing="20">
                                 <Border Style="{StaticResource SheetCard}">
                                     <StackPanel Spacing="10">
-                                        <TextBlock Text="为什么走这条线路" FontSize="16" FontWeight="Bold" />
-                                        <TextBlock Text="以下是该连接建立时由内核记录的路径。切换节点不会改写已有连接。"
+                                        <TextBlock Text="{lang:Local Text='为什么走这条线路'}" FontSize="16" FontWeight="Bold" />
+                                        <TextBlock Text="{lang:Local Text='以下是该连接建立时由内核记录的路径。切换节点不会改写已有连接。'}"
                                                    Style="{StaticResource SheetCaption}" />
                                         <StackPanel Spacing="8">
                                             <StackPanel Spacing="4">
-                                                <TextBlock Style="{StaticResource SheetCaption}" Text="目标" />
+                                                <TextBlock Style="{StaticResource SheetCaption}" Text="{lang:Local Text='目标'}" />
                                                 <TextBlock Text="{Binding Host}" Style="{StaticResource DetailValue}" />
                                             </StackPanel>
                                             <StackPanel Spacing="4">
-                                                <TextBlock Style="{StaticResource SheetCaption}" Text="命中规则" />
+                                                <TextBlock Style="{StaticResource SheetCaption}" Text="{lang:Local Text='命中规则'}" />
                                                 <TextBlock Text="{Binding Rule}" Style="{StaticResource DetailValue}" />
                                             </StackPanel>
                                             <StackPanel Spacing="4">
-                                                <TextBlock Style="{StaticResource SheetCaption}" Text="实际策略链" />
+                                                <TextBlock Style="{StaticResource SheetCaption}" Text="{lang:Local Text='实际策略链'}" />
                                                 <TextBlock Text="{Binding Chain}" Style="{StaticResource DetailValue}" />
                                             </StackPanel>
                                         </StackPanel>
@@ -98,16 +99,16 @@
                                                 <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" />
                                             </Grid.RowDefinitions>
-                                            <TextBlock Style="{StaticResource ColumnLabel}" Text="进程与网络" />
+                                            <TextBlock Style="{StaticResource ColumnLabel}" Text="{lang:Local Text='进程与网络'}" />
                                             <TextBlock Grid.Column="1" Text="{Binding ProcessInfo}" Style="{StaticResource DetailValue}" />
-                                            <TextBlock Grid.Row="1" Text="地址" Style="{StaticResource ColumnLabel}" />
+                                            <TextBlock Grid.Row="1" Text="{lang:Local Text='地址'}" Style="{StaticResource ColumnLabel}" />
                                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Address}" Style="{StaticResource DetailValue}" />
-                                            <TextBlock Grid.Row="2" Text="上传与下载" Style="{StaticResource ColumnLabel}" />
+                                            <TextBlock Grid.Row="2" Text="{lang:Local Text='上传与下载'}" Style="{StaticResource ColumnLabel}" />
                                             <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Traffic}" Style="{StaticResource DetailValue}" />
-                                            <TextBlock Grid.Row="3" Text="开始时间" Style="{StaticResource ColumnLabel}" />
+                                            <TextBlock Grid.Row="3" Text="{lang:Local Text='开始时间'}" Style="{StaticResource ColumnLabel}" />
                                             <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Start}" Style="{StaticResource DetailValue}" />
                                         </Grid>
-                                        <Button x:Name="CloseConnection" Content="关闭连接" Click="CloseClicked"
+                                        <Button x:Name="CloseConnection" Content="{lang:Local Text='关闭连接'}" Click="CloseClicked"
                                                 Visibility="{Binding CloseVisibility}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
                                     </StackPanel>
                                 </Border>
@@ -129,10 +130,10 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <SelectorBar x:Name="Mode" HorizontalAlignment="Left" AutomationProperties.Name="连接状态">
+                <SelectorBar x:Name="Mode" HorizontalAlignment="Left" AutomationProperties.Name="{lang:Local Text='连接状态'}">
                     <SelectorBar.Items>
-                        <SelectorBarItem x:Name="Active" Text="活动中  —" Margin="0,0,16,0" />
-                        <SelectorBarItem x:Name="Closed" Text="已关闭  —" ToolTipService.ToolTip="最近关闭的 500 条连接" />
+                        <SelectorBarItem x:Name="Active" Text="{lang:Local Text='活动中  —'}" Margin="0,0,16,0" />
+                        <SelectorBarItem x:Name="Closed" Text="{lang:Local Text='已关闭  —'}" ToolTipService.ToolTip="{lang:Local Text='最近关闭的 500 条连接'}" />
                     </SelectorBar.Items>
                 </SelectorBar>
                 <TextBlock x:Name="CountLabel" Grid.Column="1" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
@@ -147,23 +148,23 @@
                     </Grid.ColumnDefinitions>
                     <Grid>
                         <TextBox x:Name="Filter" Padding="34,5,10,6" VerticalAlignment="Center"
-                                 PlaceholderText="进程、域名、IP 或策略" AutomationProperties.Name="搜索连接" />
+                                 PlaceholderText="{lang:Local Text='进程、域名、IP 或策略'}" AutomationProperties.Name="{lang:Local Text='搜索连接'}" />
                         <BitmapIcon UriSource="ms-appx:///Assets/Icons/Search.png" Width="15" Height="15" HorizontalAlignment="Left" Margin="12,0,0,0"
                                   IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
-                    <ComboBox x:Name="Order" Grid.Column="1" Width="132" AutomationProperties.Name="连接排序" />
+                    <ComboBox x:Name="Order" Grid.Column="1" Width="132" AutomationProperties.Name="{lang:Local Text='连接排序'}" />
                     <Button x:Name="BulkClose" Grid.Column="2" Click="BulkClicked" IsEnabled="False"
                             Foreground="{ThemeResource SystemFillColorCriticalBrush}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <BitmapIcon UriSource="ms-appx:///Assets/Icons/X.png" Width="14" Height="14" />
-                            <TextBlock x:Name="CloseLabel" Text="关闭全部" />
+                            <TextBlock x:Name="CloseLabel" Text="{lang:Local Text='关闭全部'}" />
                         </StackPanel>
                     </Button>
                 </Grid>
                 <InfoBar x:Name="ActionError" Severity="Error" IsOpen="False" />
             </StackPanel>
             <ListView x:Name="ConnectionList" Grid.Row="2" SelectionMode="Single" SelectionChanged="SelectionChanged"
-                      AutomationProperties.Name="连接列表" SingleSelectionFollowsFocus="False">
+                      AutomationProperties.Name="{lang:Local Text='连接列表'}" SingleSelectionFollowsFocus="False">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -225,7 +226,7 @@
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <Button Grid.Column="4" Style="{StaticResource SubtleButtonStyle}" Width="28" Height="28"
                                         Padding="0" VerticalAlignment="Top" Margin="0,2,0,0" Visibility="{Binding CloseVisibility}" Click="CloseClicked"
-                                        IsEnabled="{Binding CanClose}" ToolTipService.ToolTip="关闭连接"
+                                        IsEnabled="{Binding CanClose}" ToolTipService.ToolTip="{lang:Local Text='关闭连接'}"
                                         AutomationProperties.Name="{Binding CloseDescription}">
                                     <BitmapIcon UriSource="ms-appx:///Assets/Icons/X.png" Width="17" Height="17"
                                                 Foreground="{ThemeResource SystemFillColorCriticalBrush}" />

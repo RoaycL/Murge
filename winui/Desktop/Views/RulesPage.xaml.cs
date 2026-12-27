@@ -16,7 +16,7 @@ namespace Client.Views;
 public sealed record InlineRule(JsonElement Source, int? Position, bool Skipped = false)
 {
     public bool IsOverride => Source.Str("kind") == "override";
-    public string SourceName => IsOverride ? Source.Str("name", "覆写") : "本地";
+    public string SourceName => IsOverride ? Source.Str("name", L("覆写")) : L("本地");
     public string Line => Source.Str("rule");
     public bool Enabled => IsOverride || Source.Bool("enabled");
     public bool AfterMatch { get; init; }
@@ -26,20 +26,20 @@ public sealed record InlineRule(JsonElement Source, int? Position, bool Skipped 
     public bool CanMoveUp => UpId != null;
     public bool CanMoveDown => DownId != null;
     public string Explanation => CoveredBy == null ? Caption :
-        $"{Caption}\n第 {CoveredBy.Index} 条 {CoveredBy.Type} {CoveredBy.Payload} → {CoveredBy.Proxy} 已覆盖此域名范围。";
+        LF($"{Caption}\n第 {CoveredBy.Index} 条 {CoveredBy.Type} {CoveredBy.Payload} → {CoveredBy.Proxy} 已覆盖此域名范围。");
     public string Caption
     {
         get
         {
-            string label = IsOverride ? $"覆写 · {SourceName}" : SourceName;
-            if (Source.Str("editId").Length > 0) label += " · 已修改";
+            string label = IsOverride ? LF($"覆写 · {SourceName}") : SourceName;
+            if (Source.Str("editId").Length > 0) label += L(" · 已修改");
             if (Position.HasValue)
             {
-                string hint = AfterMatch ? " · 排在 MATCH 之后" :
-                    CoveredBy != null ? $" · 已被 #{CoveredBy.Index} 覆盖 · {CoveredBy.Proxy}" : "";
+                string hint = AfterMatch ? L(" · 排在 MATCH 之后") :
+                    CoveredBy != null ? LF($" · 已被 #{CoveredBy.Index} 覆盖 · {CoveredBy.Proxy}") : "";
                 return $"#{Position}  {label}{hint}";
             }
-            return label + " · " + (!Enabled ? "已停用" : Skipped ? "策略不可用，已跳过" : "内核未确认");
+            return label + " · " + (!Enabled ? L("已停用") : Skipped ? L("策略不可用，已跳过") : L("内核未确认"));
         }
     }
     public double LineOpacity => Enabled && !Skipped ? 1 : 0.5;
@@ -64,20 +64,20 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private readonly TextBox Filter = new()
     {
         Width = 245, MinHeight = 28, CornerRadius = new CornerRadius(13),
-        Padding = new Thickness(12, 3, 10, 4), PlaceholderText = "搜索规则", FontSize = 13,
+        Padding = new Thickness(12, 3, 10, 4), PlaceholderText = L("搜索规则"), FontSize = 13,
         IsSpellCheckEnabled = false
     };
     private readonly HashSet<Button> _actions = [];
     private LocalRulesPage.RuntimeSources? _sources;
     private bool _editing;
-    private static readonly string[] Columns = ["ID", "类型", "值", "策略", "使用计数"];
+    private readonly string[] Columns = ["ID", L("类型"), L("值"), L("策略"), L("使用计数")];
     private readonly SolidColorBrush _localTint = new(Windows.UI.Color.FromArgb(36, 21, 135, 248));
     private readonly SolidColorBrush _editedTint = new(Windows.UI.Color.FromArgb(255, 231, 154, 53));
 
     public RulesPage()
     {
         InitializeComponent();
-        AutomationProperties.SetName(Filter, "搜索规则");
+        AutomationProperties.SetName(Filter, L("搜索规则"));
         Loaded += (_, _) =>
         {
             Ui.Window.SetHeaderAccessory(Filter);
@@ -114,7 +114,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             if (i >= Columns.Length) continue;
             var direction = i != column ? "" : _descending ? " ↓" : " ↑";
             button.Content = Columns[i] + direction;
-            AutomationProperties.SetName(button, Columns[i] + (i != column ? "" : _descending ? "，降序" : "，升序"));
+            AutomationProperties.SetName(button, Columns[i] + (i != column ? "" : _descending ? L("，降序") : L("，升序")));
         }
         ApplyFilter();
         if (_visible.Count > 0) RuleList.ScrollIntoView(_visible[0]);
@@ -180,8 +180,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         button.Visibility = origin == Origin.Fixed ? Visibility.Collapsed : Visibility.Visible;
         button.Content = origin switch
         {
-            Origin.Managed => "自动", Origin.Local or Origin.Tailnet => "本地", Origin.Edited => "已修改",
-            Origin.Override => "覆写", Origin.Unconfirmed => "待核对", _ => "修改"
+            Origin.Managed => L("自动"), Origin.Local or Origin.Tailnet => L("本地"), Origin.Edited => L("已修改"),
+            Origin.Override => L("覆写"), Origin.Unconfirmed => L("待核对"), _ => L("修改")
         };
         button.Tag = origin == Origin.Subscription;
         UpdateActionVisibility(button);
@@ -193,15 +193,15 @@ public sealed partial class RulesPage : Page, IRefreshPage
             ? _editedTint : (Brush)Application.Current.Resources[local ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"];
         string hint = origin switch
         {
-            Origin.Managed => "应用自动管理", Origin.Local => "编辑本地规则", Origin.Tailnet => "在本地节点中管理 Tailscale 规则",
-            Origin.Edited => "编辑已修改的规则",
-            Origin.Override => source.Str("editId").Length > 0 ? $"编辑对覆写「{source.Str("name")}」的修改"
-                : $"编辑整项覆写「{source.Str("name")}」",
-            Origin.Unconfirmed => "当前配置与内核规则不一致，重载后可编辑",
-            _ => "修改订阅规则"
+            Origin.Managed => L("应用自动管理"), Origin.Local => L("编辑本地规则"), Origin.Tailnet => L("在本地节点中管理 Tailscale 规则"),
+            Origin.Edited => L("编辑已修改的规则"),
+            Origin.Override => source.Str("editId").Length > 0 ? LF($"编辑对覆写「{source.Str("name")}」的修改")
+                : LF($"编辑整项覆写「{source.Str("name")}」"),
+            Origin.Unconfirmed => L("当前配置与内核规则不一致，重载后可编辑"),
+            _ => L("修改订阅规则")
         };
         ToolTipService.SetToolTip(button, hint);
-        AutomationProperties.SetName(button, $"{hint}，第 {row.Index} 条");
+        AutomationProperties.SetName(button, LF($"{hint}，第 {row.Index} 条"));
     }
 
     private async void EditRuntime(object sender, RoutedEventArgs args)
@@ -236,7 +236,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             _nextLocalRead = 0;
             if (IsLoaded) await RefreshAsync(default);
         }
-        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "规则修改未完成"); }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("规则修改未完成")); }
         finally { _editing = false; }
     }
 
@@ -245,14 +245,14 @@ public sealed partial class RulesPage : Page, IRefreshPage
         _local = state;
         _nextLocalRead = state.Str("reloadError").Length == 0 ? Environment.TickCount64 + 60_000 : 0;
         var edits = state.Get("settings").Get("profileEdits").Get(state.Get("profile").Str("id")).Rows().Count();
-        LocalDetails.Text = edits > 0 ? $"管理本地规则 · 订阅修改 {edits}" : "管理本地规则";
+        LocalDetails.Text = edits > 0 ? LF($"管理本地规则 · 订阅修改 {edits}") : L("管理本地规则");
     }
 
     private void DisplayInline(string query)
     {
         if (_sources == null) return;
         var items = VisibleRules(_sources.Inline, query);
-        LocalEmpty.Text = query.Length == 0 ? "暂无本地规则或适用于当前配置的覆写规则。" : "没有匹配的本地或覆写规则";
+        LocalEmpty.Text = query.Length == 0 ? L("暂无本地规则或适用于当前配置的覆写规则。") : L("没有匹配的本地或覆写规则");
         LocalEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         RuleSurface.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (LocalList.ItemsSource is InlineRule[] previous && items.SequenceEqual(previous, InlineComparer.Instance)) return;
@@ -382,7 +382,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             _nextLocalRead = 0;
             RefreshActions();
             RuleSurface.Visibility = Visibility.Collapsed;
-            LocalEmpty.Text = "无法读取本地规则与覆写，请刷新后重试。";
+            LocalEmpty.Text = L("无法读取本地规则与覆写，请刷新后重试。");
             LocalEmpty.Visibility = Visibility.Visible;
             ApplyFilter();
             throw;
@@ -470,11 +470,11 @@ public sealed partial class RulesPage : Page, IRefreshPage
             RuleList.SelectedIndex = Array.FindIndex(matches, r => r.Index == selected.Index &&
                 r.Type == selected.Type && r.Payload == selected.Payload && r.Proxy == selected.Proxy);
         MatchOrder.Text = _sort == 0 && !_descending && query.Length == 0
-            ? "规则将按照从上至下的顺序进行测试。" : "仅改变显示顺序，内核仍按 ID 从小到大匹配。";
+            ? L("规则将按照从上至下的顺序进行测试。") : L("仅改变显示顺序，内核仍按 ID 从小到大匹配。");
         CountLabel.Text = query.Length == 0
-            ? $"共 {_rows.Length:N0} 条规则" + (_hits.HasValue ? $" · 命中 {_hits:N0} 次" : "")
-            : $"{matches.Length:N0} / {_rows.Length:N0} 条规则";
-        EmptyState.Text = query.Length == 0 ? "内核当前没有加载规则" : "没有匹配的规则";
+            ? LF($"共 {_rows.Length:N0} 条规则") + (_hits.HasValue ? LF($" · 命中 {_hits:N0} 次") : "")
+            : LF($"{matches.Length:N0} / {_rows.Length:N0} 条规则");
+        EmptyState.Text = query.Length == 0 ? L("内核当前没有加载规则") : L("没有匹配的规则");
         EmptyState.Visibility = matches.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

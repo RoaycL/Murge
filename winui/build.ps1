@@ -12,26 +12,20 @@ $target, $platform = if ($Architecture -eq 'x64') {
     'aarch64-pc-windows-msvc', 'ARM64'
 }
 $profile = $Configuration.ToLowerInvariant()
-$cargoTarget = Join-Path $root 'src-tauri/target'
+$cargoTarget = Join-Path $root 'desktop-core/target'
 $flags = @()
 if ($profile -eq 'release') { $profile = 'winui'; $flags += '--profile', 'winui' }
 
-# Only compile the backend DLL. No renderer assets or webview windows.
-$previousConfig = $env:TAURI_CONFIG
-try {
-    $env:TAURI_CONFIG = '{"build":{"frontendDist":null,"devUrl":null},"app":{"windows":[]}}'
-    cargo build --locked --manifest-path "$root/src-tauri/Cargo.toml" --features winui --lib --target-dir $cargoTarget --target $target @flags
-    if ($LASTEXITCODE -ne 0) { throw "Rust build failed for $target" }
-} finally {
-    $env:TAURI_CONFIG = $previousConfig
-}
+cargo build --locked --manifest-path "$root/desktop-core/Cargo.toml" --lib --target-dir $cargoTarget --target $target @flags
+if ($LASTEXITCODE -ne 0) { throw "Rust build failed for $target" }
 $dll = (Resolve-Path "$cargoTarget/$target/$profile/murge_lib.dll").Path
 $name = (Get-Content -Raw "$root/brand.config.json" | ConvertFrom-Json).executableName
 $destination = Join-Path $root "out/winui/$Architecture"
+if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
 dotnet publish "$PSScriptRoot/Desktop/Desktop.csproj" -c $Configuration -r "win-$Architecture" --self-contained true `
     "-p:AssemblyName=$name" "-p:Platform=$platform" "-p:NativeCore=$dll" -o $destination
 if ($LASTEXITCODE -ne 0) { throw "WinUI publish failed for $Architecture" }
 $appResources = Get-ChildItem -LiteralPath $destination -Filter '*.pri' |
     Where-Object { $_.Name -in "$name.pri", 'resources.pri' -and $_.Length -gt 0 }
 if (-not $appResources) { throw "Missing application XAML resource index in $destination" }
-Write-Host "Preview at $destination/$name.exe"
+Write-Host "Published at $destination/$name.exe"

@@ -23,14 +23,14 @@ internal sealed partial class DnsPage : NativePage
 
     public DnsPage()
     {
-        AutomationProperties.SetName(domain, "域名");
-        AutomationProperties.SetName(kind, "记录类型");
-        ToolTipService.SetToolTip(domain, "输入域名，通过当前内核查询 DNS 记录。");
+        AutomationProperties.SetName(domain, L("域名"));
+        AutomationProperties.SetName(kind, L("记录类型"));
+        ToolTipService.SetToolTip(domain, L("输入域名，通过当前内核查询 DNS 记录。"));
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         result.Visibility = Visibility.Collapsed;
         result.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             result.Visibility = result.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible);
-        var run = ActionButton("查询", Query, true);
+        var run = ActionButton(L("查询"), Query, true);
         run.Width = Ui.Scale(72);
         run.VerticalAlignment = VerticalAlignment.Center;
         domain.KeyDown += async (_, e) =>
@@ -40,24 +40,24 @@ internal sealed partial class DnsPage : NativePage
             if (!run.IsEnabled) return;
             run.IsEnabled = false;
             try { await Query(); }
-            catch (Exception error) { Ui.Window.Report(error, "查询失败"); }
+            catch (Exception error) { Ui.Window.Report(error, L("查询失败")); }
             finally { run.IsEnabled = true; }
         };
         var form = Dashboard.Line(domain, Row(kind, run), stackBelow: 340);
         form.ColumnSpacing = 8;
-        Body.Children.Add(Card("解析测试", form, result));
-        Body.Children.Add(Card("缓存管理",
-            CacheRow("清除 DNS 缓存", "仅清除当前内核维护的 DNS 缓存。", async () =>
+        Body.Children.Add(Card(L("解析测试"), form, result));
+        Body.Children.Add(Card(L("缓存管理"),
+            CacheRow(L("清除 DNS 缓存"), L("仅清除当前内核维护的 DNS 缓存。"), async () =>
             {
                 await Call("mihomo:flush-dns-cache");
-                await Notice("清除完成", "内核 DNS 缓存已清除。");
+                await Notice(L("清除完成"), L("内核 DNS 缓存已清除。"));
             }),
             new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] },
-            CacheRow("清除 Fake-IP 映射", "现有映射将失效，后续连接会重新分配。已有连接可能中断。", async () =>
+            CacheRow(L("清除 Fake-IP 映射"), L("现有映射将失效，后续连接会重新分配。已有连接可能中断。"), async () =>
             {
-                if (!await Confirm("清除 Fake-IP 映射", "现有连接可能中断，确定继续吗？")) return;
+                if (!await Confirm(L("清除 Fake-IP 映射"), L("现有连接可能中断，确定继续吗？"))) return;
                 await Call("mihomo:flush-fakeip-cache");
-                await Notice("清除完成", "Fake-IP 映射已清除。");
+                await Notice(L("清除完成"), L("Fake-IP 映射已清除。"));
             })));
     }
 
@@ -67,7 +67,7 @@ internal sealed partial class DnsPage : NativePage
         name.FontSize = Ui.Scale(13);
         var description = Label(hint, true);
         description.FontSize = Ui.Scale(11);
-        var action = Dashboard.Quiet("清除", clear);
+        var action = Dashboard.Quiet(L("清除"), clear);
         action.Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
         AutomationProperties.SetName(action, title);
         var text = Stack(name, description);
@@ -85,30 +85,30 @@ internal sealed partial class DnsPage : NativePage
         var type = (string)kind.SelectedItem;
         result.Text = "";
         try { host = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(host); }
-        catch (ArgumentException) { throw new ArgumentException("请输入有效域名，例如 example.com。"); }
+        catch (ArgumentException) { throw new ArgumentException(L("请输入有效域名，例如 example.com。")); }
         if (host.Length > 253 || Uri.CheckHostName(host) != UriHostNameType.Dns)
-            throw new ArgumentException("请只输入域名，例如 example.com，不要包含协议、端口或路径。");
-        result.Text = $"正在查询 {host} 的 {type} 记录…";
+            throw new ArgumentException(L("请只输入域名，例如 example.com，不要包含协议、端口或路径。"));
+        result.Text = LF($"正在查询 {host} 的 {type} 记录…");
         try
         {
             var answer = await Call("mihomo:dns-query", host, type);
             if (!IsLoaded) return;
             var status = answer.Int("Status", -1);
             var records = answer.Get("Answer").Rows().Select(record =>
-                $"{record.Str("name")}   {record.Str("data")}   TTL {record.Int("TTL")} 秒   TYPE {record.Int("type")}").ToArray();
+                LF($"{record.Str("name")}   {record.Str("data")}   TTL {record.Int("TTL")} 秒   TYPE {record.Int("type")}")).ToArray();
             var summary = status switch
             {
-                0 => records.Length == 0 ? "无匹配记录" : $"共 {records.Length} 条记录",
-                2 => "服务器解析失败",
-                3 => "域名不存在",
-                5 => "服务器拒绝查询",
-                _ => $"解析失败，状态码 {status}"
+                0 => records.Length == 0 ? L("无匹配记录") : LF($"共 {records.Length} 条记录"),
+                2 => L("服务器解析失败"),
+                3 => L("域名不存在"),
+                5 => L("服务器拒绝查询"),
+                _ => LF($"解析失败，状态码 {status}")
             };
             result.Text = string.Join("\n", records.Prepend($"{host}   {type}   ·   {summary}"));
         }
         catch
         {
-            result.Text = $"{host} 查询失败。";
+            result.Text = LF($"{host} 查询失败。");
             throw;
         }
     }

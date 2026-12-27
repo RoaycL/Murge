@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Smoke.Record("Loading MainWindow.xaml");
         InitializeComponent();
         Ui.Window = this;
+        ApplyLanguage(Smoke.Enabled ? "zh-CN" : "system");
         InitializeAppearance();
         var refresh = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F5 };
         refresh.Invoked += async (_, args) =>
@@ -56,7 +57,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             if (_starting || _closing) return;
             _closing = true;
             try { await Ui.Call("winui:close"); }
-            catch (Exception error) { Report(error, "无法关闭应用"); }
+            catch (Exception error) { Report(error, L("无法关闭应用")); }
             finally { _closing = false; }
         };
         Closed += (_, _) =>
@@ -110,12 +111,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         _starting = true;
         Reload.IsEnabled = false;
         Progress.IsActive = true;
-        Heading.Text = "正在启动";
+        Heading.Text = L("正在启动");
         try
         {
             Title = Core.ProductName();
             Smoke.Record("Starting desktop backend");
             var initial = await Core.StartAsync(this);
+            if (!Smoke.Enabled) ApplyLanguage((await Ui.Call("app-settings:get")).Str("language", "system"));
             Ui.DataDirectory = Path.Combine(Smoke.Enabled ? Environment.GetEnvironmentVariable("APPDATA")! :
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 (await Ui.Call("app:get-brand")).GetProperty("appId").GetString()!);
@@ -146,9 +148,28 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             }
             if (!AppWindow.IsVisible) Activate();
             Progress.IsActive = false;
-            Heading.Text = "启动失败";
-            Report(error, "无法启动桌面服务");
+            Heading.Text = L("启动失败");
+            Report(error, L("无法启动桌面服务"));
         }
+        finally { SingleInstance.Listen(this); }
+    }
+
+    private void ApplyLanguage(string preference)
+    {
+        SelectLanguage(preference);
+        Surface.Language = LanguageTag;
+        AutomationProperties.SetName(Back, L("返回"));
+        ToolTipService.SetToolTip(Back, L("返回 (Alt+←)"));
+        AutomationProperties.SetName(Reload, L("刷新当前页面"));
+    }
+
+    internal async Task ChangeLanguageAsync(string preference)
+    {
+        var previous = LanguageTag;
+        ApplyLanguage(preference);
+        if (previous == LanguageTag) return;
+        UpdateSidebar(Layout);
+        if (_current is { } id) await NavigateAsync(id);
     }
 
     internal void UpdateSidebar(List<SidebarEntry> entries)
@@ -171,7 +192,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         foreach (var group in entries.Where(i => i.Visible).GroupBy(i => i.Group))
         {
-            if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = group.Key });
+            if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = L(group.Key) });
             foreach (var entry in group) Navigation.MenuItems.Add(Make(entry.Id));
         }
         Navigation.FooterMenuItems.Add(new NavigationViewItemSeparator());
@@ -190,6 +211,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 
     internal void Receive(string message)
     {
+        if (message == "restart") SingleInstance.Restart();
         if (_closed) return;
         if (message == "hide")
         {
@@ -202,7 +224,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         AppWindow.Show();
         Activate();
         if (message == "restore-failed")
-            Report(new InvalidOperationException("系统网络设置未能恢复，应用已保持运行。请检查系统代理和 TUN 后重试。"), "退出已取消");
+            Report(new InvalidOperationException(L("系统网络设置未能恢复，应用已保持运行。请检查系统代理和 TUN 后重试。")), L("退出已取消"));
         else if (message.StartsWith('/')) Navigate(message);
         else if (_page is not NativePage { AutoRefresh: false }) _ = RefreshAsync();
     }
@@ -321,21 +343,21 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Reload.Visibility = element == null || keepRefresh ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ShowLastUpdate() => UpdateRefreshHint($"更新于 {DateTime.Now:HH:mm:ss}");
+    private void ShowLastUpdate() => UpdateRefreshHint(LF($"更新于 {DateTime.Now:HH:mm:ss}"));
 
     private void UpdateRefreshHint(string status)
     {
         AutomationProperties.SetItemStatus(Reload, status);
-        ToolTipService.SetToolTip(Reload, status.Length == 0 ? "刷新当前页面 (F5)" : $"刷新当前页面 (F5) · {status}");
+        ToolTipService.SetToolTip(Reload, status.Length == 0 ? L("刷新当前页面 (F5)") : LF($"刷新当前页面 (F5) · {status}"));
     }
 
     internal void Report(Exception error, string? title = null)
     {
         var bar = title == null ? Problem : ActionProblem;
-        if (title == null) UpdateRefreshHint("未更新");
-        bar.Title = title ?? (error is CoreException { Code: "NOT_FOUND" } ? "还没有内核配置" : "无法获取运行状态");
+        if (title == null) UpdateRefreshHint(L("未更新"));
+        bar.Title = title ?? (error is CoreException { Code: "NOT_FOUND" } ? L("还没有内核配置") : L("无法获取运行状态"));
         var message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
-            ? "原生组件缺失或架构不匹配，请重新安装对应架构的版本。"
+            ? L("原生组件缺失或架构不匹配，请重新安装对应架构的版本。")
             : error.Message;
         if (bar.IsOpen && bar.Content is TextBlock text && text.Text == message) return;
         bar.Content = Label(message);

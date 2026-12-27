@@ -47,7 +47,7 @@ internal abstract partial class MitmStatusPage : NativePage
             IsOn = enabled, IsEnabled = blocked == null, MinWidth = 0, Width = 46,
             OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center
         };
-        var action = (enabled ? "关闭" : "开启") + name;
+        var action = enabled ? LF($"关闭{name}") : LF($"开启{name}");
         AutomationProperties.SetName(toggle, name);
         AutomationProperties.SetHelpText(toggle, blocked ?? message);
         ToolTipService.SetToolTip(toggle, blocked ?? action);
@@ -62,7 +62,7 @@ internal abstract partial class MitmStatusPage : NativePage
             {
                 if (await Confirm(action, message) && toggle.IsLoaded) await Apply(channel, !enabled);
             }
-            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, $"{action}失败"); }
+            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, LF($"{action}失败")); }
             finally { toggle.IsEnabled = true; }
         };
         Ui.Window.SetHeaderAccessory(toggle, keepRefresh: true);
@@ -70,7 +70,7 @@ internal abstract partial class MitmStatusPage : NativePage
 
     protected async Task Apply(string channel, params object?[] args)
     {
-        if (_busy) throw new InvalidOperationException("正在应用其他更改，请稍后再试。");
+        if (_busy) throw new InvalidOperationException(L("正在应用其他更改，请稍后再试。"));
         _busy = true;
         try
         {
@@ -109,17 +109,17 @@ internal sealed partial class MitmPage : MitmStatusPage
         var ca = state.Get("ca");
         var skip = settings.Bool("skipServerCertVerify");
         var effective = Strings(state.Get("summary").Get("hostnames"));
-        string? blocked = enabled ? null : skip ? "需先恢复服务器证书验证。" :
-            !ca.Bool("trusted") ? "未确认本地根证书受信任，暂不可开启。" : null;
-        HeaderSwitch(enabled, "HTTPS 解密", enabled ? "将停用现有 HTTPS 解密设置，已保存的模块和证书会保留。" :
-            "仅用于你自己的设备和获授权的流量。请先核对下方生效域名及模块范围。", "mitm:set-enabled", blocked);
+        string? blocked = enabled ? null : skip ? L("需先恢复服务器证书验证。") :
+            !ca.Bool("trusted") ? L("未确认本地根证书受信任，暂不可开启。") : null;
+        HeaderSwitch(enabled, L("HTTPS 解密"), enabled ? L("将停用现有 HTTPS 解密设置，已保存的模块和证书会保留。") :
+            L("仅用于你自己的设备和获授权的流量。请先核对下方生效域名及模块范围。"), "mitm:set-enabled", blocked);
 
-        var status = state.Bool("active") ? "HTTPS 解密已生效" : state.Str("inactiveReason", "解密未生效");
+        var status = state.Bool("active") ? L("HTTPS 解密已生效") : state.Str("inactiveReason", L("解密未生效"));
         Body.Children.Add(Note(enabled
-            ? $"{status}  ·  本地引擎{(state.Get("engine").Bool("running") ? "运行中" : "已停止")}  ·  {effective.Length} 个域名"
-            : $"{status}。{blocked ?? "仅在开启后才会处理所选域名的 HTTPS 流量。"}"));
+            ? LF($"{status}  ·  本地引擎{(state.Get("engine").Bool("running") ? L("运行中") : L("已停止"))}  ·  {effective.Length} 个域名")
+            : $"{status}。{blocked ?? L("仅在开启后才会处理所选域名的 HTTPS 流量。")}"));
 
-        var certificate = Stack(Section("CA 证书", "SystemFillColorCautionBrush"));
+        var certificate = Stack(Section(L("CA 证书"), "SystemFillColorCautionBrush"));
         var icon = AppIcons.Create("LockKeyhole", 29);
         icon.Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
         var description = Stack();
@@ -130,34 +130,34 @@ internal sealed partial class MitmPage : MitmStatusPage
         certificate.Children.Add(banner);
         if (ca.ValueKind != JsonValueKind.Object)
         {
-            description.Children.Add(Dashboard.Heading("尚未生成 CA 证书"));
-            description.Children.Add(Note("本机尚无专用的本地根证书。"));
-            certificate.Children.Add(Manage("生成本地证书", "将在本机生成根证书。系统信任和 HTTPS 解密需要分别确认。", "mitm:generate-ca"));
+            description.Children.Add(Dashboard.Heading(L("尚未生成 CA 证书")));
+            description.Children.Add(Note(L("本机尚无专用的本地根证书。")));
+            certificate.Children.Add(Manage(L("生成本地证书"), L("将在本机生成根证书。系统信任和 HTTPS 解密需要分别确认。"), "mitm:generate-ca"));
         }
         else
         {
             var trusted = ca.Get("trusted").ValueKind;
             var trust = trusted switch
             {
-                JsonValueKind.True => "系统已信任",
-                JsonValueKind.False => "系统未信任",
-                _ => "无法确认系统信任状态"
+                JsonValueKind.True => L("系统已信任"),
+                JsonValueKind.False => L("系统未信任"),
+                _ => L("无法确认系统信任状态")
             };
             description.Children.Add(Dashboard.Heading(ca.Str("commonName")));
             description.Children.Add(Note(trust));
             certificate.Children.Add(Note($"SHA-256  {ca.Str("fingerprint")}"));
             if (ca.Int("notAfter") is > 0 and <= 253402300799999)
-                certificate.Children.Add(Note($"有效期至 {DateTimeOffset.FromUnixTimeMilliseconds(ca.Int("notAfter")).LocalDateTime:yyyy-MM-dd}"));
-            certificate.Children.Add(ActionButton("导出公有证书", async () =>
+                certificate.Children.Add(Note(LF($"有效期至 {DateTimeOffset.FromUnixTimeMilliseconds(ca.Int("notAfter")).LocalDateTime:yyyy-MM-dd}")));
+            certificate.Children.Add(ActionButton(L("导出公有证书"), async () =>
             {
-                if ((await Call("mitm:export-ca")).Bool("saved")) await Notice("导出完成", "已保存公有证书，不包含私钥。");
+                if ((await Call("mitm:export-ca")).Bool("saved")) await Notice(L("导出完成"), L("已保存公有证书，不包含私钥。"));
             }));
             if (state.Bool("trustSupported") && trusted != JsonValueKind.False)
-                certificate.Children.Add(Manage("移除系统信任", "将从系统信任列表中移除此证书，保留本地证书文件。", "mitm:uninstall-ca"));
+                certificate.Children.Add(Manage(L("移除系统信任"), L("将从系统信任列表中移除此证书，保留本地证书文件。"), "mitm:uninstall-ca"));
             if (state.Bool("trustSupported") && trusted == JsonValueKind.False)
-                certificate.Children.Add(Manage("在当前账户中信任", $"仅在自己的设备上继续。此操作会更改当前 Windows 用户的根证书信任列表，请先核对指纹。\n{ca.Str("fingerprint")}", "mitm:install-ca"));
+                certificate.Children.Add(Manage(L("在当前账户中信任"), LF($"仅在自己的设备上继续。此操作会更改当前 Windows 用户的根证书信任列表，请先核对指纹。\n{ca.Str("fingerprint")}"), "mitm:install-ca"));
             if (trusted == JsonValueKind.False)
-                certificate.Children.Add(Manage("删除本地证书", "将永久删除本地根证书及对应密钥，无法撤销。", "mitm:delete-ca"));
+                certificate.Children.Add(Manage(L("删除本地证书"), L("将永久删除本地根证书及对应密钥，无法撤销。"), "mitm:delete-ca"));
         }
         foreach (var button in certificate.Children.OfType<Button>())
         {
@@ -170,67 +170,67 @@ internal sealed partial class MitmPage : MitmStatusPage
 
         var hosts = Strings(settings.Get("hostnames"));
         var disabled = Strings(settings.Get("disabledHostnames")).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var edit = Link("编辑域名", async () =>
+        var edit = Link(L("编辑域名"), async () =>
         {
-            var box = Field("手动配置，每行一个域名", string.Join("\n", hosts), 8);
-            var off = Field("停用项，每行一个域名", string.Join("\n", disabled), 4);
-            await Edit(this, "编辑域名范围", "保存", async () =>
+            var box = Field(L("手动配置，每行一个域名"), string.Join("\n", hosts), 8);
+            var off = Field(L("停用项，每行一个域名"), string.Join("\n", disabled), 4);
+            await Edit(this, L("编辑域名范围"), L("保存"), async () =>
             {
                 var next = Lines(Document(box));
                 var exclusions = Lines(Document(off));
                 if (exclusions.Except(next, StringComparer.OrdinalIgnoreCase).Any())
-                    throw new ArgumentException("停用项必须包含在手动配置列表中。");
+                    throw new ArgumentException(L("停用项必须包含在手动配置列表中。"));
                 await Apply("mitm:set-hostnames", next, exclusions);
             }, box, off);
         });
         var entries = new ListView { ItemsSource = effective, SelectionMode = ListViewSelectionMode.None, MaxHeight = 330 };
-        AutomationProperties.SetName(entries, "合并后的配置域名");
+        AutomationProperties.SetName(entries, L("合并后的配置域名"));
         var domains = new Border
         {
             BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
             Child = Stack(new Border
             {
-                Child = Dashboard.Line(Dashboard.Heading("MitM 主机名"), edit),
+                Child = Dashboard.Line(Dashboard.Heading(L("MitM 主机名")), edit),
                 Background = (Brush)Application.Current.Resources["ButtonBackground"],
                 Padding = new Thickness(12, 3, 8, 3)
             }, effective.Length > 0 ? entries : new TextBlock
             {
-                Text = "暂无配置域名", Style = StyleFor("ColumnLabel"), HorizontalAlignment = HorizontalAlignment.Center,
+                Text = L("暂无配置域名"), Style = StyleFor("ColumnLabel"), HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 20, 0, 20)
             })
         };
-        var domainPanel = Stack(domains, Note($"手动配置 {hosts.Length} 项，停用 {disabled.Count} 项。列表包含来自模块的域名。"),
-            Row(Link("查看合并结果", () => View(this, "合并后的配置域名",
-                effective.Length == 0 ? "没有配置域名。" : string.Join("\n", effective))),
-                Link("管理模块", () => { Navigate("rewrite"); return Task.CompletedTask; })));
-        var options = Stack(Section("选项", "SystemFillColorSuccessBrush"));
+        var domainPanel = Stack(domains, Note(LF($"手动配置 {hosts.Length} 项，停用 {disabled.Count} 项。列表包含来自模块的域名。")),
+            Row(Link(L("查看合并结果"), () => View(this, L("合并后的配置域名"),
+                effective.Length == 0 ? L("没有配置域名。") : string.Join("\n", effective))),
+                Link(L("管理模块"), () => { Navigate("rewrite"); return Task.CompletedTask; })));
+        var options = Stack(Section(L("选项"), "SystemFillColorSuccessBrush"));
         if (skip)
         {
-            options.Children.Add(Label("当前已跳过服务器证书验证。"));
-            options.Children.Add(Manage("恢复证书验证", "恢复后将拒绝服务器证书无效的连接。", "mitm:set-skip-verify", false));
+            options.Children.Add(Label(L("当前已跳过服务器证书验证。")));
+            options.Children.Add(Manage(L("恢复证书验证"), L("恢复后将拒绝服务器证书无效的连接。"), "mitm:set-skip-verify", false));
         }
-        else options.Children.Add(Note("已开启服务器证书验证。"));
+        else options.Children.Add(Note(L("已开启服务器证书验证。")));
         var http2 = settings.Bool("http2");
         var quic = settings.Bool("blockQuic");
-        options.Children.Add(Dashboard.Line(Label(quic ? "已屏蔽 QUIC" : "已允许 QUIC"),
-            Manage(quic ? "允许 QUIC" : "禁用 QUIC", "更改此设置可能影响域名范围内的连接。", "mitm:set-block-quic", !quic)));
-        options.Children.Add(Dashboard.Line(Label(http2 ? "HTTP/2 已启用" : "HTTP/2 已停用"),
-            Manage(http2 ? "停用 HTTP/2" : "启用 HTTP/2", "仅影响新建连接。", "mitm:set-http2", !http2)));
+        options.Children.Add(Dashboard.Line(Label(quic ? L("已屏蔽 QUIC") : L("已允许 QUIC")),
+            Manage(quic ? L("允许 QUIC") : L("禁用 QUIC"), L("更改此设置可能影响域名范围内的连接。"), "mitm:set-block-quic", !quic)));
+        options.Children.Add(Dashboard.Line(Label(http2 ? L("HTTP/2 已启用") : L("HTTP/2 已停用")),
+            Manage(http2 ? L("停用 HTTP/2") : L("启用 HTTP/2"), L("仅影响新建连接。"), "mitm:set-http2", !http2)));
         var layout = Dashboard.Pair(Stack(certificate, options), domainPanel);
         layout.ColumnSpacing = 24;
         layout.SizeChanged += (_, args) => domains.MinHeight = args.NewSize.Width < 660 ? 130 : 390;
         Body.Children.Add(layout);
-        Body.Children.Add(Row(Link("最近解密的请求…", async () =>
+        Body.Children.Add(Row(Link(L("最近解密的请求…"), async () =>
         {
             var rows = (await Call("mitm:recent-requests")).Rows().ToArray();
-            await View(this, "最近请求", rows.Length == 0 ? "暂无请求记录。" : string.Join("\n", rows.Select(r =>
+            await View(this, L("最近请求"), rows.Length == 0 ? L("暂无请求记录。") : string.Join("\n", rows.Select(r =>
                 $"{Time(r.Int("time"))}  {r.Str("method")}  {r.Str("host")}  {r.Int("status")}  {r.Int("durationMs")} ms")));
-        }), Link("清空请求记录", async () =>
+        }), Link(L("清空请求记录"), async () =>
         {
-            if (!await Confirm("清空请求记录", "确定清空当前保留的请求记录吗？")) return;
+            if (!await Confirm(L("清空请求记录"), L("确定清空当前保留的请求记录吗？"))) return;
             await Call("mitm:clear-requests");
-            await Notice("清理完成", "已清空本地请求记录。");
+            await Notice(L("清理完成"), L("已清空本地请求记录。"));
         })));
     }
 }

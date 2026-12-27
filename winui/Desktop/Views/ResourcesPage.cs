@@ -22,15 +22,15 @@ internal sealed partial class ResourcesPage : NativePage
         token.ThrowIfCancellationRequested();
         if (dirty) return;
         Body.Children.Clear();
-        Body.Children.Add(Label("代理集合、规则集合、重写模块与脚本，以及地理数据库。", true));
+        Body.Children.Add(Label(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。"), true));
         Body.Children.Add(catalog);
         Body.Children.Add(new Border
         {
             Margin = new Thickness(0, 24, 0, 0), Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
         });
-        Body.Children.Add(Stack(Dashboard.Heading("地理数据设置"),
-            Label("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。", true)));
+        Body.Children.Add(Stack(Dashboard.Heading(L("地理数据设置")),
+            Label(L("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。"), true)));
         BuildGeodata(settings);
     }
 
@@ -42,35 +42,35 @@ internal sealed partial class ResourcesPage : NativePage
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, name);
             return toggle;
         }
-        var enabled = Toggle("使用此处的地理数据设置", original.Bool("enabled"));
-        var dat = Toggle("使用 GeoData 数据格式", original.Bool("geodataMode"));
-        var loader = Choice("加载方式", new[] { "standard", "memconservative" }, original.Str("geoipMode"));
-        var auto = Toggle("自动更新地理数据库", original.Bool("autoUpdate"));
-        var hours = Field("更新间隔（1 至 168 小时）", original.Int("updateIntervalHours", 24).ToString());
+        var enabled = Toggle(L("使用此处的地理数据设置"), original.Bool("enabled"));
+        var dat = Toggle(L("使用 GeoData 数据格式"), original.Bool("geodataMode"));
+        var loader = Choice(L("加载方式"), new[] { "standard", "memconservative" }, original.Str("geoipMode"));
+        var auto = Toggle(L("自动更新地理数据库"), original.Bool("autoUpdate"));
+        var hours = Field(L("更新间隔（1 至 168 小时）"), original.Int("updateIntervalHours", 24).ToString());
         string[] keys = ["geoip", "geosite", "mmdb", "asn"];
         var sources = keys.ToDictionary(k => k, k => Field(k.ToUpperInvariant(), original.Get("geoxUrls").Str(k)));
         object Read()
         {
             if (!int.TryParse(hours.Text, out var interval) || interval < 1 || interval > 168)
-                throw new InvalidOperationException("更新间隔须在 1 至 168 小时之间。");
+                throw new InvalidOperationException(L("更新间隔须在 1 至 168 小时之间。"));
             var urls = sources.ToDictionary(pair => pair.Key, pair => pair.Value.Text.Trim());
             if (urls.Values.Any(v => v.Length != 0 && (!Uri.TryCreate(v, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))))
-                throw new InvalidOperationException("请填写有效的 HTTP 或 HTTPS 地址。");
+                throw new InvalidOperationException(L("请填写有效的 HTTP 或 HTTPS 地址。"));
             return new
             {
                 enabled = enabled.IsOn, geodataMode = dat.IsOn, geoipMode = (string)loader.SelectedItem,
                 autoUpdate = auto.IsOn, updateIntervalHours = interval, geoxUrls = urls, geoxUrl = original.Str("geoxUrl")
             };
         }
-        var preview = Field("覆写预览（启用后应用）", "", 9);
+        var preview = Field(L("覆写预览（启用后应用）"), "", 9);
         preview.IsReadOnly = true;
         preview.Visibility = Visibility.Collapsed;
-        var show = new Button { Content = "预览 YAML" };
+        var show = new Button { Content = L("预览 YAML") };
         int generation = 0;
-        var save = ActionButton("保存", SaveChanges, true);
-        var reset = ActionButton("还原", async () =>
+        var save = ActionButton(L("保存"), SaveChanges, true);
+        var reset = ActionButton(L("还原"), async () =>
         {
-            if (!await Confirm("还原地理数据设置", "放弃本页未保存的修改并重新读取设置？")) return;
+            if (!await Confirm(L("还原地理数据设置"), L("放弃本页未保存的修改并重新读取设置？"))) return;
             dirty = false;
             try { await LoadAsync(default); }
             catch { dirty = true; throw; }
@@ -101,21 +101,21 @@ internal sealed partial class ResourcesPage : NativePage
             preview.Visibility = Visibility.Visible;
             preview.StartBringIntoView();
         };
-        Body.Children.Add(Card("启用", enabled));
-        Body.Children.Add(Card("匹配模式", Dashboard.Pair(dat, loader, 530)));
-        Body.Children.Add(Card("自动更新", Dashboard.Pair(auto, hours, 530)));
-        Body.Children.Add(Card("数据库来源", Label("留空时使用默认地址。", true),
+        Body.Children.Add(Card(L("启用"), enabled));
+        Body.Children.Add(Card(L("匹配模式"), Dashboard.Pair(dat, loader, 530)));
+        Body.Children.Add(Card(L("自动更新"), Dashboard.Pair(auto, hours, 530)));
+        Body.Children.Add(Card(L("数据库来源"), Label(L("留空时使用默认地址。"), true),
             Dashboard.Pair(sources["geoip"], sources["geosite"], 530),
             Dashboard.Pair(sources["mmdb"], sources["asn"], 530), Row(show, reset, save), preview));
-        Body.Children.Add(Row(ActionButton("立即更新", async () =>
+        Body.Children.Add(Row(ActionButton(L("立即更新"), async () =>
         {
             await Call("mihomo:upgrade-geo");
-            await Notice("地理数据库", "内核已完成更新请求。");
-        }), ActionButton("查看生效配置", async () =>
+            await Notice(L("地理数据库"), L("内核已完成更新请求。"));
+        }), ActionButton(L("查看生效配置"), async () =>
         {
             var inspection = await Call("profiles:inspect-active-config");
             var geo = inspection.Get("sections").Get("geodata");
-            await View(this, "地理数据库", $"原始配置\n{geo.Str("profileYaml")}\n\n运行配置\n{geo.Str("effectiveYaml")}\n{string.Join("\n", Strings(geo.Get("notes")))}");
+            await View(this, L("地理数据库"), LF($"原始配置\n{geo.Str("profileYaml")}\n\n运行配置\n{geo.Str("effectiveYaml")}\n{string.Join("\n", Strings(geo.Get("notes")))}"));
         })));
 
         async Task SaveChanges()
@@ -127,17 +127,17 @@ internal sealed partial class ResourcesPage : NativePage
                 var latest = await Call("geodata-settings:get");
                 if (!show.IsLoaded) return;
                 if (!JsonElement.DeepEquals(original, latest))
-                    throw new InvalidOperationException("地理数据设置已被其他操作修改，请先还原并核对后再保存。");
+                    throw new InvalidOperationException(L("地理数据设置已被其他操作修改，请先还原并核对后再保存。"));
                 original = await Call("geodata-settings:set", values);
                 if (!show.IsLoaded) return;
                 dirty = false;
                 try { await LoadAsync(default); }
                 catch (Exception error)
                 {
-                    Ui.Window.Report(error, "地理数据设置已保存，但刷新页面失败");
+                    Ui.Window.Report(error, L("地理数据设置已保存，但刷新页面失败"));
                     return;
                 }
-                if (IsLoaded) await Notice("地理数据设置", "已保存并应用。");
+                if (IsLoaded) await Notice(L("地理数据设置"), L("已保存并应用。"));
             }
             finally { IsEnabled = true; }
         }

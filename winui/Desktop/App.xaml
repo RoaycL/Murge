@@ -86,10 +86,6 @@
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
-            <DataTemplate x:Key="LogRow">
-                <TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="{ThemeResource DetailFontSize}" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
-                           Margin="0,6" VerticalAlignment="Center" />
-            </DataTemplate>
             <Style x:Key="SecondaryLabel" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
@@ -104,6 +100,28 @@
                 <Setter Property="VerticalAlignment" Value="Bottom" />
                 <Setter Property="CornerRadius" Value="2" />
             </Style>
+            <Style x:Key="LogRowContainer" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="0" />
+                <Setter Property="MinHeight" Value="29" />
+            </Style>
+            <DataTemplate x:Key="LogRowTemplate">
+                <Grid Padding="10,6" ColumnSpacing="8" BorderThickness="0,0,0,1"
+                      BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" AutomationProperties.Name="{Binding Text}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" MinWidth="58" />
+                        <ColumnDefinition Width="Auto" MinWidth="60" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Time}" Style="{StaticResource ColumnLabel}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Severity}" FontSize="{ThemeResource CaptionFontSize}"
+                               Foreground="{Binding LevelBrush}" />
+                    <TextBlock Grid.Column="2" Text="{Binding Message}" FontFamily="Consolas"
+                               FontSize="{ThemeResource CaptionFontSize}" TextWrapping="Wrap" MaxLines="3"
+                               TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </DataTemplate>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

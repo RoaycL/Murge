@@ -202,6 +202,22 @@ public sealed partial class MainWindow
                         }
                         else if (Overlays.Children.Count != 0)
                             throw new InvalidOperationException("A previous page left its drawer attached.");
+                        if (page is Views.OverviewPage overviewPage)
+                        {
+                            var switches = Descendants<ToggleSwitch>(overviewPage).ToArray();
+                            if (switches.Length != 6 || switches.Any(t => t.ActualWidth < 40 || t.ActualHeight < 40))
+                                throw new InvalidOperationException("An overview switch is missing or clipped by its layout.");
+                        }
+                        if (page is Views.LogsPage logs)
+                        {
+                            var list = logs.LogList;
+                            if (list.Items.Count == 0 || list.Items[0] is not Views.LogEntry entry ||
+                                string.IsNullOrWhiteSpace(entry.Message) ||
+                                list.ContainerFromIndex(0) is not ListViewItem first ||
+                                !Descendants<TextBlock>(first).Any(t => t.Text == entry.Message &&
+                                    t.IsLoaded && t.ActualWidth > 0 && t.ActualHeight > 0))
+                                throw new InvalidOperationException($"Log list has {list.Items.Count} items but no visible first message.");
+                        }
                         if (page is Views.RulesPage &&
                             ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
                                 is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
@@ -277,6 +293,17 @@ public sealed partial class MainWindow
         {
             // Use normal shutdown to exercise service teardown and network restoration.
             await Ui.Call("winui:quit");
+        }
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; ++i)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
         }
     }
 

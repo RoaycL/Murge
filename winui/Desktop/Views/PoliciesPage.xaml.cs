@@ -386,9 +386,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
             ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
-            MemberHeading.Text = group == null ? "节点" : $"{group.Name} · {members.Length} 个节点";
+            MemberHeading.Text = group?.Name ?? "节点";
             ToolTipService.SetToolTip(MemberHeading, MemberHeading.Text);
-            GroupType.Text = group == null ? "" : KindName(group.Type);
+            GroupType.Text = group == null ? "" : $"{KindName(group.Type)} · {members.Length} 个节点";
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? "暂无当前节点" : $"当前使用  {group.Current}";
             FixedMember.Visibility = group is { CanPin: true } ? Visibility.Visible : Visibility.Collapsed;

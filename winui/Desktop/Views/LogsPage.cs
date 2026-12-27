@@ -7,6 +7,19 @@ using Windows.System;
 
 namespace Client.Views;
 
+public sealed record LogEntry(string Time, string Level, string Module, string Message)
+{
+    public string Severity => Level.ToUpperInvariant();
+    public string Text => $"{Time}   {Severity}   {Message}";
+    public Brush LevelBrush => LogsPage.Ink(Level switch
+    {
+        "error" => "SystemFillColorCriticalBrush",
+        "warning" => "SystemFillColorCautionBrush",
+        "info" => "AccentTextFillColorPrimaryBrush",
+        _ => "TextFillColorSecondaryBrush"
+    });
+}
+
 internal sealed partial class LogsPage : NativePage
 {
     private readonly TextBox search = new() { PlaceholderText = "筛选日志", IsSpellCheckEnabled = false };
@@ -18,71 +31,19 @@ internal sealed partial class LogsPage : NativePage
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
     private readonly ListView list = new() { Height = 240, Padding = new Thickness(0) };
-    private sealed record Entry(string Time, string Level, string Module, string Message)
-    {
-        public string Text { get; } = $"{Time}   {Level.ToUpperInvariant()}   {Message}";
-    }
-    private readonly List<Entry> lines = [];
+    internal ListView LogList => list;
+    private readonly List<LogEntry> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
     private readonly ContentControl clear = new(), export = new();
     private bool app, switching;
-    private Entry[] visible = [];
+    private LogEntry[] visible = [];
     private long cursor, generation;
 
     public override bool AutoRefresh => !app && !switching && pause.IsChecked != true;
 
-    private static Brush Ink(string key) =>
+    internal static Brush Ink(string key) =>
         Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush
             ? brush : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-
-    // Only construct cells for realized ListView rows. The source strings remain
-    // usable as full-text selections when a long message wraps or is truncated.
-    private void ShowEntry(ListViewBase sender, ContainerContentChangingEventArgs args)
-    {
-        if (args.InRecycleQueue || (uint)args.ItemIndex >= visible.Length) return;
-        var entry = visible[args.ItemIndex];
-        var item = args.ItemContainer;
-        item.MinHeight = 29;
-        item.Padding = new Thickness(0);
-        item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        AutomationProperties.SetName(item, entry.Text);
-        var row = new Grid
-        {
-            Padding = new Thickness(10, 6, 10, 6), ColumnSpacing = 8,
-            BorderBrush = Ink("DividerStrokeColorDefaultBrush"), BorderThickness = new Thickness(0, 0, 0, 1)
-        };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Scale(entry.Time.StartsWith('#') ? 58 : 128)) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Scale(55)) });
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        var time = new TextBlock
-        {
-            Text = entry.Time, FontSize = Ui.Scale(11), Foreground = Ink("TextFillColorSecondaryBrush"),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        var severity = new TextBlock
-        {
-            Text = entry.Level.ToUpperInvariant(), FontSize = Ui.Scale(10),
-            Foreground = Ink(entry.Level switch
-            {
-                "error" => "SystemFillColorCriticalBrush",
-                "warning" => "SystemFillColorCautionBrush",
-                "info" => "AccentTextFillColorPrimaryBrush",
-                _ => "TextFillColorSecondaryBrush"
-            })
-        };
-        var message = new TextBlock
-        {
-            Text = entry.Message, FontFamily = detail.FontFamily, FontSize = Ui.Scale(11),
-            TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        Grid.SetColumn(severity, 1);
-        Grid.SetColumn(message, 2);
-        row.Children.Add(time);
-        row.Children.Add(severity);
-        row.Children.Add(message);
-        item.Content = row;
-        args.Handled = true;
-    }
 
     public LogsPage()
     {
@@ -90,7 +51,10 @@ internal sealed partial class LogsPage : NativePage
         detail.FontFamily = new FontFamily("Consolas");
         detail.FontSize = Ui.Scale(12);
         count.FontSize = Ui.Scale(11);
-        list.ContainerContentChanging += ShowEntry;
+        // Let the native ListView own recycled containers. Replacing their Content
+        // in ContainerContentChanging left realized rows empty after layout.
+        list.ItemTemplate = (DataTemplate)Application.Current.Resources["LogRowTemplate"];
+        list.ItemContainerStyle = StyleFor("LogRowContainer");
         AutomationProperties.SetName(search, "筛选消息或模块");
         ToolTipService.SetToolTip(search, "筛选消息或模块 (Ctrl+F)");
         AutomationProperties.SetName(level, "日志级别");
@@ -106,7 +70,7 @@ internal sealed partial class LogsPage : NativePage
         KeyboardAccelerators.Add(find);
         list.SelectionChanged += (_, _) =>
         {
-            detail.Text = list.SelectedItem as string ?? "";
+            detail.Text = (list.SelectedItem as LogEntry)?.Text ?? "";
             details.Visibility = detail.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
         level.SelectionChanged += (_, _) => Filter();
@@ -241,7 +205,7 @@ internal sealed partial class LogsPage : NativePage
             else if (row.Get("seq").ValueKind == JsonValueKind.Number) time = $"#{row.Int("seq")}";
             else if (time.Length == 0) time = "—";
             var module = app ? $"[{row.Str("module")}] " : "";
-            lines.Add(new Entry(time, severity, row.Str("module"), module + row.Str("payload", row.Str("message"))));
+            lines.Add(new LogEntry(time, severity, row.Str("module"), module + row.Str("payload", row.Str("message"))));
         }
         if (!app && lines.Count > 2000) lines.RemoveRange(0, lines.Count - 2000);
         Filter();
@@ -263,10 +227,9 @@ internal sealed partial class LogsPage : NativePage
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;
         if (prior.SequenceEqual(visible)) return;
-        var previous = list.SelectedItem as string;
-        var items = visible.Select(entry => entry.Text).ToArray();
-        list.ItemsSource = items;
-        if (previous != null && items.Contains(previous)) list.SelectedItem = previous;
+        var previous = list.SelectedItem as LogEntry;
+        list.ItemsSource = visible;
+        if (previous != null) list.SelectedIndex = Array.IndexOf(visible, previous);
     }
 
     internal static async Task ExportDiagnostics()

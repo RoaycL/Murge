@@ -124,8 +124,11 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Image x:Name="GroupIcon" Visibility="Collapsed" Width="22" Height="22" />
-                                <TextBlock x:Name="MemberHeading" Grid.Column="1" Style="{StaticResource SubtitleTextBlockStyle}"
-                                           FontWeight="Bold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock x:Name="MemberHeading" Style="{StaticResource SubtitleTextBlockStyle}"
+                                               FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="GroupType" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
                                 <Button Grid.Column="2" x:Name="Dismiss" Width="30" Height="30" Padding="0" Click="CloseMembers"
                                         ToolTipService.ToolTip="收起详情 (Esc)" AutomationProperties.Name="收起策略组详情">
                                     <BitmapIcon UriSource="ms-appx:///Assets/Icons/PanelRightClose.png" Width="18" Height="18" />
@@ -145,28 +148,30 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel Margin="4,0">
+                                    <TextBlock Text="节点列表" Style="{StaticResource SectionHeading}" />
+                                    <StackPanel Grid.Column="1" MaxWidth="220" Margin="4,0">
                                         <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                         <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis"
                                                    Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="1" x:Name="GroupType" Style="{StaticResource ColumnLabel}" />
                                 </Grid>
                                 <ListView Grid.Row="1" x:Name="MemberList" AutomationProperties.Name="可用节点"
-                                          MinHeight="54" MaxHeight="324" VerticalAlignment="Top"
+                                          MinHeight="76" MaxHeight="324" VerticalAlignment="Top"
                                           SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
                                           ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled">
                                     <ListView.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <ItemsWrapGrid Orientation="Horizontal" ItemHeight="54" ItemWidth="152" />
+                                            <ItemsWrapGrid Orientation="Horizontal" ItemHeight="76" ItemWidth="152" />
                                         </ItemsPanelTemplate>
                                     </ListView.ItemsPanel>
                                     <ListView.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderThickness="1" CornerRadius="10" Margin="4" Padding="12,2"
-                                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                                    Background="{ThemeResource ButtonBackground}">
                                                 <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}" VerticalAlignment="Center"
+                                                           Style="{StaticResource BodyStrongTextBlockStyle}"
                                                            TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                             </Border>
                                         </DataTemplate>

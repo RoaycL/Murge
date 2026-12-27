@@ -128,7 +128,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
         var toggle = new ToggleSwitch
         {
             IsOn = state.On, IsEnabled = state.Enabled, OnContent = "", OffContent = "",
-            Width = 40, MinWidth = 0, Height = 22, MinHeight = 0,
+            Width = 40, MinWidth = 0, MinHeight = 40,
             HorizontalAlignment = HorizontalAlignment.Right
         };
         AutomationProperties.SetName(toggle, title);

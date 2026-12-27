@@ -52,7 +52,7 @@
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Grid ColumnSpacing="6" Padding="16,9,12,9" BorderThickness="0,0,0,1"
+                            <Grid ColumnSpacing="6" Padding="16,4,12,4" BorderThickness="0,0,0,1"
                                   BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -79,7 +79,7 @@
                                 <Button Grid.Column="3" Content="编辑" Tag="edit" Click="LocalAction" Style="{StaticResource SmallAction}" />
                                 <Button Grid.Column="4" Content="删除" Tag="delete" Click="LocalAction" Style="{StaticResource SmallAction}"
                                         Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-                                <ToggleSwitch Grid.Column="5" MinWidth="0" MinHeight="0" Height="30" Width="40" OnContent="" OffContent=""
+                                <ToggleSwitch Grid.Column="5" MinWidth="0" MinHeight="40" Width="40" OnContent="" OffContent=""
                                               IsOn="{Binding Enabled, Mode=OneWay}" Toggled="LocalToggled"
                                               AutomationProperties.Name="{Binding Line}" />
                             </Grid>

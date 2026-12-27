@@ -1,8 +1,56 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using static Client.Views.SettingsLayout;
 using System.Text.Json.Nodes;
 
 namespace Client.Views;
+
+internal static class SettingsLayout
+{
+    internal static TextBlock Hint(string text) => new()
+    {
+        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
+    };
+
+    internal static Border Divider() => new()
+    {
+        Height = 1, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+    };
+
+    internal static StackPanel SectionIntro(string name, string description)
+    {
+        var heading = Dashboard.Heading(name);
+        heading.FontSize = Ui.Scale(15);
+        return new StackPanel { Spacing = 4, Children = { heading, Hint(description) } };
+    }
+
+    internal static Border FieldGroup(string title, params UIElement[] fields)
+    {
+        var panel = Stack(fields);
+        panel.Spacing = 8;
+        panel.Children.Insert(0, Hint(title));
+        var card = Card("", panel);
+        card.CornerRadius = new CornerRadius(10);
+        card.Padding = new Thickness(12, 8, 12, 12);
+        return card;
+    }
+
+    internal static Grid Fields(params Control[] fields)
+    {
+        foreach (var field in fields)
+        {
+            field.FontSize = Ui.Scale(12);
+            if (field is ComboBox combo)
+            {
+                combo.HorizontalAlignment = HorizontalAlignment.Stretch;
+                if (combo.Header is string header) combo.Header = Hint(header);
+            }
+            if (field is TextBox text && text.Header is string label) text.Header = Hint(label);
+        }
+        return TileGrid(fields, 190, 10);
+    }
+}
 
 internal sealed partial class KernelSettingsPage : NativePage
 {
@@ -13,7 +61,10 @@ internal sealed partial class KernelSettingsPage : NativePage
         var interfaces = await Call("app:list-network-interfaces");
         token.ThrowIfCancellationRequested();
         Body.Children.Clear();
+        Body.Children.Add(Hint("内核随应用运行，可切换稳定版、预览版、Smart 或指定版本。"));
         Body.Children.Add(VersionCard(manager));
+        Body.Children.Add(Divider());
+        Body.Children.Add(SectionIntro("内核运行设置", "管理日志级别、IPv6、并发连接、延迟计算、进程识别、出站网卡和监听端口。启用后会覆盖配置文件中的对应设置。"));
 
         var form = new SettingsForm(settings, this);
         var network = new ComboBox { Header = "出站网卡", IsEditable = true, PlaceholderText = "自动选择", MinWidth = 200, MaxWidth = 340 };
@@ -27,40 +78,65 @@ internal sealed partial class KernelSettingsPage : NativePage
                 if (keys.Select(key => model[key]!.GetValue<int>()).Distinct().Count() != keys.Length)
                     throw new InvalidOperationException("混合、HTTP、SOCKS5 和控制器端口不能重复。");
             });
-        Body.Children.Add(Card("运行参数",
-            form.Flag("enabled", "使用本地内核参数覆盖订阅"),
-            Row(form.Pick("logLevel", "日志级别", ("silent", "静默"), ("error", "错误"), ("warning", "警告"), ("info", "信息"), ("debug", "调试")),
+        NumberBox Port(string key, string title, double width = 154)
+        {
+            var field = form.Number(key, title);
+            field.Header = null;
+            field.Width = width;
+            AutomationProperties.SetName(field, title);
+            return field;
+        }
+        static Grid Setting(string title, string hint, FrameworkElement control, int threshold = 360)
+        {
+            var heading = Dashboard.Heading(title);
+            heading.FontSize = Ui.Scale(12);
+            var text = new StackPanel { Spacing = 2, Children = { heading, Hint(hint) } };
+            return Dashboard.Line(text, control, threshold);
+        }
+
+        Body.Children.Add(form.Flag("enabled", "使用本地内核参数覆盖订阅"));
+        var host = form.Pick("controllerHost", "控制器监听地址", ("127.0.0.1", "127.0.0.1（仅本机）"), ("0.0.0.0", "0.0.0.0（所有网卡）"));
+        host.Header = null;
+        host.FontSize = Ui.Scale(12);
+        AutomationProperties.SetName(host, "控制器监听地址");
+        Body.Children.Add(FieldGroup("监听与控制器",
+            Hint("端口设置在下次重启内核后生效。请输入 1024–65535 之间互不重复的数值。"),
+            Setting("混合端口", "系统代理与应用内服务统一使用", Port("mixedPort", "混合端口")), Divider(),
+            Setting("SOCKS 端口", "独立 SOCKS5 入口", Port("socksPort", "SOCKS5 端口")), Divider(),
+            Setting("HTTP 端口", "独立 HTTP 代理入口", Port("httpPort", "HTTP 端口")), Divider(),
+            Setting("控制器监听", "选择监听网卡并填写端口", Row(host, Port("controllerPort", "控制器端口", 112)), 510), Divider(),
+            Row(form.Flag("controllerPanel", "使用内核面板"), form.Flag("allowLan", "允许局域网访问代理端口")),
+            Hint("仅在可信网络向其他设备开放代理和控制器。代理端口的局域网开关即时生效。")));
+        network.MinWidth = 160;
+        Body.Children.Add(FieldGroup("运行参数",
+            Fields(form.Pick("logLevel", "日志级别", ("silent", "静默"), ("error", "错误"), ("warning", "警告"), ("info", "信息"), ("debug", "调试")),
                 form.Pick("findProcessMode", "匹配进程", ("off", "关闭"), ("strict", "按需"), ("always", "始终")), network),
-            Label("本组参数仅在启用本地覆盖后生效。出站网卡留空时自动选择。", true),
-            Row(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", "TCP 并发连接"), form.Flag("unifiedDelay", "统一延迟")),
+            Hint("本组参数仅在启用本地覆盖后生效。出站网卡留空时自动选择。"),
+            Fields(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", "TCP 并发连接"), form.Flag("unifiedDelay", "统一延迟")),
             Row(form.Flag("storeSelected", "记住策略组选择"), form.Flag("storeFakeIp", "保留 Fake-IP 映射"))));
-        Body.Children.Add(Card("监听端口",
-            Row(form.Number("mixedPort", "混合端口"), form.Number("httpPort", "HTTP"),
-                form.Number("socksPort", "SOCKS5"), form.Number("controllerPort", "控制器")),
-            Row(form.Pick("controllerHost", "控制器监听地址", ("127.0.0.1", "仅本机（127.0.0.1）"), ("0.0.0.0", "所有网卡（0.0.0.0）")),
-                form.Flag("controllerPanel", "使用内核面板"), form.Flag("allowLan", "允许局域网访问代理端口")),
-            Label("仅在可信网络向其他设备开放代理和控制器。代理端口的局域网开关即时生效。", true),
-            submit));
+        submit.HorizontalAlignment = HorizontalAlignment.Right;
+        Body.Children.Add(submit);
         Body.Children.Add(Card("相关配置", Row(SettingsForm.Inspect("core", "内核"),
             ActionButton("地理数据库", () => { Navigate("/resources"); return Task.CompletedTask; }))));
     }
 
     private Border VersionCard(JsonElement initial)
     {
-        var summary = Label("");
+        var summary = Dashboard.Heading("");
+        summary.FontSize = Ui.Scale(15);
         var detail = Label("", true);
         var versions = new ComboBox { Header = "指定版本", MinWidth = 184, MaxWidth = 300 };
         var versionArea = new StackPanel { Spacing = 8 };
         var controls = new ContentControl { Content = versionArea, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var channel = new ComboBox
         {
-            Header = "内核通道", ItemsSource = new[] { "稳定版", "预览版", "Smart" },
+            ItemsSource = new[] { "稳定版", "预览版", "Smart" },
             PlaceholderText = "使用指定版本", MinWidth = 154
         };
         string[] channels = ["stable", "preview", "smart"];
         void Display(JsonElement state)
         {
-            summary.Text = "当前选择  " + state.Str("effectiveVersion", state.Str("stableVersion", "内置稳定版"));
+            summary.Text = state.Str("effectiveVersion", state.Str("stableVersion", "内置稳定版"));
             channel.SelectedIndex = Array.IndexOf(channels, state.Str("channel"));
             var active = state.Str("installing");
             detail.Text = active.Length > 0 ? $"正在准备 {active}" : state.Str("error");
@@ -95,7 +171,14 @@ internal sealed partial class KernelSettingsPage : NativePage
         });
         change.IsEnabled = false;
         channel.SelectionChanged += (_, _) => change.IsEnabled = channel.SelectedIndex >= 0;
-        versionArea.Children.Add(Row(channel, change));
+        AutomationProperties.SetName(channel, "内核通道");
+        var manage = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Content = "管理版本" };
+        var specific = new StackPanel { Visibility = Visibility.Collapsed };
+        manage.Checked += (_, _) => specific.Visibility = Visibility.Visible;
+        manage.Unchecked += (_, _) => specific.Visibility = Visibility.Collapsed;
+        var commands = Row(channel, change, manage);
+        commands.HorizontalAlignment = HorizontalAlignment.Right;
+        versionArea.Children.Add(commands);
         var install = ActionButton("安装并切换", async () =>
         {
             if (versions.SelectedItem is not string tag) return;
@@ -104,9 +187,11 @@ internal sealed partial class KernelSettingsPage : NativePage
         });
         install.IsEnabled = false;
         versions.SelectionChanged += (_, _) => install.IsEnabled = versions.SelectedIndex >= 0;
-        versionArea.Children.Add(Row(versions, ActionButton("获取版本列表", () => Update("kernel-manager:list-versions")), install));
+        specific.Children.Add(Row(versions, ActionButton("获取版本列表", () => Update("kernel-manager:list-versions")), install));
+        versionArea.Children.Add(specific);
         Display(initial);
-        return Card("内核版本", summary, controls, detail);
+        var current = new StackPanel { Spacing = 5, Children = { Hint("当前内核"), summary } };
+        return Card("", Dashboard.Line(current, controls, stackBelow: 610), detail);
     }
 }
 

@@ -65,7 +65,8 @@ jobs:
         if: matrix.arch == 'x64'
         env:
           TAURI_CONFIG: '{"build":{"frontendDist":null,"devUrl":null},"app":{"windows":[]}}'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --features winui --lib --profile winui --target ${{ matrix.target }} winui::
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features winui --lib --profile winui --target ${{ matrix.target }} winui::
       - name: Check preview files
         run: |
           foreach ($name in 'Desktop.exe', 'desktop_core.dll') {

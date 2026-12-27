@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bundleResources, root } from '../scripts/windows-resources.mjs'
+import { bundleResources, checkMachine, root } from '../scripts/windows-resources.mjs'
 
 const brand = JSON.parse(await readFile(join(root, 'brand.config.json'), 'utf8'))
 const hooks = await readFile(join(root, 'desktop-core', 'nsis', 'hooks.nsh'), 'utf8')
@@ -135,4 +135,17 @@ describe('bundleResources', () => {
   it('has no asset for an arch the manifest does not pin', () => {
     expect(() => bundleResources('arm64', { base, manifest })).toThrow(/arm64/)
   })
+})
+
+it('rejects truncated binaries and mixed-architecture Windows packages before signing', () => {
+  const image = Buffer.alloc(128)
+  image.write('MZ')
+  image.writeUInt32LE(64, 0x3c)
+  image.write('PE', 64)
+  image.writeUInt16LE(0xaa64, 68)
+  checkMachine(image, 'arm64', 'service.exe')
+  expect(() => checkMachine(image, 'x64', 'service.exe')).toThrow(/x64.*service.exe/)
+  expect(() => checkMachine(image.subarray(0, 69), 'arm64', 'core.dll')).toThrow(/arm64.*core.dll/)
+  image.writeUInt32LE(0xffffffff, 0x3c)
+  expect(() => checkMachine(image, 'arm64', 'core.dll')).toThrow(/arm64.*core.dll/)
 })

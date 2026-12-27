@@ -18,8 +18,12 @@ ShowInstDetails show
 ShowUninstDetails show
 Var UpdateMode
 Var Relaunch
+Var PassiveMode
 
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipPassiveFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -45,6 +49,7 @@ Var Relaunch
   SetRegView 64
   SetShellVarContext all
   StrCpy $UpdateMode 0
+  StrCpy $PassiveMode 0
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/UPDATE" $R1
@@ -54,14 +59,60 @@ Var Relaunch
   ClearErrors
   ${GetOptions} $R0 "/P" $R1
   ${IfNot} ${Errors}
-    SetSilent silent
+    StrCpy $PassiveMode 1
+    SetAutoClose true
   ${EndIf}
   ClearErrors
 !macroend
 
+Function LaunchAsUser
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${MAINBINARYNAME}.exe"'
+FunctionEnd
+
+Function SkipPassiveFinish
+  StrCmp $PassiveMode 1 0 +2
+    Abort
+FunctionEnd
+
+; Only a machine-wide registration in the protected Program Files tree
+; can override the destination. An update must not leave a second copy
+; behind or run the service installer out of an arbitrary user directory.
+Function ResolveInstallDir
+  StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+  ReadRegStr $0 HKLM "${MANUPRODUCTKEY}" ""
+  ${If} $0 == ""
+    ReadRegStr $0 HKLM "${UNINSTALLKEY}" "InstallLocation"
+  ${EndIf}
+  StrCmp $0 "" done
+  GetFullPathName $1 "$0"
+  StrCmp $1 "$INSTDIR" done
+  StrLen $2 "$PROGRAMFILES64\"
+  StrCpy $3 "$1" $2
+  StrCmp $3 "$PROGRAMFILES64\" 0 unsupported
+  IfFileExists "$1\${MAINBINARYNAME}.exe" 0 unsupported
+  IfFileExists "$1\uninstall.exe" 0 unsupported
+  StrCpy $3 "$1"
+  checkParent:
+    System::Call 'kernel32::GetFileAttributesW(w r3) i.r4'
+    StrCmp $4 -1 unsupported
+    IntOp $4 $4 & 0x400
+    StrCmp $4 0 0 unsupported
+    ${GetParent} "$3" $3
+    StrCmp $3 "" unsupported
+    StrCmp $3 "$PROGRAMFILES64" 0 checkParent
+  StrCpy $INSTDIR "$1"
+  Goto done
+  unsupported:
+    MessageBox MB_ICONSTOP|MB_OK "Existing installation at $0 cannot be updated in place. Back up settings, uninstall the old version and retry.$\r$\n旧版安装路径 $0 无法原地升级。请先备份配置，卸载旧版后重新安装。" /SD IDOK
+    SetErrorLevel 1603
+    Abort
+  done:
+    ClearErrors
+FunctionEnd
+
 Function .onInit
   !insertmacro InitContext
-  StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
+  Call ResolveInstallDir
   StrCpy $Relaunch 0
   ${GetOptions} $R0 "/R" $R1
   ${IfNot} ${Errors}
@@ -95,9 +146,15 @@ Section "Install"
   ${If} $UpdateMode = 0
     CreateShortCut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   ${EndIf}
+  SetErrorLevel 0
   !insertmacro NSIS_HOOK_POSTINSTALL
+  GetErrorLevel $R0
+  ${If} $R0 != 0
+    SetAutoClose false
+    Return
+  ${EndIf}
   ${If} $Relaunch = 1
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${MAINBINARYNAME}.exe"'
+    Call LaunchAsUser
   ${EndIf}
 SectionEnd
 

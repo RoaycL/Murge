@@ -69,6 +69,7 @@ internal static class Core
     public static Task<ConnectionRow[]> ClosedConnectionsAsync(CancellationToken token) =>
         RunAsync<ConnectionRow[]>(new { op = "invoke", channel = "winui:closed", payload = Array.Empty<object>() }, token);
 
+    internal static string AppData() => Call<string>(new { op = "appData" });
     public static string ProductName() => Call<string>(new { op = "brand" });
     public static Task<Overview> OverviewAsync(CancellationToken token) =>
         RunAsync<Overview>(new { op = "overview" }, token);

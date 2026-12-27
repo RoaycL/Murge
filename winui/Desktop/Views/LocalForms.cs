@@ -11,6 +11,8 @@ namespace Client.Views;
 // on validation errors so correcting a long document never requires retyping it.
 internal static class LocalForms
 {
+    internal static Action? ExitReminder { get; private set; }
+
     internal static async Task<StorageFile?> PickConfigFile()
     {
         var picker = new FileOpenPicker();
@@ -64,11 +66,34 @@ internal static class LocalForms
         if (owner.XamlRoot is null) return false;
         var problem = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
         var editor = new ContentControl { Content = Stack(fields), HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        var scroller = ScrollContent(Stack(problem, editor), 420);
+        var documents = new EditGroup();
+        foreach (var box in fields.OfType<TextBox>().Where(box => box.AcceptsReturn && !box.IsReadOnly))
+            documents.Watch(() => Document(box));
+        var discard = new Button { Content = L("放弃修改") };
+        var warning = new InfoBar
+        {
+            Severity = InfoBarSeverity.Warning, Title = L("有未保存的修改"),
+            Message = L("关闭编辑器将丢失未保存的修改。"), ActionButton = discard
+        };
+        var scroller = ScrollContent(Stack(problem, warning, editor), 420);
         var dialog = Ui.Dialog(title, scroller, action);
         dialog.DefaultButton = ContentDialogButton.None;
-        bool pending = false;
-        dialog.Closing += (_, e) => { if (pending) e.Cancel = true; };
+        bool pending = false, discarded = false;
+        discard.Click += (_, _) =>
+        {
+            if (pending) return;
+            discarded = true;
+            dialog.Hide();
+        };
+        dialog.Closing += (_, e) =>
+        {
+            if (pending) { e.Cancel = true; return; }
+            if (discarded || e.Result == ContentDialogResult.Primary || !documents.Changed) return;
+            e.Cancel = true;
+            problem.IsOpen = false;
+            warning.IsOpen = true;
+            scroller.ChangeView(null, 0, null, true);
+        };
         dialog.PrimaryButtonClick += async (_, e) =>
         {
             if (pending) { e.Cancel = true; return; }
@@ -76,6 +101,7 @@ internal static class LocalForms
             pending = true;
             editor.IsEnabled = false;
             problem.IsOpen = false;
+            warning.IsOpen = false;
             try { await apply(); }
             catch (Exception error)
             {
@@ -91,7 +117,14 @@ internal static class LocalForms
                 deferral.Complete();
             }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        ExitReminder = () =>
+        {
+            problem.Content = Label(L("请先保存或关闭编辑器，再退出应用。"));
+            problem.IsOpen = true;
+            scroller.ChangeView(null, 0, null, true);
+        };
+        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        finally { ExitReminder = null; }
     }
 
     internal static async Task View(FrameworkElement owner, string title, string content)

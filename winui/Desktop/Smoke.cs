@@ -14,10 +14,35 @@ namespace Client;
 
 public sealed partial class MainWindow
 {
+    private static void CheckSavedWindow()
+    {
+        var root = Directory.CreateTempSubdirectory("window-state-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "window-state.json");
+            File.WriteAllText(path, """{"width":1024,"height":704,"maximized":true}""");
+            var saved = SavedWindow.Read(root.FullName);
+            var restored = saved.Capture(new(1536, 1056), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Restored);
+            var maximized = restored.Capture(new(3840, 2160), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Maximized);
+            var minimized = maximized.Capture(new(0, 0), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
+            if (saved != new SavedWindow(1024, 704, true) || restored != new SavedWindow(1024, 704) ||
+                maximized != saved || minimized != saved)
+                throw new InvalidOperationException("DPI scaling or minimize/maximize lost the previous restored size.");
+            restored.Write(root.FullName);
+            if (SavedWindow.Read(root.FullName) != restored)
+                throw new InvalidOperationException("Restored window size was not persisted.");
+            File.WriteAllText(path, """{"width":-1,"height":2147483647}""");
+            if (SavedWindow.Read(root.FullName) != new SavedWindow())
+                throw new InvalidOperationException("An invalid window size should fall back to the default.");
+        }
+        finally { root.Delete(true); }
+    }
+
     private async Task SmokeTestAsync(bool live)
     {
         try
         {
+            if (!live) CheckSavedWindow();
             Smoke.Record("Reading product name");
             Title = Core.ProductName();
             foreach (var id in new[] { "overview", "connections", "policies", "rules" })
@@ -202,6 +227,8 @@ public sealed partial class MainWindow
                         }
                         await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
                         Surface.UpdateLayout();
+                        if (page is Views.EditorPage { HasUnsavedChanges: true })
+                            throw new InvalidOperationException($"{route.Id} reports unsaved changes before editing.");
                         if (page is Views.ConnectionsPage detail)
                         {
                             if (!detail.ConnectionDrawer.IsPaneOpen || detail.ConnectionDrawer.Pane is not
@@ -355,6 +382,9 @@ public sealed partial class MainWindow
                     }
                 }
             }
+            stage = "cancel a manual refresh with unsaved DNS edits";
+            Smoke.Record(stage);
+            await CheckUnsavedEditsAsync();
             stage = "switch the running window to English and back without translating user content";
             Smoke.Record(stage);
             if (ResolveLanguage("system", 0x0404) != "zh-CN" || ResolveLanguage("system", 0x0407) != "en-US" ||
@@ -391,6 +421,25 @@ public sealed partial class MainWindow
             // Use normal shutdown to exercise service teardown and network restoration.
             await Ui.Call("winui:quit");
         }
+    }
+
+    private async Task CheckUnsavedEditsAsync()
+    {
+        await NavigateAsync("dns-sniffer");
+        Surface.UpdateLayout();
+        var field = Descendants<TextBox>(Host).First(box => box.AcceptsReturn && !box.IsReadOnly);
+        var original = field.Text;
+        field.Text = "unsaved.example.test";
+        var refresh = RefreshAsync(manual: true);
+        if (_discardPrompt is not { } dialog)
+            throw new InvalidOperationException("A manual refresh skipped the unsaved changes prompt.");
+        for (int i = 0; i < 50 && !dialog.IsLoaded; ++i) await Task.Delay(50);
+        dialog.Hide();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!field.IsLoaded || field.Text != "unsaved.example.test" || !HasEdits)
+            throw new InvalidOperationException("Canceling refresh lost a pending DNS edit.");
+        field.Text = original;
+        if (HasEdits) throw new InvalidOperationException("Reverting a DNS field left the page marked as changed.");
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject

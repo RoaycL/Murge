@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
 
-internal sealed partial class NetworkPage : NativePage
+internal sealed partial class NetworkPage : EditorPage
 {
     private readonly RuntimePanel _runtime = new();
 
@@ -12,7 +12,7 @@ internal sealed partial class NetworkPage : NativePage
         var config = (await Call("tun-config:get")).Get("config");
         var bypass = await Call("system-proxy:get-proxy-bypass");
         token.ThrowIfCancellationRequested();
-        Body.Children.Clear();
+        ResetEditors();
         Body.Children.Add(Caption(L("管理 TUN 虚拟网卡、网络接管、网关模式和系统代理绕过设置。也可在概览页快速切换。")));
         Body.Children.Add(new Border
         {

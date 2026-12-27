@@ -5,14 +5,16 @@ using System.Text.Json.Nodes;
 
 namespace Client.Views;
 
-internal sealed partial class DnsSnifferPage : NativePage
+internal sealed partial class DnsSnifferPage : EditorPage
 {
     protected override async Task LoadAsync(CancellationToken token)
     {
-        var dns = new SettingsForm((await Call("dns:get")).Get("enhancement"), this);
-        var sniffer = new SettingsForm((await Call("sniffer:get")).Get("enhancement"), this);
+        var dnsState = (await Call("dns:get")).Get("enhancement");
+        var snifferState = (await Call("sniffer:get")).Get("enhancement");
         token.ThrowIfCancellationRequested();
-        Body.Children.Clear();
+        ResetEditors();
+        var dns = new SettingsForm(dnsState, this);
+        var sniffer = new SettingsForm(snifferState, this);
         Body.Children.Add(Hint(L("设置内核 DNS 解析、虚拟 IP、上游服务器、域名分流及嗅探规则。也可在概览页快速切换。")));
         Body.Children.Add(Divider());
         Body.Children.Add(SectionIntro(L("DNS 增强"), L("统一配置 DNS 解析模式、虚拟 IP 范围、服务器与域名分流。启用后会覆盖订阅中的同名 DNS 参数。")));

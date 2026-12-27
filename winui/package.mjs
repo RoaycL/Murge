@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import process from 'node:process'
-import { bundleResources, root, RUST_TARGETS } from '../scripts/windows-resources.mjs'
+import { bundleResources, checkMachine, root, RUST_TARGETS } from '../scripts/windows-resources.mjs'
 
 const arch = process.argv[2]
 if (!Object.hasOwn(RUST_TARGETS, arch)) throw new Error('Usage: node winui/package.mjs x64|arm64')
@@ -14,11 +14,6 @@ if (version !== cargoVersion) throw new Error('Desktop and installer versions mu
 const exe = brand.executableName + '.exe'
 const publish = join(root, 'out/winui', arch)
 const output = join(root, 'out/winui-setup', arch)
-for (const name of [exe, 'desktop_core.dll']) {
-  const info = statSync(join(publish, name))
-  if (!info.isFile() || !info.size) throw new Error('Missing WinUI binary: ' + name)
-}
-
 // Give the unpackaged app the same side-by-side resources as an installation.
 const payload = bundleResources(arch)
 const tray = join(root, 'resources/tray')
@@ -31,12 +26,17 @@ for (const [source, destination] of Object.entries(payload)) {
   copyFileSync(source, file)
 }
 
+for (const name of [exe, 'desktop_core.dll', 'resources/tun-service/tun-service.exe']) {
+  checkMachine(readFileSync(join(publish, name)), arch, name)
+}
+
 // Write the inverse file list for the uninstaller. Never recursively delete
 // a directory that may contain user files from another installation.
-function literal(value) {
+function escapePath(value) {
   if (!value || /["\r\n]/.test(value)) throw new Error('Invalid NSIS literal: ' + value)
-  return '"' + value.replaceAll('$', () => '$$') + '"'
+  return value.replaceAll('$', () => '$$')
 }
+const literal = value => '"' + escapePath(value) + '"'
 const name = brand.productName + '_' + version + '_' + arch + '-setup.exe'
 const file = join(output, name)
 const header = []
@@ -58,14 +58,14 @@ for (const relative of readdirSync(publish, { recursive: true }).sort()) {
   }
   const dir = path.slice(0, path.lastIndexOf('\\') + 1)
   if (dir !== lastDir) {
-    header.push('SetOutPath "$INSTDIR' + (dir ? '\\' + literal(dir.slice(0, -1)).slice(1, -1) : '') + '"')
+    header.push('SetOutPath "$INSTDIR' + (dir ? '\\' + escapePath(dir.slice(0, -1)) : '') + '"')
     lastDir = dir
   }
   header.push('File ' + literal(absolute))
-  remove.push('Delete "$INSTDIR\\' + literal(path).slice(1, -1) + '"')
+  remove.push('Delete "$INSTDIR\\' + escapePath(path) + '"')
 }
 header.push('!macroend', '!macro UninstallFiles', ...remove)
-for (const path of dirs.reverse()) header.push('RMDir "$INSTDIR\\' + literal(path).slice(1, -1) + '"')
+for (const path of dirs.reverse()) header.push('RMDir "$INSTDIR\\' + escapePath(path) + '"')
 header.push('!macroend', '')
 const staging = mkdtempSync(join(root, 'out/winui-nsis-'))
 try {
@@ -75,7 +75,8 @@ try {
   mkdirSync(output, { recursive: true })
   const compiler = process.env.MAKENSIS || (process.platform === 'win32'
     ? join(process.env['ProgramFiles(x86)'], 'NSIS/makensis.exe') : 'makensis')
-  execFileSync(compiler, ['-V2', '-DPAYLOAD=' + manifest, join(root, 'winui/installer.nsi')], { stdio: 'inherit' })
+  const flag = process.platform === 'win32' ? '/' : '-'
+  execFileSync(compiler, [flag + 'V2', flag + 'DPAYLOAD=' + manifest, join(root, 'winui/installer.nsi')], { stdio: 'inherit' })
   const digest = createHash('sha256').update(readFileSync(file)).digest('hex')
   writeFileSync(file + '.sha256', digest + '  ' + name + '\n')
   console.log('Built WinUI installer: ' + file + ' sha256=' + digest)

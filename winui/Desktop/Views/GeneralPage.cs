@@ -7,9 +7,10 @@ using Windows.System;
 
 namespace Client.Views;
 
-internal sealed partial class GeneralPage : NativePage
+internal sealed partial class GeneralPage : EditorPage
 {
     private bool backingUp;
+    private EditGroup? _webDavChanges;
     private const string Extension = ".murge-backup";
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -19,7 +20,8 @@ internal sealed partial class GeneralPage : NativePage
         var startup = await Call("startup:get-status");
         token.ThrowIfCancellationRequested();
         if (backingUp) return;
-        Body.Children.Clear();
+        ResetEditors();
+        _webDavChanges = null;
         Body.Children.Add(Preferences(settings, startup));
         Body.Children.Add(Card(L("打开目录"), Row(
             ActionButton(L("应用目录"), () => Call("app:open-directory", "application")),
@@ -74,7 +76,7 @@ internal sealed partial class GeneralPage : NativePage
         });
     }
 
-    private static StackPanel Preferences(JsonElement settings, JsonElement startup)
+    private StackPanel Preferences(JsonElement settings, JsonElement startup)
     {
         var status = Label("", true);
         var launch = Switch(startup.Bool("enabled"));
@@ -133,6 +135,10 @@ internal sealed partial class GeneralPage : NativePage
         ];
         var hidden = settings.Get("trayHiddenSections").Rows().Select(x => x.GetString()).ToHashSet();
         var entries = sections.Select(s => Switch(!hidden.Contains(s.Id))).ToArray();
+        var changes = Track();
+        changes.Watch(() => (silent.IsOn, tray.IsOn, guard.IsOn, update.IsOn, language.SelectedIndex,
+            scope.SelectedIndex, url.Text, editor.Text));
+        foreach (var item in entries) changes.Watch(() => item.IsOn);
         var save = ActionButton(L("保存偏好设置"), async () =>
         {
             var address = url.Text.Trim();
@@ -150,10 +156,15 @@ internal sealed partial class GeneralPage : NativePage
                 delayTestUrl = address, profileEditor = editor.Text,
                 trayHiddenSections = sections.Where((_, i) => !entries[i].IsOn).Select(s => s.Id).ToArray()
             };
+            if (patch.language != settings.Str("language", "system") && _webDavChanges?.Changed == true &&
+                !await Confirm(L("切换语言"), L("切换语言会重新加载本页，放弃未保存的 WebDAV 设置吗？"))) return;
+            var saved = changes.Checkpoint();
             var applied = await Call("app-settings:set", patch);
             foreach (var field in JsonSerializer.SerializeToElement(patch).EnumerateObject())
                 if (!JsonElement.DeepEquals(applied.Get(field.Name), field.Value))
                     throw new InvalidOperationException(LF($"设置项 {field.Name} 与保存结果不一致，请刷新后核对。"));
+            saved();
+            settings = applied;
             await Ui.Window.ChangeLanguageAsync(applied.Str("language", "system"));
             await Notice(L("偏好设置已保存"), L("开机启动行为将在下次登录时生效。"));
         }, true);
@@ -254,6 +265,9 @@ internal sealed partial class GeneralPage : NativePage
         var summary = Label("", true);
         var intervals = settings.Get("intervals").Rows().Select(x => x.GetInt32()).ToArray();
         hours.ItemsSource = intervals.Select(h => LF($"每 {h} 小时")).ToArray();
+        var edits = _webDavChanges = Track();
+        edits.Watch(() => (address.Text, path.Text, account.Text, auto.IsChecked, hours.SelectedIndex,
+            pass.Password.Length > 0, key.Password.Length > 0));
         void Display(JsonElement state)
         {
             if (state.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(L("无法读取 WebDAV 设置。"));
@@ -266,6 +280,7 @@ internal sealed partial class GeneralPage : NativePage
             key.PlaceholderText = state.Bool("hasPassphrase") ? L("已保存，留空沿用") : L("至少 8 位");
             auto.IsChecked = state.Bool("autoEnabled");
             hours.SelectedIndex = Array.IndexOf(intervals, (int)state.Int("intervalHours"));
+            edits.AcceptCurrent();
             var last = state.Int("lastSuccessAt");
             summary.Text = last > 0 ? LF($"上次备份成功  {LocalForms.Time(last)}") : L("暂无成功备份记录");
             if (state.Str("lastError") is { Length: > 0 } error) summary.Text += LF($"\n上次失败  {error}");

@@ -10,7 +10,9 @@
 | `.github/workflows/winui-build.yml` | Windows x64 和 ARM64 构建、NSIS 打包及 Windows 验证 |
 | `.github/workflows/release.yml` | 从版本标签生成安装包、签名和发布材料 |
 
-应用版本在 `package.json` 与 `desktop-core/Cargo.toml` 中保持一致，同时更新 `package-lock.json` 和 `desktop-core/Cargo.lock` 中的应用版本。发布标签取对应版本并加 `v` 前缀。发布前请在目标提交核对 CI 和 Windows 构建结果，另行记录[Windows 实机验收](WINDOWS_ACCEPTANCE.md)中实际完成的项目。
+应用版本在 `package.json` 与 `desktop-core/Cargo.toml` 中保持一致，同时更新 `package-lock.json` 和 `desktop-core/Cargo.lock` 中的应用版本。在 `docs/CHANGELOG.md` 写入对应版本的发布说明，从 `main` 的目标提交创建带 `v` 前缀的版本标签。发布前请在目标提交核对 CI 和 Windows 构建结果，另行记录[Windows 实机验收](WINDOWS_ACCEPTANCE.md)中实际完成的项目。
+
+提交到 `main` 的拉取请求使用临时密钥验证签名流程。手动触发 `release.yml` 会调用正式签名流程，但不会创建 Release 或移动更新源。推送版本标签才会执行发布步骤。
 
 ## 生成和检查安装包
 

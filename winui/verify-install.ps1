@@ -23,7 +23,8 @@ $version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Jso
 $registration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($brand.productName)"
 $notification = "HKLM:\Software\Classes\AppUserModelId\$($brand.appId)"
 $historical = @{}
-$install = Join-Path $env:ProgramFiles $brand.productName
+$defaultInstall = Join-Path $env:ProgramFiles $brand.productName
+$install = if ($Upgrade) { "$defaultInstall Upgrade Test" } else { $defaultInstall }
 $desktop = Join-Path $install "$($brand.executableName).exe"
 $uninstall = Join-Path $install 'uninstall.exe'
 $serviceRoot = Join-Path $env:ProgramData "$($template.namespaceId)\tun-service"
@@ -46,7 +47,7 @@ foreach ($hive in 'HKLM:\Software', 'HKLM:\Software\WOW6432Node', 'HKCU:\Softwar
         if (Test-Path -LiteralPath $key) { throw "Existing product registration: $key" }
     }
 }
-foreach ($path in $install, $serviceRoot, $notification, "$env:APPDATA/$($brand.appId)", "$env:LOCALAPPDATA/$($brand.appId)",
+foreach ($path in $defaultInstall, $install, $serviceRoot, $notification, "$env:APPDATA/$($brand.appId)", "$env:LOCALAPPDATA/$($brand.appId)",
         "$env:APPDATA/$($brand.productName)", "$env:LOCALAPPDATA/Programs/$($brand.productName)") {
     if (Test-Path -LiteralPath $path) { throw "Existing product files: $path" }
 }
@@ -76,9 +77,9 @@ function Assert-Installation([string] $ExpectedVersion, [switch] $WinUI) {
     }
     $entry = Get-ItemProperty -LiteralPath $registration
     if ($entry.DisplayVersion -ne $ExpectedVersion -or !$entry.UninstallString.Contains($uninstall, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Expected version $ExpectedVersion and the default uninstaller, found $($entry.DisplayVersion) at $($entry.UninstallString)."
+        throw "Expected version $ExpectedVersion and the registered uninstaller, found $($entry.DisplayVersion) at $($entry.UninstallString)."
     }
-    if (!(Test-Path -LiteralPath $uninstall -PathType Leaf)) { throw 'Missing uninstaller in the default installation directory.' }
+    if (!(Test-Path -LiteralPath $uninstall -PathType Leaf)) { throw 'Missing uninstaller in the registered installation directory.' }
     if ($WinUI -and (Get-ItemPropertyValue -LiteralPath $notification -Name DisplayName) -ne $brand.productName) {
         throw 'The notification identity was not registered for the desktop app.'
     }
@@ -160,7 +161,7 @@ function Get-ProxySnapshot {
 }
 
 if ($Upgrade) {
-    $asset = 'Murge_1.2.1_x64-setup.exe'
+    $asset = "$($brand.productName)_1.2.1_x64-setup.exe"
     $previous = Join-Path $env:RUNNER_TEMP $asset
     gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP
     if ($LASTEXITCODE -ne 0) { throw 'Unable to download the published 1.2.1 installer.' }
@@ -172,7 +173,7 @@ if ($Upgrade) {
 
 try {
     if ($Upgrade) {
-        Invoke-SilentSetup $previous
+        Invoke-SilentSetup $previous "/S /D=$install"
         Assert-Installation '1.2.1'
         $oldHash = (Get-FileHash -LiteralPath $desktop).Hash
         $saved = @(New-UpgradeFixture)
@@ -189,7 +190,10 @@ try {
         # service state marker distinguishes that path from an in-place update.
         $marker = "$serviceRoot/state/upgrade-probe.txt"
         [IO.File]::WriteAllText($marker, $oldHash)
-        Invoke-SilentSetup $installer '/S /UPDATE'
+        Invoke-SilentSetup $installer '/P /UPDATE'
+        if (Test-Path -LiteralPath "$defaultInstall/$($brand.executableName).exe") {
+            throw 'Upgrade forked the installation into the default location.'
+        }
         Assert-UserData $saved
         if ([IO.File]::ReadAllText($marker) -ne $oldHash -or (Get-FileHash -LiteralPath $desktop).Hash -eq $oldHash) {
             throw 'In-place update lost service state or kept the old desktop binary.'
@@ -213,7 +217,7 @@ try {
         Remove-TestInstallation
         Assert-UserData $saved
         $historical.Clear()
-        Invoke-SilentSetup $previous
+        Invoke-SilentSetup $previous "/S /D=$install"
         Assert-Installation '1.2.1'
         Assert-UserData $saved
         if ((Get-FileHash -LiteralPath $desktop).Hash -ne $oldHash -or (Test-Path -LiteralPath "$install/desktop_core.dll")) {

@@ -4,24 +4,24 @@ using static Client.Views.LocalForms;
 
 namespace Client.Views;
 
-internal sealed partial class ResourcesPage : NativePage
+internal sealed partial class ResourcesPage : EditorPage
 {
     private readonly ProvidersPage.Filters filters = new();
     private readonly ContentControl catalog = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private bool dirty;
+    protected override Task LoadAsync(CancellationToken token) => LoadResourcesAsync(token);
 
-    protected override async Task LoadAsync(CancellationToken token)
+    private async Task LoadResourcesAsync(CancellationToken token, bool providersOnly = false)
     {
-        var panel = await ProvidersPage.Build(this, true, () => LoadAsync(default), token, filters);
+        var panel = await ProvidersPage.Build(this, true, () => LoadResourcesAsync(default, true), token, filters);
         token.ThrowIfCancellationRequested();
         if (filters.Updating) return;
         catalog.Content = panel;
         // A provider refresh should not erase edits in the geodata fields.
-        if (dirty) return;
+        if (providersOnly && HasUnsavedChanges) return;
         var settings = await Call("geodata-settings:get");
         token.ThrowIfCancellationRequested();
-        if (dirty) return;
-        Body.Children.Clear();
+        if (providersOnly && HasUnsavedChanges) return;
+        ResetEditors();
         Body.Children.Add(Label(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。"), true));
         Body.Children.Add(catalog);
         Body.Children.Add(new Border
@@ -49,6 +49,9 @@ internal sealed partial class ResourcesPage : NativePage
         var hours = Field(L("更新间隔（1 至 168 小时）"), original.Int("updateIntervalHours", 24).ToString());
         string[] keys = ["geoip", "geosite", "mmdb", "asn"];
         var sources = keys.ToDictionary(k => k, k => Field(k.ToUpperInvariant(), original.Get("geoxUrls").Str(k)));
+        var changes = Track();
+        changes.Watch(() => (enabled.IsOn, dat.IsOn, auto.IsOn, loader.SelectedIndex, hours.Text));
+        foreach (var source in sources.Values) changes.Watch(() => source.Text);
         object Read()
         {
             if (!int.TryParse(hours.Text, out var interval) || interval < 1 || interval > 168)
@@ -71,16 +74,14 @@ internal sealed partial class ResourcesPage : NativePage
         var reset = ActionButton(L("还原"), async () =>
         {
             if (!await Confirm(L("还原地理数据设置"), L("放弃本页未保存的修改并重新读取设置？"))) return;
-            dirty = false;
-            try { await LoadAsync(default); }
-            catch { dirty = true; throw; }
+            await LoadAsync(default);
         });
         save.IsEnabled = reset.IsEnabled = false;
         void Invalidate()
         {
             if (!show.IsLoaded) return;
             generation++;
-            dirty = save.IsEnabled = reset.IsEnabled = true;
+            save.IsEnabled = reset.IsEnabled = changes.Changed;
             preview.Visibility = Visibility.Collapsed;
         }
         foreach (var control in new[] { enabled, dat, auto }) control.Toggled += (_, _) => Invalidate();
@@ -130,7 +131,7 @@ internal sealed partial class ResourcesPage : NativePage
                     throw new InvalidOperationException(L("地理数据设置已被其他操作修改，请先还原并核对后再保存。"));
                 original = await Call("geodata-settings:set", values);
                 if (!show.IsLoaded) return;
-                dirty = false;
+                changes.AcceptCurrent();
                 try { await LoadAsync(default); }
                 catch (Exception error)
                 {

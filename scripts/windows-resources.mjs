@@ -10,8 +10,18 @@ export const RUST_TARGETS = {
   arm64: 'aarch64-pc-windows-msvc'
 }
 
-// Installed relative to $INSTDIR. Kept in step with the Electron
-// `extraResources` list so both builds install the same tree.
+// Refuse a stale publish or a mixed-architecture installer even if every
+// file exists and the service template matches the manifest.
+export function checkMachine(bytes, arch, name) {
+  const expected = { x64: 0x8664, arm64: 0xaa64 }[arch]
+  const offset = bytes.length >= 64 ? bytes.readUInt32LE(0x3c) : 0
+  if (!expected || offset < 64 || offset + 6 > bytes.length || bytes.readUInt16LE(0) !== 0x5a4d ||
+      bytes.readUInt32LE(offset) !== 0x4550 || bytes.readUInt16LE(offset + 4) !== expected) {
+    throw new Error('Expected a ' + arch + ' Windows PE file: ' + name)
+  }
+}
+
+// Paths shared with the service installer and the NSIS hooks.
 const GEODATA_PATTERN = /\.(dat|metadb|mmdb)$|^resolved-assets\.json$/
 
 export function resolvedManifest(base = root) {

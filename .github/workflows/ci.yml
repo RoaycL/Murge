@@ -93,6 +93,9 @@ jobs:
           workspaces: desktop-core -> target
           shared-key: native-check
           cache-on-failure: true
+      - name: Install the file dialog backend's Wayland headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev
       - run: cargo fmt --manifest-path desktop-core/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path desktop-core/Cargo.toml --all-targets -- -D warnings
       - if: runner.os == 'Linux'

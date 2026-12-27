@@ -52,7 +52,7 @@ internal static class SettingsLayout
     }
 }
 
-internal sealed partial class KernelSettingsPage : NativePage
+internal sealed partial class KernelSettingsPage : EditorPage
 {
     protected override async Task LoadAsync(CancellationToken token)
     {
@@ -60,7 +60,7 @@ internal sealed partial class KernelSettingsPage : NativePage
         var settings = await Call("core-settings:get");
         var interfaces = await Call("app:list-network-interfaces");
         token.ThrowIfCancellationRequested();
-        Body.Children.Clear();
+        ResetEditors();
         Body.Children.Add(Hint(L("内核随应用运行，可切换稳定版、预览版、Smart 或指定版本。")));
         Body.Children.Add(VersionCard(manager));
         Body.Children.Add(Divider());
@@ -70,6 +70,7 @@ internal sealed partial class KernelSettingsPage : NativePage
         var network = new ComboBox { Header = L("出站网卡"), IsEditable = true, PlaceholderText = L("自动选择"), MinWidth = 200, MaxWidth = 340 };
         foreach (var item in interfaces.Rows()) network.Items.Add(item.GetString());
         network.Text = settings.Str("interfaceName");
+        form.Edits.Watch(() => network.Text);
         var submit = form.Actions("core-settings:set", L("内核设置已保存。重启内核后应用端口和运行参数。"), "core-settings:preview",
             prepare: model =>
             {
@@ -196,9 +197,10 @@ internal sealed partial class KernelSettingsPage : NativePage
 }
 
 // Each editor starts with the full model so controls leave unrelated settings intact.
-internal sealed class SettingsForm(JsonElement source, NativePage page)
+internal sealed class SettingsForm(JsonElement source, EditorPage page)
 {
     private readonly List<Action<JsonObject>> _read = [];
+    internal EditGroup Edits { get; } = page.Track();
 
     public static Expander Group(string title, params UIElement[] fields) => new()
     {
@@ -227,6 +229,7 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
     public CheckBox Flag(string key, string label)
     {
         var field = new CheckBox { Content = label, IsChecked = source.Bool(key), MinWidth = 0 };
+        Edits.Watch(() => field.IsChecked);
         _read.Add(model => model[key] = field.IsChecked == true);
         return field;
     }
@@ -238,6 +241,7 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
             Header = label, MinWidth = 146, ItemsSource = items.Select(i => i.Caption).ToArray(),
             SelectedIndex = Array.FindIndex(items, item => item.Value == source.Str(key))
         };
+        Edits.Watch(() => field.SelectedIndex);
         _read.Add(model =>
         {
             if (field.SelectedIndex >= 0) model[key] = items[field.SelectedIndex].Value;
@@ -252,6 +256,7 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
             Header = label, Minimum = min, Maximum = max, Value = source.Int(key),
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Width = 132
         };
+        Edits.Watch(() => NumberInput(field));
         _read.Add(model =>
         {
             if (!double.IsInteger(field.Value) || field.Value < min || field.Value > max)
@@ -261,9 +266,19 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
         return field;
     }
 
+    private static object NumberInput(NumberBox field)
+    {
+        // F5 does not move focus, so a NumberBox can still contain uncommitted input.
+        if (field.XamlRoot is { } root && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is TextBox input)
+            for (DependencyObject? node = input; node != null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+                if (node == field) return double.TryParse(input.Text, out var number) ? number : input.Text;
+        return field.Value;
+    }
+
     public TextBox Input(string key, string label)
     {
         var field = new TextBox { Header = label, Text = source.Str(key), MinWidth = 180 };
+        Edits.Watch(() => field.Text);
         _read.Add(model => model[key] = field.Text.Trim());
         return field;
     }
@@ -281,6 +296,7 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
             MinHeight = 76, MaxHeight = 160,
             Text = string.Join(Environment.NewLine, initial)
         };
+        Edits.Watch(() => field.Text.ReplaceLineEndings("\n"));
         _read.Add(model =>
         {
             var lines = field.Text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -316,7 +332,9 @@ internal sealed class SettingsForm(JsonElement source, NativePage page)
         var button = ActionButton(L("保存设置"), async () =>
         {
             feedback.Visibility = Visibility.Collapsed;
+            var saved = Edits.Checkpoint();
             await Call(save, Read());
+            saved();
             feedback.Text = message;
             feedback.Visibility = Visibility.Visible;
         }, true);

@@ -18,6 +18,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     Brand {},
+    AppData {},
     Start {},
     Installer {},
     Invoke {
@@ -153,7 +154,11 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
     let client = MihomoClient::new(port.into(), &settings.controller_secret)?;
     let pin = matches!(&request, Request::Pin { .. });
     match request {
-        Request::Brand {} | Request::Invoke { .. } | Request::Start {} | Request::Installer {} => {
+        Request::Brand {}
+        | Request::AppData {}
+        | Request::Invoke { .. }
+        | Request::Start {}
+        | Request::Installer {} => {
             unreachable!("not a controller operation")
         }
         Request::Overview {} => {
@@ -404,13 +409,26 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
             Ok(Value::Array(guard.closed.iter().cloned().collect()))
         }
         "winui:close" | "winui:quit" => {
+            let dirty = match (channel.as_str(), payload.as_slice()) {
+                (_, []) => false,
+                ("winui:close", [Value::Bool(value)]) => *value,
+                _ => {
+                    return Err(IpcError::invalid_argument(
+                        "关闭窗口时仅接受一个可选的布尔值",
+                    ))
+                }
+            };
             let settings = app.state::<Arc<crate::settings::SettingsStore>>().get();
             if channel == "winui:close" && lifecycle::tray_ready() && settings.close_to_tray {
                 notify("hide");
+            } else if dirty {
+                return Ok(json!({ "confirmQuit": true }));
+            } else if let Some(tray) = app.try_state::<Arc<crate::tray::TrayController>>() {
+                tray.handle_menu("quit").await;
             } else {
                 lifecycle::begin_application_shutdown(app.clone(), false).await;
             }
-            Ok(Value::Null)
+            Ok(json!({ "confirmQuit": false }))
         }
         "mihomo:logs-snapshot" => {
             let mut snapshot =
@@ -440,6 +458,11 @@ fn call(input: &[u8]) -> Result<Value, IpcError> {
                     .map_err(IpcError::internal)?
                     .product_name
             ))
+        }
+        Request::AppData {} => {
+            return Ok(json!(crate::paths::AppPaths::probe()
+                .app_data_root
+                .unwrap_or_default()))
         }
         Request::Start {} => return start(),
         Request::Installer {} => {

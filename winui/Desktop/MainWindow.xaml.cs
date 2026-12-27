@@ -24,6 +24,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private bool _closed;
     private bool _starting;
     private bool _closing;
+    private ContentDialog? _discardPrompt;
     internal Panel Overlays => OverlayLayer;
     internal List<SidebarEntry> Layout { get; private set; } = [];
 
@@ -54,11 +55,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         {
             if (Smoke.Enabled || (!Core.IsStandalone && !_starting)) return;
             e.Cancel = true;
-            if (_starting || _closing) return;
-            _closing = true;
-            try { await Ui.Call("winui:close"); }
-            catch (Exception error) { Report(error, L("无法关闭应用")); }
-            finally { _closing = false; }
+            await RequestCloseAsync(quit: false);
         };
         Closed += (_, _) =>
         {
@@ -80,8 +77,10 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         var area = monitor.WorkArea;
         var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         var scale = dpi == 0 ? 1d : dpi / 96d;
-        int width = Math.Min(area.Width, (int)Math.Round(1100 * scale));
-        int height = Math.Min(area.Height, (int)Math.Round(800 * scale));
+        var root = Core.AppData();
+        var previous = SavedWindow.Read(root);
+        int width = Math.Min(area.Width, (int)Math.Round(previous.Width * scale));
+        int height = Math.Min(area.Height, (int)Math.Round(previous.Height * scale));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = Math.Min(width, (int)Math.Round(720 * scale));
@@ -89,6 +88,48 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
             area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        if (root.Length > 0) TrackWindow(root, previous);
+    }
+
+    // A hidden login launch must not become visible just because the user
+    // maximized the window before signing out.
+    private void TrackWindow(string root, SavedWindow saved)
+    {
+        var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        bool pending = false;
+        void Flush()
+        {
+            debounce.Stop();
+            if (!pending) return;
+            try { saved.Write(root); pending = false; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!_closed) Report(error, L("无法保存窗口大小"));
+            }
+        }
+
+        debounce.Tick += (_, _) => Flush();
+        Closed += (_, _) => Flush();
+        Activated += FirstActivation;
+        void FirstActivation(object sender, WindowActivatedEventArgs args)
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            Activated -= FirstActivation;
+            if (saved.Maximized && AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+            AppWindow.Changed += (window, change) =>
+            {
+                if (!window.IsVisible) { Flush(); return; }
+                if ((!change.DidSizeChange && !change.DidPresenterChange) ||
+                    window.Presenter is not OverlappedPresenter current) return;
+                var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+                var next = saved.Capture(window.Size, dpi, current.State);
+                if (next == saved) return;
+                saved = next;
+                pending = true;
+                debounce.Stop();
+                debounce.Start();
+            };
+        }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -213,20 +254,64 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     {
         if (message == "restart") SingleInstance.Restart();
         if (_closed) return;
+        if (message == "request-quit")
+        {
+            _ = RequestCloseAsync(quit: true);
+            return;
+        }
         if (message == "hide")
         {
             _timer.Stop();
             AppWindow.Hide();
             return;
         }
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-            presenter.Restore();
-        AppWindow.Show();
-        Activate();
+        Reveal();
         if (message == "restore-failed")
             Report(new InvalidOperationException(L("系统网络设置未能恢复，应用已保持运行。请检查系统代理和 TUN 后重试。")), L("退出已取消"));
         else if (message.StartsWith('/')) Navigate(message);
         else if (_page is not NativePage { AutoRefresh: false }) _ = RefreshAsync();
+    }
+
+    private void Reveal()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+            presenter.Restore();
+        AppWindow.Show();
+        Activate();
+    }
+
+    private bool HasEdits => LocalForms.ExitReminder != null || _page is EditorPage { HasUnsavedChanges: true };
+
+    private async Task RequestCloseAsync(bool quit)
+    {
+        if (_starting || _closing || _closed || _discardPrompt != null) return;
+        _closing = true;
+        try
+        {
+            // The backend knows whether the tray is available. Hiding keeps the editor alive.
+            if (!quit && !(await Ui.Call("winui:close", HasEdits)).Bool("confirmQuit")) return;
+            if (HasEdits) Reveal();
+            if (LocalForms.ExitReminder is { } remind) { remind(); return; }
+            if (await MayDiscardAsync(L("退出应用将丢失本页未保存的修改。")))
+                await Ui.Call("winui:quit");
+        }
+        catch (Exception error) { Report(error, L("无法关闭应用")); }
+        finally { _closing = false; }
+    }
+
+    private async Task<bool> MayDiscardAsync(string message)
+    {
+        // A modal editor owns its own cancellation prompt. Never replace its backing page.
+        if (_discardPrompt != null || LocalForms.ExitReminder != null) return false;
+        if (!HasEdits) return true;
+        try
+        {
+            var dialog = _discardPrompt = Ui.Dialog(L("有未保存的修改"), ScrollContent(Label(message)), L("放弃修改"));
+            dialog.CloseButtonText = L("继续编辑");
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (Exception error) { Report(error, L("操作已取消")); return false; }
+        finally { _discardPrompt = null; }
     }
 
     internal async void Navigate(string route)
@@ -234,6 +319,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         var id = route.TrimStart('/').Split('?', '#')[0];
         if (id == "config") id = "profiles";
         if (id == _current || _starting || _closed) return;
+        if (!await MayDiscardAsync(L("离开本页将丢失未保存的修改。")))
+        {
+            Navigation.SelectedItem = _items.GetValueOrDefault(_current ?? "") ?? _items["more"];
+            return;
+        }
         if (!_items.ContainsKey(id) && _current != null) _history.Push(_current);
         else _history.Clear();
         await NavigateAsync(id);
@@ -246,7 +336,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             drawer.IsPaneOpen = false;
             return;
         }
-        if (_history.TryPop(out var id)) await NavigateAsync(id);
+        if (_history.Count > 0 && await MayDiscardAsync(L("离开本页将丢失未保存的修改。")) &&
+            _history.TryPop(out var id)) await NavigateAsync(id);
     }
 
     private IRefreshPage ShowPage(string id)
@@ -297,6 +388,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     internal async Task RefreshAsync(bool manual = false)
     {
         if (_closed || _request != null || _page == null) return;
+        if (manual && !await MayDiscardAsync(L("刷新本页将丢失未保存的修改。"))) return;
         if (manual && _page is RulesPage rules) rules.InvalidateSources();
         _timer.Stop();
         using var request = new CancellationTokenSource();

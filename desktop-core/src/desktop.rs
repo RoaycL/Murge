@@ -98,6 +98,7 @@ services! {
     Arc<crate::icons::DesktopServices>,
     Arc<crate::network_metadata::NetworkMetadataService>,
     Arc<crate::startup::StartupService>,
+    Arc<crate::tray::TrayController>,
     Arc<crate::substore::SubStoreService>,
     Arc<crate::system_proxy::SystemProxyService>,
     Arc<crate::tun::TunCoordinator>,

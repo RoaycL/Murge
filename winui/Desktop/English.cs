@@ -6,6 +6,7 @@ internal static partial class Locale
     private static readonly Dictionary<string, string> Translations = new(StringComparer.Ordinal)
     {
         // Core.cs
+        ["无法保存窗口大小"] = "Could not save the window size",
         ["请求内容超过 32 MiB，请缩小配置后重试。"] = "Request exceeds 32 MiB. Reduce the configuration size and try again.",
         ["原生组件未能处理请求。"] = "The native component could not process this request.",
         ["无法连接本地内核，请在概览检查内核状态。"] = "Cannot reach the local core. Check its status in Overview.",
@@ -14,6 +15,17 @@ internal static partial class Locale
         ["内核未返回数据。"] = "The core returned no data.",
 
         // MainWindow.xaml.cs
+        ["有未保存的修改"] = "Unsaved changes",
+        ["放弃修改"] = "Discard changes",
+        ["继续编辑"] = "Keep editing",
+        ["退出应用将丢失本页未保存的修改。"] = "Quitting will discard unsaved changes on this page.",
+        ["离开本页将丢失未保存的修改。"] = "Leaving this page will discard your unsaved changes.",
+        ["刷新本页将丢失未保存的修改。"] = "Refreshing this page will discard your unsaved changes.",
+        ["关闭编辑器将丢失未保存的修改。"] = "Closing the editor will discard your unsaved changes.",
+        ["请先保存或关闭编辑器，再退出应用。"] = "Save or close the editor before quitting.",
+        ["操作已取消"] = "Action canceled",
+        ["切换语言"] = "Change language",
+        ["切换语言会重新加载本页，放弃未保存的 WebDAV 设置吗？"] = "Changing the language reloads this page. Discard your unsaved WebDAV settings?",
         ["无法关闭应用"] = "Could not close the app",
         ["正在启动"] = "Starting…",
         ["启动失败"] = "Startup failed",

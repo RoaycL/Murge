@@ -14,7 +14,7 @@
 
 ## 重命名检查
 
-1. 更新品牌配置，核对 `resources/icon.ico`、`resources/tray/`、`desktop-core/icons/icon.ico` 等图标。运行 `npm run brand:check`。
+1. 更新品牌配置，核对 `resources/icon.ico` 和 `resources/tray/` 等图标。运行 `npm run brand:check`。
 2. 先决定是否保留 `appId`、可执行文件名和协议标识。仅更换显示名称时应保持数据命名空间稳定。变更 `appId` 会影响已有配置和服务标识，需要单独设计迁移并记录回退方式。
 3. 按 [Windows 构建说明](../winui/README.md)重新生成内核资源、服务模板与安装包。核对进程名、标题、通知、托盘和安装目录，验证服务接受本次安装的主程序。
 4. 使用隔离测试环境验证升级、用户数据保留及卸载，检查旧安装器遗留的快捷方式和服务。

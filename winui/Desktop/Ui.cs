@@ -34,9 +34,16 @@ internal static class Ui
 
     internal static FontFamily DisplayFont(string value)
     {
-        var name = value.Split(',')[0].Trim().Trim('"', '\'');
-        return new FontFamily(name.Length > 0 && name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-')
-            ? name : "Segoe UI Variable");
+        var names = value.Split(',').Select(name => name.Trim().Trim('"', '\''))
+            .Where(name => name.Length > 0 && name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '.' or '_'))
+            .Select(name => name.ToLowerInvariant() switch
+            {
+                "sans-serif" or "system-ui" => "Segoe UI Variable",
+                "serif" => "Times New Roman",
+                "monospace" => "Consolas",
+                _ => name
+            });
+        return new FontFamily(string.Join(", ", names.DefaultIfEmpty("Segoe UI Variable")));
     }
 
     private static double _fontSize = 14;

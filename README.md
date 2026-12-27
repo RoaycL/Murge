@@ -132,6 +132,8 @@ Murge 是一款 Windows 桌面客户端，用于管理 Mihomo 配置、代理策
 
 **切换版本前先[导出加密备份](docs/CONFIG_BACKUP.md)，保留升级前的备份和口令。** 两版共用程序目录、核心服务和用户配置。切换前请从托盘退出应用。旧版自定义 CSS 会保留，WinUI 使用[原生外观设置](docs/CUSTOM_STYLE.md)。
 
+新版沿用原来的配置、规则、字号、强调色和窗口大小。原来存放在网页本地存储中的主题、侧栏顺序和活动页布局，需要在新版首次使用时重新设置。
+
 如需回到旧版，请先从 Windows「已安装的应用」完整卸载新版，再安装 [v1.2.1](https://github.com/RoaycL/Murge/releases/tag/v1.2.1)。不要直接覆盖降级。若旧版无法读取新版导出的备份，请使用升级前保留的备份。旧界面源码保存在 [tauri-legacy](https://github.com/RoaycL/Murge/tree/tauri-legacy)。
 
 目前不提供 macOS 版本。如需 macOS 客户端，可使用 [Surge](https://nssurge.com)。

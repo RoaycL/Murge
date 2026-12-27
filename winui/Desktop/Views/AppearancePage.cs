@@ -7,7 +7,7 @@ using Windows.System;
 
 namespace Client.Views;
 
-internal sealed partial class AppearancePage : NativePage
+internal sealed partial class AppearancePage : EditorPage
 {
     private Action? _sync;
 
@@ -111,7 +111,7 @@ internal sealed partial class AppearancePage : NativePage
     {
         var style = await Call("ui-style:get");
         token.ThrowIfCancellationRequested();
-        Body.Children.Clear();
+        ResetEditors();
         Body.Spacing = 25;
         var choices = new Grid { ColumnSpacing = 12, MaxWidth = 804 };
         var ticks = new Dictionary<string, FontIcon>();
@@ -194,6 +194,8 @@ internal sealed partial class AppearancePage : NativePage
         var accent = new TextBox { Header = L("自定义强调色"), Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
         AutomationProperties.SetName(accent, L("强调色十六进制值"));
         var palette = AccentPalette(accent);
+        var edits = Track();
+        edits.Watch(() => (SizeIndex(), font.Text.Trim(), accent.Text.Trim().ToLowerInvariant()));
         var validation = Label("", true);
         validation.Visibility = Visibility.Collapsed;
         var preview = Label(L("显示效果预览  ·  Windows  123"));
@@ -212,12 +214,14 @@ internal sealed partial class AppearancePage : NativePage
                 var color = accent.Text.Trim().ToLowerInvariant();
                 if (SizeIndex() < 0) throw new ArgumentException(L("请选择字号。"));
                 var requestedFont = font.Text.Trim();
+                var savedStyle = edits.Checkpoint();
                 var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[SizeIndex()] });
                 ApplyStyle(saved);
                 if (!IsLoaded) return;
                 if (accent.Text.Trim().Equals(color, StringComparison.OrdinalIgnoreCase)) accent.Text = saved.Str("accent");
                 if (requestedFont.Length > 0 && saved.Str("fontFamily").Length == 0)
                     throw new ArgumentException(L("无法识别字体名称，已恢复系统字体。"));
+                savedStyle();
                 await Notice(L("样式已保存"), L("部分控件会在重新打开页面后采用新样式。"));
             }, true)
         };

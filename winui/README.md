@@ -52,10 +52,14 @@ node winui/package.mjs arm64
 
 ## 验证
 
+以下命令适用于隔离的 Windows x64 测试环境。Rust 测试依赖清单指定的内核及 Node 测试程序。建议使用单独的 PowerShell 会话，避免测试环境变量影响后续操作。
+
 ```powershell
 npm test
-cargo test --locked --manifest-path desktop-core/Cargo.toml --lib
 npm run tun-service:test
+node scripts/ci-prepare.mjs
+$env:MURGE_KERNEL_FIXTURE_COMMAND = (Get-Command node.exe).Source
+cargo test --locked --manifest-path desktop-core/Cargo.toml --lib --profile winui --target x86_64-pc-windows-msvc -- --include-ignored
 ```
 
 构建 x64 应用后，可在隔离测试环境运行 `./winui/smoke.ps1 -EvidenceDirectory ./out/winui-evidence`。脚本使用临时应用数据目录，先检查空配置，再下载并核对 `resources/mihomo-assets.json` 中指定的 x64 内核大小和 SHA-256，在回环地址测试概览、连接、策略和规则。
@@ -63,3 +67,5 @@ npm run tun-service:test
 `verify-install.ps1` 仅供全新的 GitHub 托管 Windows x64 运行器使用。它检查静默安装、文件摘要、服务身份和卸载清理。安装版测试会启动实际程序，导入隔离配置，核对规则顺序和策略切换，检查不同窗口尺寸、字号和主题下的页面及抽屉，并验证切换英文和切回中文时的导航、控件和用户原文。
 
 截图只包含 XAML 树，不含桌面合成器的实际模糊和系统标题栏按钮。运行 `-Upgrade` 模式时，脚本还会核对 v1.2.1 到候选版本的原地升级、卸载新版后重装 v1.2.1、服务状态与用户文件保留。既有生产配置的迁移、系统重启、ARM64 原生运行和真实 TUN 数据流仍需[单独验收](../docs/WINDOWS_ACCEPTANCE.md)。
+
+升级时安装器会沿用已登记在 Program Files 下的旧版目录。若旧目录在其他位置，或路径包含重解析点，安装器会停止并给出提示。请先备份配置，卸载旧版后再安装新版。

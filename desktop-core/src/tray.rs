@@ -1506,16 +1506,25 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
     let refresher = TrayRefresher::new(controller.clone());
     let hover = refresher.clone();
     let dispatch = controller.clone();
+    let services = app.clone();
     native_view.start(
         move || hover.trigger(),
         move || crate::lifecycle::reveal_main_window(&app),
         move |id| {
+            if id == "quit" {
+                // Let the active editor confirm unsaved changes before shutdown.
+                // Force quit remains on the independent tray thread.
+                crate::winui::notify("request-quit");
+                return;
+            }
             let controller = dispatch.clone();
             desktop::spawn(async move {
                 controller.handle_menu(&id).await;
             });
         },
     )?;
+
+    services.manage(controller.clone());
 
     // Status listeners re-render immediately (the TS onStatus subscribers).
     {

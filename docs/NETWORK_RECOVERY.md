@@ -25,10 +25,13 @@ Murge 会改动两处系统网络状态：**系统代理**（当前用户的 Int
 Murge 崩溃后，核心服务里的 mihomo 可能仍在运行，所有流量继续经过 TUN。先按上面的方法重新打开 Murge 并关闭 TUN。如果 Murge 打不开，可以在**管理员** PowerShell 中停止核心服务，服务停止时会结束它启动的 mihomo 并关闭 IPv4 转发：
 
 ```powershell
-Get-Service ProxyDesktopTun_* | Stop-Service
+$template = Get-Content -Raw "$env:ProgramFiles\Murge\resources\tun-service\service-template.json" | ConvertFrom-Json
+$service = $template.serviceName
+if ($service -cnotmatch '^ProxyDesktopTun_[0-9a-f]{16}$') { throw '无法确认核心服务名称' }
+Stop-Service -Name $service
 ```
 
-核心服务下次开机时会自动启动。想立即再用 TUN，在管理员 PowerShell 中运行 `Get-Service ProxyDesktopTun_* | Start-Service`。
+如果安装目录不同，请替换模板路径。读不到模板或无法确认服务名时请停止操作。需要重新启用服务时，在同一管理员 PowerShell 会话中运行 `Start-Service -Name $service`。
 
 ## 卸载之后网络异常
 

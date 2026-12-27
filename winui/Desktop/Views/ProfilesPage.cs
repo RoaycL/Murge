@@ -139,10 +139,26 @@ internal sealed partial class ProfilesPage : NativePage
         var name = Field("名称（可选）");
         var url = new PasswordBox { Header = "订阅地址", PlaceholderText = "https://" };
         var activate = new CheckBox { Content = "导入后立即使用" };
+        JsonElement imported = default;
         if (await Edit(this, "从订阅链接导入", "导入", async () =>
         {
-            await Call("profiles:import-from-url", name.Text.Trim(), Required(url.Password, "订阅地址"), activate.IsChecked == true);
-        }, name, url, activate)) await LoadAsync(default);
+            imported = await Call("profiles:import-from-url", name.Text.Trim(), Required(url.Password, "订阅地址"), false);
+        }, name, url, activate)) await FinishImport(imported, activate.IsChecked == true);
+    }
+
+    // A failed kernel reload restores the active pointer but keeps the new profile.
+    // Close the import dialog before activation so a retry cannot duplicate it.
+    private async Task FinishImport(JsonElement imported, bool activate)
+    {
+        if (activate)
+        {
+            try { await Call("profiles:activate", imported.Str("id")); }
+            catch (Exception error)
+            {
+                await Notice("已导入，未能启用", $"配置已保存在“我的配置”。请修正问题后点击“使用此配置”，无需重复导入。\n{error.Message}");
+            }
+        }
+        if (IsLoaded) await LoadAsync(default);
     }
 
     private async Task ImportFile()
@@ -181,13 +197,14 @@ internal sealed partial class ProfilesPage : NativePage
         if (create) fields.Add(name);
         fields.AddRange([editor, validate, status]);
         if (create) fields.Add(activate);
+        JsonElement imported = default;
         if (await Edit(this, create ? "导入配置" : $"编辑 · {name.Text}", create ? "导入" : "保存", async () =>
         {
             string document = Document(editor, initial ?? original);
             if (create)
             {
                 object source = file == null ? new { type = "manual" } : new { type = "file", path = file };
-                await Call("profiles:import", new { name = Required(name.Text, "配置名称"), document, source, activate = activate.IsChecked == true });
+                imported = await Call("profiles:import", new { name = Required(name.Text, "配置名称"), document, source, activate = false });
             }
             else
             {
@@ -195,6 +212,6 @@ internal sealed partial class ProfilesPage : NativePage
                     throw new InvalidOperationException("配置已更改。请保留本次修改并重新打开文档核对。");
                 await Call("profiles:replace-document", id, document);
             }
-        }, fields.ToArray())) await LoadAsync(default);
+        }, fields.ToArray())) await FinishImport(imported, create && activate.IsChecked == true);
     }
 }

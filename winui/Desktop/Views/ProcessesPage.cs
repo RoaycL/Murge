@@ -61,6 +61,8 @@ internal sealed class ActiveConnections
     private readonly TextBlock status = Label("正在检查内核状态…", true);
     private readonly StackPanel content;
     private readonly TextBlock detail = Label("");
+    private readonly TextBlock history = Label("", true);
+    private Group? retained;
     private readonly bool byProcess;
     private Group[] groups = [], filtered = [];
     private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
@@ -73,12 +75,13 @@ internal sealed class ActiveConnections
         var button = ActionButton(action, async () =>
         {
             var group = Selected ?? throw new InvalidOperationException(byProcess ? "请先选择一个进程。" : "请先选择一台设备。");
+            if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException("该设备当前没有活跃连接。");
             await run(group);
         });
         list.SelectionChanged += (_, _) => Describe();
         search.TextChanged += (_, _) => Filter();
         order.SelectionChanged += (_, _) => Filter();
-        content = Stack(Row(search, order), list, detail, button);
+        content = Stack(Row(search, order), list, detail, button, history);
         content.Visibility = Visibility.Collapsed;
         View = Card(byProcess ? "活跃进程" : "已连接设备", Row(status, ActivityPage.Link("前往概览", "/overview")), content);
     }
@@ -98,6 +101,7 @@ internal sealed class ActiveConnections
     internal void Update(JsonElement snapshot, Func<string, string>? describeAddress = null)
     {
         content.Visibility = Visibility.Visible;
+        TrafficHistory.Observe(snapshot.Get("connections").Rows());
         groups = snapshot.Get("connections").Rows().GroupBy(connection =>
         {
             var meta = connection.Get("metadata");
@@ -115,6 +119,8 @@ internal sealed class ActiveConnections
     {
         var previous = Selected;
         var term = search.Text.Trim();
+        if (previous != null) retained = previous with { Items = [], Up = 0, Down = 0 };
+        if (retained != null && groups.Any(g => g.Name == retained.Name && g.Path == retained.Path)) retained = null;
         var matches = groups.Where(g => g.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
             || g.Path.Contains(term, StringComparison.OrdinalIgnoreCase));
         filtered = (order.SelectedIndex switch
@@ -123,7 +129,8 @@ internal sealed class ActiveConnections
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
             _ => matches.OrderByDescending(g => g.Up + g.Down)
         }).ToArray();
-        status.Text = $"当前 {filtered.Length} / {groups.Length} 项   ·   仅统计活跃连接的累计流量";
+        status.Text = $"当前 {filtered.Length} / {groups.Length} 项   ·   列表按活跃连接统计";
+        if (retained != null && term.Length == 0) filtered = filtered.Append(retained).ToArray();
         list.ItemsSource = filtered.Select(g =>
             $"{g.Title}   ·   {g.Items.Length} 条   ↑ {Format.Bytes(g.Up)}   ↓ {Format.Bytes(g.Down)}").ToArray();
         list.SelectedIndex = previous == null ? -1 : Array.FindIndex(filtered, g => g.Name == previous.Name && g.Path == previous.Path);
@@ -134,7 +141,15 @@ internal sealed class ActiveConnections
     {
         if (Selected is not { } group)
         {
+            history.Text = "";
             detail.Text = filtered.Length == 0 ? "暂无匹配的连接。" : "选择一项查看连接详情。";
+            return;
+        }
+        history.Text = TrafficHistory.Describe(byProcess, group.Name, group.Path) +
+            "\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。";
+        if (group.Items.Length == 0)
+        {
+            detail.Text = $"{group.Title}   ·   所有连接均已结束";
             return;
         }
         var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();

@@ -1,34 +1,50 @@
-# Windows 原生预览
+# Windows 原生界面
 
-使用 WinUI 3 和 C# 实现原生窗口。应用通过同进程的 `desktop_core.dll` 调用 Rust，与现有桌面版共用控制器客户端、返回值校验和品牌配置。预览包独立运行，不会覆盖现有安装、接管特权服务或修改系统代理。
+`winui3` 分支用 WinUI 3、C# 和 .NET 10 提供窗口与导航。应用在同一进程内加载 Rust 的 `desktop_core.dll`，复用现有配置存储、内核、托盘、系统代理、TUN 服务和退出恢复流程。后台仍使用 Tauri 的应用生命周期与插件，主窗口和托盘菜单均不创建 WebView。第三方 Sub-Store 控制台在默认浏览器中打开。
 
-## 试用
+## 安装预览版
 
-1. 保持现有桌面版和内核运行，在 GitHub Actions 的 **WinUI 3 preview** 中下载与机器一致的 `winui-preview-x64` 或 `winui-preview-arm64`。
-2. 在 Windows 10 2004 或更新版本的系统中完整解压，用同一 Windows 用户启动 `Desktop.exe`。这是未签名的独立预览包。
-3. 在概览核对内核版本、模式、端口、流量与连接数。连接页可按域名或进程搜索，选中后可查看命中规则和策略链，也可以关闭该连接。
-4. 策略页支持切换手动选择组的节点。关闭连接和切换节点会改变正在运行的内核，操作后会回读确认。这里不会写入原桌面版的节点偏好。
-5. 规则页显示内核实际加载的规则及匹配顺序，支持搜索。当前版本没有本地规则编辑器。要编辑规则或管理系统代理、TUN、服务、订阅及更新，请继续使用现有桌面版。
+在 GitHub Actions 的 **WinUI 3 preview** 中选择成功构建，下载对应架构的 `winui-setup-x64` 或 `winui-setup-arm64`。解压后用 `Get-FileHash -Algorithm SHA256` 与同目录的 `.sha256` 比对，再运行安装器。需要 Windows 10 2004 或更高版本。
 
-预览版只读取当前用户 `%APPDATA%\<brand.appId>\core-settings.json` 的控制器端口和认证配置。每次请求重新读取，只访问回环地址，不使用系统代理，不接受重定向。未找到设置或内核离线时显示错误。不会启动第二个内核。
+**这是未签名的整机安装包，会使用与现有桌面版相同的程序目录、服务和用户配置。** 试用前请备份配置并退出原版，建议先在测试系统使用。正式更新通道的安装包可能切回原版界面。不要与原版同时运行。
 
-## 从源码构建
+## 使用
 
-在 Windows 上安装 .NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ 桌面构建工具和 Windows SDK。交叉编译 ARM64 还需安装 ARM64 C++ 工具。仓库根目录执行以下命令。
+- 从“活动”和“概览”查看流量、连接数、内核与服务状态。连接、进程、设备和策略支持查看实际运行数据。
+- 连接中创建的分流规则保存在“规则 → 本地规则”。新规则放在首位，可在运行规则按内核顺序确认。已经建立的连接仍展示建立时命中的规则。
+- “配置”管理订阅、文件和手写 YAML。“覆写”和“外部资源”管理订阅外的修改和资源。“更多”提供本地节点、DNS 查询、资源提供方、应用设置、日志及诊断导出。
+- “更多 → 外观”设置原生主题、字体和侧边栏。原版自定义 CSS 会保留，但 WinUI 不解释网页样式。侧栏隐藏的页面仍可从“更多”访问。
+
+## 构建
+
+需要 PowerShell 7.4 或以上、Node.js 22、Go 1.25、.NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ 桌面构建工具及 Windows SDK。ARM64 交叉编译另需 ARM64 C++ 工具。在仓库根目录执行以下命令。
 
 ```powershell
+$arch = 'x64' # 或 arm64
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-./winui/build.ps1 -Architecture x64
-./winui/build.ps1 -Architecture arm64
+npm ci --include=dev
+npm run kernel:prepare
+node scripts/build-tun-service.mjs $arch
+./winui/build.ps1 -Architecture $arch -Configuration Release
+node winui/package.mjs $arch
 ```
 
-独立发布目录为 `out/winui/<架构>`。请使用脚本生成匹配架构的 Rust DLL 和 Windows App SDK 运行库。
+`build.ps1` 生成 `out/winui/<架构>` 下的原生应用和运行库。`package.mjs` 补齐内核、服务、地理数据库与托盘资源，使用项目现有 NSIS 安装钩子生成 `out/winui-setup/<架构>`。只执行构建不会安装系统服务。
 
 ## 验证
 
 ```powershell
-cargo test --locked --manifest-path native/winui-core/Cargo.toml
-pwsh -File ./winui/smoke.ps1 -EvidenceDirectory ./out/winui-evidence
+Push-Location src-tauri
+try {
+  $env:TAURI_CONFIG = '{"build":{"frontendDist":null,"devUrl":null},"app":{"windows":[]}}'
+  node ../scripts/ci-tauri-tests.mjs --winui
+} finally {
+  Remove-Item Env:TAURI_CONFIG
+  Pop-Location
+}
+./winui/smoke.ps1 -EvidenceDirectory ./out/winui-evidence
 ```
 
-第二条命令需要先构建 x64 包。它在独立的临时用户目录中依次验证无配置和真实内核已启动两种状态，逐一实例化四个原生页面并读取数据。测试下载仓库清单指定的内核，验证文件大小和 SHA-256，仅绑定回环地址，退出时清理测试进程和目录。可选参数 `-EvidenceDirectory` 指定测试画面的保存目录。CI 单独上传四张 PNG 到 `winui-evidence`。ARM64 仅交叉编译。真实服务安装、开机启动和原位升级不在此预览的验证范围内。
+第二条命令需要先构建 x64 应用。脚本使用临时用户目录，验证无配置时的报错，并用清单锁定且核对过摘要的内核运行回环连接，检查概览、连接、策略、规则的实际控件数据。
+
+`verify-install.ps1` 仅在全新的 GitHub 托管 Windows x64 环境执行。它验证静默安装、文件摘要和服务身份，启动已安装的程序，导入测试配置并检查规则优先级和策略切换，渲染 26 个页面和深色概览，最后检查卸载清理。界面截图保存在 `winui-evidence`。ARM64 执行交叉编译和打包。截图检查不涵盖每个交互，升级旧安装、系统重启以及真实网络的 TUN 数据流仍需单独验收。

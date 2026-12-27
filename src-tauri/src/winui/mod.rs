@@ -36,6 +36,10 @@ enum Request {
         group: String,
         member: String,
     },
+    Pin {
+        group: String,
+        member: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -123,6 +127,13 @@ fn connection_row(connection: &Value) -> Result<Value, IpcError> {
     }))
 }
 
+fn policy_group(proxy: &Value) -> Value {
+    json!({
+        "name": proxy["name"], "type": proxy["type"], "current": text(proxy, "now"),
+        "fixed": text(proxy, "fixed"), "members": proxy["all"], "icon": text(proxy, "icon")
+    })
+}
+
 fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
     let mut groups = Vec::new();
     for proxy in snapshot["proxies"]
@@ -133,9 +144,7 @@ fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
         if proxy["hidden"] == true || !proxy["all"].is_array() {
             continue;
         }
-        groups.push(json!({
-            "name": proxy["name"], "type": proxy["type"], "current": text(proxy,"now"), "members": proxy["all"], "icon": text(proxy,"icon")
-        }));
+        groups.push(policy_group(proxy));
     }
     Ok(Value::Array(groups))
 }
@@ -143,6 +152,7 @@ fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
 async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError> {
     let port = settings.controller_port;
     let client = MihomoClient::new(port.into(), &settings.controller_secret)?;
+    let pin = matches!(&request, Request::Pin { .. });
     match request {
         Request::Brand {} | Request::Invoke { .. } | Request::Start {} | Request::Installer {} => {
             unreachable!("not a controller operation")
@@ -188,16 +198,25 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
             ))
         }
         Request::Policies {} => policy_groups(&client.get_proxies().await?),
-        Request::Select { group, member } => {
+        Request::Select { group, member } | Request::Pin { group, member } => {
             let (group, member) = mihomo::parse_proxy_selection(&json!(group), &json!(member))?;
             let proxies = client.get_proxies().await?;
             let selected = &proxies["proxies"][&group];
+            let kind = text(selected, "type");
+            let can_choose = |proxy: &Value| {
+                proxy["type"] == kind
+                    && proxy["name"] == group
+                    && proxy["hidden"] != true
+                    && proxy["all"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item == &member))
+            };
             if matches!(group.as_str(), "." | "..")
-                || selected["type"] != "Selector"
-                || selected["hidden"] == true
-                || !selected["all"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item == &member))
+                || !matches!(
+                    (pin, kind),
+                    (true, "URLTest" | "Fallback") | (false, "Selector")
+                )
+                || !can_choose(selected)
             {
                 return Err(IpcError::invalid_argument(
                     "策略组或节点已不可用，请刷新后重新选择。",
@@ -212,6 +231,18 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                 .await?;
             } else {
                 client.select_proxy(&group, &member).await?;
+            }
+            if pin {
+                // An automatic group can be using a different live member
+                // while retaining the user's choice in the fixed field.
+                let snapshot = client.get_proxies().await.map_err(|_| {
+                    IpcError::internal("已提交固定请求，无法回读策略组，请刷新核对。")
+                })?;
+                let confirmed = &snapshot["proxies"][&group];
+                if !can_choose(confirmed) || confirmed["fixed"] != member {
+                    return Err(IpcError::internal("无法确认节点是否已固定，请刷新核对。"));
+                }
+                return Ok(policy_group(confirmed));
             }
             if client.current_member(&group).await.as_deref() != Some(&member) {
                 return Err(IpcError::internal(

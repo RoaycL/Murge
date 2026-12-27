@@ -22,7 +22,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <StackPanel x:Name="PolicyTools" Spacing="8">
-            <TextBlock Text="选择手动策略组后可切换节点。节点选择会按配置记住。"
+            <TextBlock Text="手动组可切换节点，自动测速和故障转移组可固定节点。选择会按配置记住。"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="12">
@@ -69,7 +69,7 @@
                     </Grid>
                     <TextBox Grid.Row="1" x:Name="MemberSearch" PlaceholderText="搜索节点"
                              AutomationProperties.Name="搜索节点" TextChanged="SearchChanged" />
-                    <TextBlock Grid.Row="2" x:Name="CurrentMember" Margin="4,0" TextWrapping="Wrap" MaxLines="2"
+                    <TextBlock Grid.Row="2" x:Name="CurrentMember" Margin="4,0" TextWrapping="Wrap" MaxLines="4"
                                TextTrimming="CharacterEllipsis" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <ListView Grid.Row="3" x:Name="MemberList" ItemTemplate="{StaticResource NameTemplate}"
                               AutomationProperties.Name="可用节点" SelectionMode="Single" SelectionChanged="MemberChanged" />

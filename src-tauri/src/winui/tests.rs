@@ -53,6 +53,65 @@ async fn select_requires_a_visible_selector_and_confirmed_member() {
 }
 
 #[tokio::test]
+async fn pin_confirms_the_fixed_member_even_when_now_differs() {
+    for (kind, now, fixed, expected) in [
+        ("URLTest", "A", "B", None),
+        ("Fallback", "B", "B", None),
+        ("Fallback", "B", "A", Some(code::INTERNAL)),
+        ("URLTest", "B", "", Some(code::INTERNAL)),
+        ("Selector", "B", "B", Some(code::INVALID_ARGUMENT)),
+        ("LoadBalance", "A", "B", Some(code::INVALID_ARGUMENT)),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let applied = std::sync::atomic::AtomicBool::new(false);
+        let server = MockServer::start("fixture", move |method, path, body| {
+            use std::sync::atomic::Ordering;
+            tx.send(format!("{method} {path} {body}").trim_end().to_owned())
+                .unwrap();
+            match (method, path) {
+                ("GET", "/proxies") => {
+                    let changed = applied.load(Ordering::Relaxed);
+                    (
+                        200,
+                        json!({"proxies":{"Route":{
+                            "name":"Route", "type":kind, "all":["A","B"],
+                            "now":if changed { now } else { "A" },
+                            "fixed":if changed { fixed } else { "" }
+                        }}})
+                        .to_string(),
+                    )
+                }
+                ("PUT", "/proxies/Route") => {
+                    applied.store(true, Ordering::Relaxed);
+                    (204, String::new())
+                }
+                _ => (404, String::new()),
+            }
+        });
+        let request = Request::Pin {
+            group: "Route".into(),
+            member: "B".into(),
+        };
+        let result = execute(request, settings(&server)).await;
+        let mut calls = vec!["GET /proxies"];
+        if expected != Some(code::INVALID_ARGUMENT) {
+            calls.extend([r#"PUT /proxies/Route {"name":"B"}"#, "GET /proxies"]);
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), calls);
+        match expected {
+            Some(error) => assert_eq!(result.unwrap_err().parts().0, error),
+            None => assert_eq!(
+                result.unwrap(),
+                json!({
+                    "name":"Route", "type":kind, "members":["A","B"],
+                    "current":now, "fixed":"B", "icon":""
+                })
+            ),
+        }
+    }
+}
+
+#[tokio::test]
 async fn close_requires_the_target_to_disappear_not_just_a_204() {
     const ID: &str = "0ff85d64-fde7-42c9-b020-bbe06565f0c6";
     for (status, still_open) in [(200, false), (200, true), (503, false)] {

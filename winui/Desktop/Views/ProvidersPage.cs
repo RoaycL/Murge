@@ -121,7 +121,8 @@ internal sealed partial class ProvidersPage : NativePage
             if (item.Kind is "proxy" or "rule")
             {
                 stack.Children.Add(Label($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  " +
-                    (item.Config.Int("interval") > 0 ? $"{item.Config.Int("interval")} 秒" : "未指定"), true));
+                    (item.Config.Get("interval") is { ValueKind: JsonValueKind.Number } interval && interval.GetDouble() > 0
+                        ? $"{interval.GetDouble():g} 秒" : "未指定"), true));
                 tools.Add(ActionButton("查看配置", () =>
                 {
                     var config = item.Config;

@@ -17,6 +17,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private string? _preferredGroup;
     private string? _pending;
     private int _refresh;
+    private int _probe;
     private bool _rendering;
     private CancellationTokenSource? _switch;
 
@@ -26,34 +27,67 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _groupIcon = new(GroupIcon);
         if (Core.IsStandalone)
         {
+            var progress = Label("", true);
             PolicyTools.Children.Add(Row(
                 ActionButton("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }, true),
                 ActionButton("节点测速", async () =>
                 {
                     if (_active is not { } group || MemberList.SelectedItem is not string member)
                         throw new InvalidOperationException("请先选择要测试的节点。");
-                    var result = await Call("mihomo:group-member-delay-test", group.Name, member);
-                    if (!IsLoaded || _active?.Name != group.Name) return;
-                    long delay = result.Int("delay");
-                    await Notice(member, delay > 0 ? $"{delay} 毫秒" : "未测得有效延迟。");
+                    var text = await Probe(group.Name, member);
+                    if (IsLoaded && _active?.Name == group.Name && MemberList.SelectedItem as string == member)
+                        await Notice(member, text);
                 }),
-                ActionButton("整组测速", async () =>
+                ActionButton("整组测速", ProbeGroup),
+                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; }), progress));
+
+            async Task ProbeGroup()
+            {
+                if (_active is not { } group || group.Members.Length == 0)
+                    throw new InvalidOperationException("请先选择含有节点的策略组。");
+                // The controller's group-delay endpoint clears URLTest/Fallback pins.
+                // Give each member its own timeout without flooding the controller.
+                int revision = ++_probe, next = 0, completed = 0;
+                var results = new string[group.Members.Length];
+                async Task Worker()
                 {
-                    if (_active is not { } group) throw new InvalidOperationException("请先选择策略组。");
-                    var result = await Call("mihomo:group-delay-test", group.Name);
-                    string Describe(string name) => result.Int(name) is > 0 and var delay ? $"{delay} 毫秒" : "未测得";
-                    await LocalForms.View(this, group.Name, string.Join("\n", group.Members.Select(name => $"{name}    {Describe(name)}")));
-                }),
-                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; })));
+                    while (revision == _probe && next < results.Length)
+                    {
+                        int index = next++;
+                        string member = group.Members[index];
+                        string status;
+                        try { status = await Probe(group.Name, member); }
+                        catch (Exception error) { status = error.Message; }
+                        if (revision != _probe) return;
+                        results[index] = $"{member}    {status}";
+                        progress.Text = $"测速 {++completed}/{results.Length}";
+                    }
+                }
+                progress.Text = "测速中…";
+                try
+                {
+                    await Task.WhenAll(Enumerable.Range(0, Math.Min(8, results.Length)).Select(_ => Worker()));
+                    if (revision == _probe) await LocalForms.View(this, group.Name, string.Join("\n", results));
+                }
+                finally { progress.Text = ""; }
+            }
         }
         Unloaded += (_, _) =>
         {
             ++_refresh;
+            ++_probe;
             _groupIcon.Clear();
             var operation = _switch;
             _switch = null;
             operation?.Cancel();
         };
+    }
+
+    private static async Task<string> Probe(string group, string member)
+    {
+        var result = await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 });
+        long delay = result.Int("delay");
+        return delay > 0 ? $"{delay} 毫秒" : "未测得有效延迟。";
     }
 
     public async Task RefreshAsync(CancellationToken cancellationToken)
@@ -105,10 +139,10 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             var groups = query.Length == 0 ? _groups : _groups.Where(g => Matches(g.Name, query)).ToArray();
             var group = groups.FirstOrDefault(g => g.Name == _preferredGroup) ?? groups.FirstOrDefault();
             _preferredGroup ??= group?.Name;
-            if (_pending is not null && (group is null || group.Name != _active?.Name ||
-                group.Type != "Selector" || _pending == group.Current || !group.Members.Contains(_pending)))
-                _pending = null;
-            bool sameGroup = _active?.Name == group?.Name;
+            bool sameGroup = _active?.Name == group?.Name && _active?.Type == group?.Type;
+            if (!sameGroup) ++_probe;
+            if (_pending is not null && (group is null || !sameGroup || !group.CanChoose ||
+                _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             GroupHeading.Text = $"策略组  {groups.Length}";
@@ -116,13 +150,13 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             EmptyGroups.Text = _groups.Length == 0 ? "暂无策略组" : "无匹配的策略组";
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
-            var selectable = group?.Type == "Selector";
+            var selectable = group?.CanChoose == true;
             var testable = Core.IsStandalone && group != null;
             MemberList.SelectionMode = selectable || testable ? ListViewSelectionMode.Single : ListViewSelectionMode.None;
             var search = MemberSearch.Text.Trim();
             var members = group?.Members ?? [];
             if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
-            ShowList(MemberList, members, selectable ? _pending ?? group?.Current :
+            ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
             MemberHeading.Text = $"节点  {members.Length}";
             GroupType.Text = group?.Type switch
@@ -136,6 +170,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             };
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? "暂无当前节点" : $"当前使用  {group.Current}";
+            if (group is { CanPin: true })
+                CurrentMember.Text += group.Fixed.Length > 0 ? $"\n固定节点  {group.Fixed}" : "\n未固定节点";
             ToolTipService.SetToolTip(CurrentMember, CurrentMember.Text);
             EmptyMembers.Text = group is null ? "请选择策略组" :
                 group.Members.Length == 0 ? "当前策略组没有节点" : "无匹配的节点";
@@ -165,7 +201,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void MemberChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_rendering || _active?.Type != "Selector") return;
+        if (_rendering || _active?.CanChoose != true) return;
         _pending = MemberList.SelectedItem as string;
         SelectionError.IsOpen = false;
         UpdateAction();
@@ -175,21 +211,22 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         GroupSearch.IsEnabled = GroupList.IsEnabled = _switch is null;
         MemberSearch.IsEnabled = MemberList.IsEnabled = _switch is null && _active is not null;
-        ApplyButton.Content = _switch is null ? "切换节点" : "切换中…";
-        ApplyButton.IsEnabled = _switch is null && _active?.Type == "Selector" &&
-            MemberList.SelectedItem is string name && name != _active.Current;
-        SelectionHint.Text = _active is null ? "" : _active.Type != "Selector"
-            ? "此策略组不支持手动切换" : ApplyButton.IsEnabled ? $"已选  {MemberList.SelectedItem}" : "";
+        ApplyButton.Content = _switch != null ? "应用中…" : _active?.CanPin == true ? "固定节点" : "切换节点";
+        ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&
+            MemberList.SelectedItem is string name && name != _active.Confirmed;
+        SelectionHint.Text = _active is null ? "" : !_active.CanChoose ? "此策略组不支持手动切换" :
+            _active.CanPin ? "固定节点不可用时，内核会自动选择其他可用节点。" :
+            ApplyButton.IsEnabled ? $"已选  {MemberList.SelectedItem}" : "";
     }
 
     private async void ApplyClicked(object sender, RoutedEventArgs e)
     {
-        if (_switch is not null || _active is not { Type: "Selector" } group ||
-            MemberList.SelectedItem is not string member || member == group.Current ||
+        if (_switch is not null || _active is not { CanChoose: true } group ||
+            MemberList.SelectedItem is not string member || member == group.Confirmed ||
             !group.Members.Contains(member)) return;
 
-        // Invalidate any poll started before the change. SelectAsync verifies the
-        // live selection with the core before returning.
+        // Invalidate any poll started before the change. Both paths confirm the
+        // result with the core. A pin alone never implies a change of live node.
         ++_refresh;
         using var operation = new CancellationTokenSource();
         _switch = operation;
@@ -197,13 +234,21 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         UpdateAction();
         try
         {
-            await Core.SelectAsync(group.Name, member, operation.Token);
+            PolicyGroup updated;
+            if (group.CanPin)
+                updated = await Core.PinAsync(group.Name, member, operation.Token);
+            else
+            {
+                await Core.SelectAsync(group.Name, member, operation.Token);
+                updated = group with { Current = member };
+            }
             if (operation.IsCancellationRequested) return;
-            _groups[Array.IndexOf(_groups, group)] = group with { Current = member };
+            _groups[Array.IndexOf(_groups, group)] = updated;
         }
         catch (Exception ex)
         {
             if (operation.IsCancellationRequested) return;
+            _pending = null;
             SelectionError.Message = $"{group.Name} → {member}。{ex.Message}";
             SelectionError.IsOpen = true;
         }

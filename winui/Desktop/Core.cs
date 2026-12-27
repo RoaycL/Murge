@@ -9,7 +9,13 @@ internal sealed record ConnectionRow(string Id, string Host, string Address, str
     string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "");
 
 public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits);
-public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members, string Icon = "");
+public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members, string Icon = "", string Fixed = "")
+{
+    internal bool CanPin => Type is "URLTest" or "Fallback";
+    internal bool CanChoose => Type == "Selector" || CanPin;
+    internal string Confirmed => CanPin ? Fixed : Current;
+    internal string Highlight => Confirmed.Length > 0 ? Confirmed : Current;
+}
 
 internal sealed class CoreException(string code, string message) : Exception(message)
 {
@@ -76,6 +82,8 @@ internal static class Core
         RunAsync<bool>(new { op = "close", id }, token);
     public static Task SelectAsync(string group, string member, CancellationToken token) =>
         RunAsync<bool>(new { op = "select", group, member }, token);
+    public static Task<PolicyGroup> PinAsync(string group, string member, CancellationToken token) =>
+        RunAsync<PolicyGroup>(new { op = "pin", group, member }, token);
 
     // Native requests use finite controller timeouts. Never block the UI or
     // deliver a late result to a page that the user has already left.

@@ -156,7 +156,12 @@ internal sealed partial class GeneralPage : NativePage
             $"包含覆写：{(preview.Bool("includesOverrides") ? "是" : "否")}    包含 Sub-Store：{(preview.Bool("includesSubStore") ? "是" : "否")}\n" +
             $"新增 {preview.Int("addCount")} 个文件，替换 {preview.Int("replaceCount")} 个，删除 {preview.Int("removeCount")} 个。\n\n" +
             "恢复将覆盖当前配置并重启应用。请先备份当前配置。确定继续吗？";
-        if (await Confirm("恢复配置并重启", message)) await Call("backup:restore", preview.Str("token"));
+        var acknowledge = new CheckBox { Content = "我已了解当前配置将被覆盖，且此操作无法撤销。" };
+        var dialog = Dialog("恢复配置并重启", Stack(Label(message), acknowledge), "恢复并重启");
+        dialog.IsPrimaryButtonEnabled = false;
+        acknowledge.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
+        acknowledge.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await Call("backup:restore", preview.Str("token"));
     }
 
     private Border WebDav(JsonElement settings)
@@ -188,6 +193,18 @@ internal sealed partial class GeneralPage : NativePage
             if (state.Str("lastError") is { Length: > 0 } error) summary.Text += $"\n上次失败  {error}";
         }
         Display(settings);
+        var destination = Label("", true);
+        void PreviewDestination()
+        {
+            var server = address.Text.Trim();
+            path.IsEnabled = !server.EndsWith(Extension, StringComparison.OrdinalIgnoreCase);
+            try { destination.Text = server.Length == 0 ? "" : $"远程文件  {WebDavUrl(server, path.Text.Trim())}"; }
+            catch (ArgumentException e) { destination.Text = e.Message; }
+            catch (UriFormatException) { destination.Text = "请检查远程文件路径。"; }
+        }
+        address.TextChanged += (_, _) => PreviewDestination();
+        path.TextChanged += (_, _) => PreviewDestination();
+        PreviewDestination();
 
         async Task Perform(string command)
         {
@@ -228,7 +245,7 @@ internal sealed partial class GeneralPage : NativePage
             }
             else throw new InvalidOperationException("未能确认远程备份已保存，请检查 WebDAV 目录。");
         }
-        return Card("WebDAV 备份", summary, address, path, Row(account, pass, key),
+        return Card("WebDAV 备份", summary, address, path, destination, Row(account, pass, key),
             Label("仅支持 HTTPS。保存设置时会将凭据保存在本机。定时备份会覆盖同名文件。", true),
             Row(auto, hours), Row(BackupAction("保存设置", () => Perform("backup:webdav-save")),
                 BackupAction("立即上传", () => Perform("backup:webdav-upload")),

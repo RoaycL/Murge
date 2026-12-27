@@ -43,12 +43,12 @@ internal sealed partial class ActivityPage : NativePage
         change.Visibility = Visibility.Collapsed;
         Body.Children.Add(Card("当前网络", network, Row(Link("内核与服务", "/overview"), change,
             Link("管理配置", "/profiles"), Link("选择策略", "/policies")),
-            Row(ActionButton("流量历史", ShowUsage), ActionButton("网络信息", ShowNetwork))));
+            Row(ActionButton("流量历史", ShowUsage), ActionButton("网络信息", ShowNetwork), ActionButton("排列卡片", EditCards))));
         Body.Children.Add(report);
         Body.Children.Add(live);
-        live.Children.Add(Card("实时流量", rates, totals, connections,
-            Row(Link("连接详情", "/connections"), Link("进程", "/processes"), Link("设备", "/devices"))));
-        live.Children.Add(Card("活跃连接流量排行", rank, top));
+        AddCard("traffic", "实时流量", rates, totals, RateChart(), connections,
+            Row(Link("连接详情", "/connections"), Link("进程", "/processes"), Link("设备", "/devices")));
+        AddCard("top", "活跃连接流量排行", rank, top);
         var reveal = ActionButton("查询出口 IP", async () =>
         {
             var current = ++ipRequest;
@@ -56,14 +56,15 @@ internal sealed partial class ActivityPage : NativePage
             if (!IsLoaded || current != ipRequest) return;
             ip.Text = result.ValueKind == JsonValueKind.String ? result.GetString()! : "无法获取出口 IP，请检查内核与网络。";
         });
-        live.Children.Add(Card("网络检测", Row(ActionButton("测试延迟", TestLatency), ActionButton("带宽测速", TestBandwidth),
+        AddCard("tools", "网络检测", Row(ActionButton("测试延迟", TestLatency), ActionButton("带宽测速", TestBandwidth),
                 Link("DNS 查询", "/dns")), latency, bandwidth,
             Row(service, ActionButton("检测服务可用性", TestServices)), services, Row(reveal, ActionButton("隐藏", () =>
             {
                 ipRequest++;
                 ip.Text = "";
                 return Task.CompletedTask;
-            }), ip)));
+            }), ip));
+        InitializeCards();
         Unloaded += (_, _) => ip.Text = "";
     }
 
@@ -99,6 +100,8 @@ internal sealed partial class ActivityPage : NativePage
             live.Visibility = change.Visibility = Visibility.Collapsed;
             network.Text = message;
             timestamp = 0;
+            samples.Clear();
+            Plot();
             active = [];
             ipRequest++;
             ip.Text = latency.Text = bandwidth.Text = services.Text = "";
@@ -119,13 +122,20 @@ internal sealed partial class ActivityPage : NativePage
             ? "—" : Format.Bytes((long)((current - previous) / seconds)) + "/s";
         var up = snapshot.Int("uploadTotal");
         var down = snapshot.Int("downloadTotal");
+        if (timestamp != 0 && seconds is > 0 and < 15 && up >= upload && down >= download)
+            samples.Enqueue(((up - upload) / seconds, (down - download) / seconds));
+        else samples.Clear();
+        if (samples.Count > 60) samples.Dequeue();
+        Plot();
         rates.Text = $"↑ {Speed(up, upload)}      ↓ {Speed(down, download)}";
         totals.Text = $"累计上传 {Format.Bytes(up)}    下载 {Format.Bytes(down)}    内核内存 {Format.Bytes(snapshot.Int("memory"))}";
         (timestamp, upload, download) = (now, up, down);
         active = snapshot.Get("connections").Rows().ToArray();
+        TrafficHistory.Observe(active);
         var direct = active.Count(row => ExitOf(row) == "DIRECT");
         connections.Text = $"{active.Length} 条活跃连接   ·   其中 {direct} 条直连";
         ShowRanking();
+        await RefreshCards(token);
     }
 
     private static string ExitOf(JsonElement row) =>

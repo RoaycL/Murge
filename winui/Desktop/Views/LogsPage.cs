@@ -14,7 +14,8 @@ internal sealed partial class LogsPage : NativePage
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
     private readonly ListView list = new() { Height = 340 };
-    private readonly List<(string Level, string Text)> lines = [];
+    private readonly List<(string Level, string Module, string Text)> lines = [];
+    private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
     private readonly Button clear, source;
     private bool app, switching;
     private string[] visible = [];
@@ -30,6 +31,7 @@ internal sealed partial class LogsPage : NativePage
             if (list.SelectedItem is string text) detail.Text = text;
         };
         level.SelectionChanged += (_, _) => Filter();
+        modules.SelectionChanged += (_, _) => Filter();
         search.TextChanged += (_, _) => Filter();
         pause.Unchecked += async (_, _) =>
         {
@@ -56,7 +58,7 @@ internal sealed partial class LogsPage : NativePage
             detail.Text = "";
             Filter();
         });
-        Body.Children.Add(Card("日志浏览", Row(source, level, search, pause), count, list, detail,
+        Body.Children.Add(Card("日志浏览", Row(source, level, modules, search, pause), count, list, detail,
             Row(clear, ActionButton("导出筛选结果", async () =>
             {
                 if (visible.Length == 0)
@@ -86,6 +88,14 @@ internal sealed partial class LogsPage : NativePage
             detail.Text = "";
         }
         app = next;
+        modules.Visibility = app ? Visibility.Visible : Visibility.Collapsed;
+        if (app)
+        {
+            var previous = modules.SelectedItem as string;
+            var names = LocalForms.Strings(snapshot.Get("modules")).Prepend("全部模块").ToArray();
+            modules.ItemsSource = names;
+            modules.SelectedIndex = Math.Max(0, Array.IndexOf(names, previous));
+        }
         source.Content = app ? "查看内核日志" : "查看应用日志";
         clear.Visibility = pause.Visibility = app ? Visibility.Collapsed : Visibility.Visible;
         cursor = snapshot.Int("lastSeq");
@@ -100,7 +110,7 @@ internal sealed partial class LogsPage : NativePage
             var time = row.Str("time", $"#{row.Int("seq")}");
             if (DateTimeOffset.TryParse(time, out var parsed)) time = parsed.ToLocalTime().ToString("MM-dd HH:mm:ss");
             var module = app ? $"[{row.Str("module")}] " : "";
-            lines.Add((severity, $"{time}   {severity.ToUpperInvariant()}   {module}{row.Str("payload", row.Str("message"))}"));
+            lines.Add((severity, row.Str("module"), $"{time}   {severity.ToUpperInvariant()}   {module}{row.Str("payload", row.Str("message"))}"));
         }
         if (!app && lines.Count > 2000) lines.RemoveRange(0, lines.Count - 2000);
         Filter();
@@ -111,7 +121,9 @@ internal sealed partial class LogsPage : NativePage
         string[] levels = ["", "debug", "info", "warning", "error"];
         var selected = levels[Math.Max(0, level.SelectedIndex)];
         var term = search.Text.Trim();
+        var module = app && modules.SelectedIndex > 0 ? modules.SelectedItem as string : null;
         visible = lines.Where(l => (selected == "" || selected == l.Level)
+            && (module == null || module == l.Module)
             && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
         count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {visible.Length} / {lines.Count} 条   ·   最新在前";
         if (!visible.Contains(detail.Text)) detail.Text = "";

@@ -15,7 +15,10 @@ const manifest = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   </dependentAssembly></dependency>
 </assembly>
 `
-const built = spawnSync('cargo', ['test', '--locked', '--no-run', '--message-format=json'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+const winui = process.argv[2] === '--winui'
+const args = ['test', '--locked']
+if (winui) args.push('--features', 'winui', '--lib', '--profile', 'winui', '--target', 'x86_64-pc-windows-msvc')
+const built = spawnSync('cargo', [...args, '--no-run', '--message-format=json'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
 if (built.stderr) process.stderr.write(built.stderr)
 if (built.error) throw built.error
 if (built.status !== 0) {
@@ -33,7 +36,8 @@ for (const line of built.stdout.split(/\r?\n/)) {
 }
 if (!count) throw new Error('Cargo reported no Windows test executables')
 console.log(`Prepared Common Controls v6 manifests for ${count} Cargo test executables`)
-// No filters, disabled tests or success fallback: propagate the full suite.
-const tested = spawnSync('cargo', ['test', '--locked', '--', '--include-ignored'], { stdio: 'inherit' })
+// The regular backend workflow still runs the entire suite, including ignored tests.
+if (winui) args.push('winui::')
+const tested = spawnSync('cargo', [...args, '--', '--include-ignored'], { stdio: 'inherit' })
 if (tested.error) throw tested.error
 process.exit(tested.status ?? 1)

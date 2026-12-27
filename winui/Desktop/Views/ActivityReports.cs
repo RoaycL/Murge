@@ -49,11 +49,15 @@ internal sealed partial class ActivityPage
             output.Children.Add(Label("正在读取本机记录…", true));
             try
             {
-                if (clear) await Call("usage-history:clear");
-                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                const long hour = 3_600_000;
-                var start = now - now % hour - 23 * hour;
-                var hourly = await Call("usage-history:hourly", start);
+                if (clear)
+                {
+                    await Call("usage-history:clear");
+                    TrafficHistory.Reset();
+                }
+                var today = DateTime.Today;
+                var month = today.AddDays(1 - today.Day);
+                var since = new DateTimeOffset(month.AddMonths(-1)).ToUnixTimeMilliseconds() - 3_600_000;
+                var hourly = await Call("usage-history:hourly", since);
                 var range = periods[window.SelectedIndex];
                 var by = metrics[metric.SelectedIndex];
                 var snapshot = await Call("usage-history:get-window", range);
@@ -68,7 +72,7 @@ internal sealed partial class ActivityPage
                     $"↑ {Format.Bytes(RecordedBytes(totals, "up"))}    ↓ {Format.Bytes(RecordedBytes(totals, "down"))}    {totals.Int("count")} 条连接"));
                 if (range is "7d" or "30d")
                     output.Children.Add(Label("总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。", true));
-                output.Children.Add(HourlyChart(hourly, start));
+                output.Children.Add(CalendarUsage(hourly, today, month));
                 var rows = ranking.Rows().Select(row =>
                 {
                     var value = by == "count" ? $"{row.Int("value")} 条" : Format.Bytes(RecordedBytes(row, "value"));
@@ -100,22 +104,80 @@ internal sealed partial class ActivityPage
         await Load(false);
     }
 
-    private static StackPanel HourlyChart(JsonElement hourly, long start)
+    private static StackPanel CalendarUsage(JsonElement hourly, DateTime today, DateTime month)
     {
         const long hour = 3_600_000;
-        var samples = new long[24];
-        foreach (var row in hourly.Rows())
+        var period = LocalForms.Choice("用量分布", ["最近 24 小时", "今天", "本月", "上月"]);
+        var chart = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var split = Label("", true);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        static long Millis(DateTime date) => new DateTimeOffset(date).ToUnixTimeMilliseconds();
+        void Render()
         {
-            long elapsed = row.Int("bucketStart") - start;
-            if (elapsed >= 0 && elapsed < 24 * hour)
-                checked { samples[elapsed / hour] += RecordedBytes(row, "up") + RecordedBytes(row, "down"); }
+            var days = period.SelectedIndex >= 2;
+            var first = period.SelectedIndex == 3 ? month.AddMonths(-1) : month;
+            var end = Millis(today.AddDays(1));
+            var bounds = days
+                ? Enumerable.Range(0, DateTime.DaysInMonth(first.Year, first.Month) + 1).Select(i => Millis(first.AddDays(i))).ToArray()
+                : period.SelectedIndex == 1
+                    ? Enumerable.Range(0, (int)Math.Ceiling((end - Millis(today)) / (double)hour) + 1)
+                        .Select(i => Math.Min(end, Millis(today) + i * hour)).ToArray()
+                    : Enumerable.Range(0, 25).Select(i => now - now % hour + (i - 23) * hour).ToArray();
+            decimal up = 0, down = 0, proxy = 0, direct = 0;
+            var known = true;
+            var hasSplit = false;
+            var slots = new decimal[bounds.Length - 1];
+            foreach (var row in hourly.Rows())
+            {
+                var from = row.Int("bucketStart");
+                if (from + hour <= bounds[0] || from >= bounds[^1]) continue;
+                var sent = row.Get("up").GetDecimal();
+                var received = row.Get("down").GetDecimal();
+                // A UTC hour can overlap two local dates in fractional-offset time zones.
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    var overlap = Math.Min(from + hour, bounds[i + 1]) - Math.Max(from, bounds[i]);
+                    if (overlap <= 0) continue;
+                    var weight = (decimal)overlap / hour;
+                    slots[i] += (sent + received) * weight;
+                    up += sent * weight;
+                    down += received * weight;
+                    if (row.Get("proxy").ValueKind == JsonValueKind.Number && row.Get("direct").ValueKind == JsonValueKind.Number)
+                    {
+                        hasSplit = true;
+                        proxy += row.Get("proxy").GetDecimal() * weight;
+                        direct += row.Get("direct").GetDecimal() * weight;
+                    }
+                    else if (sent + received > 0) known = false;
+                }
+            }
+            static long Bytes(decimal value) => (long)decimal.Round(value, MidpointRounding.AwayFromZero);
+            split.Text = $"↑ {Format.Bytes(Bytes(up))}   ↓ {Format.Bytes(Bytes(down))}    " +
+                (known && hasSplit ? $"代理 {Format.Bytes(Bytes(proxy))}   直连 {Format.Bytes(Bytes(direct))}" : "暂无完整的代理与直连拆分");
+            chart.Content = UsageChart(slots.Select(Bytes).ToArray(), bounds, days);
         }
+        period.SelectionChanged += (_, _) =>
+        {
+            try { Render(); }
+            catch (Exception error)
+            {
+                split.Text = "";
+                chart.Content = Label("无法显示此时段，请检查流量记录。");
+                Ui.Window.Report(error, "流量分布读取失败");
+            }
+        };
+        Render();
+        return Stack(period, split, chart);
+    }
+
+    private static StackPanel UsageChart(long[] samples, long[] bounds, bool days)
+    {
         var peak = samples.Max();
-        var heading = Label($"最近 24 小时   ·   每小时总流量   ·   峰值 {Format.Bytes(peak)}", true);
+        var heading = Label($"{(days ? "每日" : "每小时")}总流量   ·   峰值 {Format.Bytes(peak)}", true);
         if (peak == 0) return Stack(heading, Label("暂无流量记录。"));
         var grid = new Grid { Height = 92, ColumnSpacing = 3 };
         var brush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
-        string Time(int i) => DateTimeOffset.FromUnixTimeMilliseconds(start + i * hour).ToLocalTime().ToString("MM-dd HH:mm");
+        string Time(int i) => DateTimeOffset.FromUnixTimeMilliseconds(bounds[i]).ToLocalTime().ToString(days ? "MM-dd" : "MM-dd HH:mm");
         for (int i = 0; i < samples.Length; i++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -130,7 +192,7 @@ internal sealed partial class ActivityPage
             Grid.SetColumn(bar, i);
             grid.Children.Add(bar);
         }
-        return Stack(heading, grid, Label($"{Time(0)}  至  {Time(23)}", true));
+        return Stack(heading, grid, Label($"{Time(0)}  至  {Time(samples.Length - 1)}", true));
     }
 
     private async Task ShowNetwork()

@@ -107,12 +107,13 @@ try {
         $controller.Start()
         $mixed.Start()
         $port = $controller.LocalEndpoint.Port
+        $mixedPort = $mixed.LocalEndpoint.Port
         @{ controllerPort = $port; controllerSecret = $secret } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $settingsDir.FullName 'core-settings.json') -Encoding utf8NoBOM
         @"
 external-controller: 127.0.0.1:$port
 secret: "$secret"
-mixed-port: $($mixed.LocalEndpoint.Port)
+mixed-port: $mixedPort
 allow-lan: false
 bind-address: 127.0.0.1
 mode: rule
@@ -123,9 +124,10 @@ dns: { enable: false }
 proxy-groups:
   - name: Smoke
     type: select
-    proxies: [REJECT, DIRECT]
+    proxies: [DIRECT, REJECT]
 rules:
   - DOMAIN,example.test,Smoke
+  - IP-CIDR,127.0.0.1/32,Smoke,no-resolve
   - MATCH,REJECT
 "@ | Set-Content -LiteralPath (Join-Path $work.FullName 'config.yaml') -Encoding utf8NoBOM
     } finally {
@@ -136,7 +138,26 @@ rules:
     $core = Start-Process -FilePath $exe -WorkingDirectory $work.FullName -ArgumentList '-d . -f config.yaml' `
         -Environment @{ APPDATA = $data.FullName } -PassThru
     Wait-Controller $core $port $secret
-    Invoke-DesktopSmoke '--smoke-live' $data.FullName
+    # Keep an actual CONNECT tunnel alive while the UI reads the controller.
+    # Both ends and the proxy are on loopback. No external traffic is needed.
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $client = [Net.Sockets.TcpClient]::new()
+    $peer = $null
+    try {
+        $listener.Start()
+        $target = "127.0.0.1:$($listener.LocalEndpoint.Port)"
+        $accepted = $listener.AcceptTcpClientAsync()
+        $client.Connect([Net.IPAddress]::Loopback, $mixedPort)
+        $request = [Text.Encoding]::ASCII.GetBytes("CONNECT $target HTTP/1.1`r`nHost: $target`r`n`r`nprobe")
+        $client.GetStream().Write($request, 0, $request.Length)
+        if (-not $accepted.Wait(8000)) { throw 'Loopback tunnel was not established' }
+        $peer = $accepted.Result
+        Invoke-DesktopSmoke '--smoke-live' $data.FullName
+    } finally {
+        if ($peer) { $peer.Dispose() }
+        $client.Dispose()
+        $listener.Stop()
+    }
     if ($core.HasExited) { throw "mihomo exited during the smoke test with code $($core.ExitCode)" }
     if ($EvidenceDirectory) {
         [void][IO.Directory]::CreateDirectory($EvidenceDirectory)

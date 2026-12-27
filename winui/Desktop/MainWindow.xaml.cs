@@ -22,7 +22,11 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         Smoke.Record("Configuring window");
         if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
+        {
             SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+            // A RenderTargetBitmap excludes the compositor's window backdrop.
+            if (!Smoke.Enabled) Surface.Background = null;
+        }
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1040, 744));
         Navigation.Loaded += Start;
         Closed += (_, _) =>

@@ -76,14 +76,14 @@ jobs:
         if: matrix.arch == 'x64'
         shell: pwsh
         run: ./winui/smoke.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/winui-evidence"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: matrix.arch == 'x64'
         with:
           name: winui-evidence
           path: ${{ runner.temp }}/winui-evidence/*.png
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: winui-preview-${{ matrix.arch }}
           path: out/winui/${{ matrix.arch }}/

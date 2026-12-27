@@ -27,17 +27,15 @@ public sealed partial class MainWindow
                 {
                     Report(error);
                 }
+                if (live) CheckFixture((Page)page);
                 await Task.Yield();
-                Host.UpdateLayout();
+                Surface.UpdateLayout();
                 if (live)
                 {
                     Smoke.Record($"Rendering {item.Tag}");
                     await CaptureAsync(Smoke.ScreenshotPath(item.Tag.ToString()!));
                 }
             }
-            if (live && (!(await Core.PoliciesAsync(default)).Any(p => p.Name == "Smoke" && p.Type == "Selector")
-                || !(await Core.RulesAsync(default)).Any(r => r.Payload == "example.test")))
-                throw new InvalidOperationException("Missing live policy or rule.");
             Smoke.Record("ok");
         }
         catch (Exception error)
@@ -51,10 +49,43 @@ public sealed partial class MainWindow
         }
     }
 
+    private static void CheckFixture(Page page)
+    {
+        // Verify what actually reached the controls, including selector and detail binding.
+        switch (page)
+        {
+            case Views.OverviewPage:
+                if (((TextBlock)page.FindName("ConnectionsValue")).Text != "1")
+                    throw new InvalidOperationException("Expected one active loopback connection.");
+                break;
+            case Views.ConnectionsPage:
+                var list = (ListView)page.FindName("ConnectionList");
+                list.SelectedIndex = 0;
+                if (list.SelectedItem is not Views.ConnectionItem row ||
+                    ((Border)page.FindName("Details")).DataContext != row)
+                    throw new InvalidOperationException("Selecting the test connection did not open its details.");
+                if (row.Host != "127.0.0.1" || !row.Rule.Contains("127.0.0.1") || row.Chain != "Smoke → DIRECT")
+                    throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");
+                break;
+            case Views.PoliciesPage:
+                var groups = (ListView)page.FindName("GroupList");
+                groups.SelectedItem = "Smoke";
+                if (groups.SelectedItem as string != "Smoke" ||
+                    ((ListView)page.FindName("MemberList")).SelectedItem as string != "DIRECT")
+                    throw new InvalidOperationException("Missing live selector or current member.");
+                break;
+            case Views.RulesPage:
+                var rules = (ListView)page.FindName("RuleList");
+                if (rules.Items.Count != 3 || rules.Items[0] is not RuleRow { Payload: "example.test", Proxy: "Smoke" })
+                    throw new InvalidOperationException("Expected the domain rule first.");
+                break;
+        }
+    }
+
     private async Task CaptureAsync(string path)
     {
         var bitmap = new RenderTargetBitmap();
-        await bitmap.RenderAsync(Navigation);
+        await bitmap.RenderAsync(Surface);
         if (bitmap.PixelWidth < 1 || bitmap.PixelHeight < 1)
             throw new InvalidOperationException("Empty WinUI render.");
         var buffer = await bitmap.GetPixelsAsync();

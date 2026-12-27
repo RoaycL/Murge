@@ -6,6 +6,10 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Origin = Client.Views.LocalRulesPage.Origin;
 
 namespace Client.Views;
 
@@ -13,6 +17,7 @@ public sealed record InlineRule(JsonElement Source, bool CanMoveUp, bool CanMove
 {
     public string Line => Source.Str("rule");
     public bool Enabled => Source.Bool("enabled");
+    public double LineOpacity => Enabled ? 1 : 0.5;
 }
 
 public sealed partial class RulesPage : Page, IRefreshPage
@@ -28,58 +33,167 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private bool _changing;
     private long? _hits;
 
+    private readonly TextBox Filter = new()
+    {
+        Width = 245, MinHeight = 28, CornerRadius = new CornerRadius(13),
+        Padding = new Thickness(12, 3, 10, 4), PlaceholderText = "搜索规则", FontSize = 13,
+        IsSpellCheckEnabled = false
+    };
+    private readonly HashSet<Button> _actions = [];
+    private LocalRulesPage.RuntimeSources? _sources;
+    private bool _editing;
+    private static readonly string[] Columns = ["ID", "类型", "值", "策略", "使用计数"];
+    private readonly SolidColorBrush _localTint = new(Windows.UI.Color.FromArgb(36, 21, 135, 248));
+    private readonly SolidColorBrush _editedTint = new(Windows.UI.Color.FromArgb(255, 231, 154, 53));
+
     public RulesPage()
     {
         InitializeComponent();
+        AutomationProperties.SetName(Filter, "搜索规则");
+        Loaded += (_, _) =>
+        {
+            Ui.Window.SetHeaderAccessory(Filter);
+            Ui.Window.AppearanceChanged += RefreshActions;
+            RefreshActions();
+        };
         Filter.TextChanged += (_, _) => ApplyFilter();
         if (Core.IsStandalone)
         {
             LocalHeading.Visibility = LocalCard.Visibility = Visibility.Visible;
             RuleList.SelectionMode = ListViewSelectionMode.Single;
-            var order = new ComboBox { ItemsSource = new[] { "内核顺序", "类型", "内容", "策略", "命中次数" }, SelectedIndex = 0 };
-            var direction = new Button { Content = "升序" };
-            AutomationProperties.SetName(order, "规则排序方式");
-            ToolTipService.SetToolTip(direction, "切换升序或降序，仅改变显示顺序");
-            order.SelectionChanged += (_, _) =>
-            {
-                _sort = order.SelectedIndex;
-                _descending = _sort == 4;
-                direction.Content = _descending ? "降序" : "升序";
-                ApplyFilter();
-            };
-            direction.Click += (_, _) =>
-            {
-                _descending = !_descending;
-                direction.Content = _descending ? "降序" : "升序";
-                ApplyFilter();
-            };
-            ToolTipService.SetToolTip(order, "排序仅改变显示，顺序列始终为实际匹配顺序。");
-            var edit = new ContentControl { IsEnabled = false, Content = ActionButton("修改规则", async () =>
-            {
-                if (RuleList.SelectedItem is not RuleRow row) return;
-                await LocalRulesPage.EditRuntime(this, row);
-                _nextLocalRead = 0;
-                if (IsLoaded) await RefreshAsync(default);
-            }) };
-            RuleList.SelectionChanged += (_, _) => edit.IsEnabled = RuleList.SelectedItem is RuleRow;
-            RuleTools.Children.Add(Row(edit,
-                ActionButton("规则集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; }), order, direction));
         }
+        else LocalDetails.Visibility = Providers.Visibility = Visibility.Collapsed;
     }
 
     private void ResizeSections(object sender, SizeChangedEventArgs args)
     {
-        if (LocalCard == null || !Core.IsStandalone) return;
-        bool compact = args.NewSize.Width < 560;
-        Grid.SetColumnSpan(Filter, compact ? 2 : 1);
-        Grid.SetRow(RuleTools, compact ? 1 : 0);
-        Grid.SetColumn(RuleTools, compact ? 0 : 1);
-        Grid.SetColumnSpan(RuleTools, compact ? 2 : 1);
-        RuleTools.Margin = new Thickness(0, compact ? 6 : 0, 0, 0);
-        LocalCard.MaxHeight = Math.Clamp(args.NewSize.Height * 0.36 - (compact ? 38 : 0), 68, 248);
+        if (LocalCard == null) return;
+        var height = args.NewSize.Height;
+        LocalHeading.Margin = new Thickness(0, height >= 550 ? 42 : 0, 0, 0);
+        Counters.Margin = new Thickness(0, Core.IsStandalone && height >= 480 ? 16 : 0, 0, 0);
+        LocalCard.MaxHeight = Math.Clamp(height * 0.38, 56, 248);
+        Filter.Width = Math.Clamp(args.NewSize.Width * 0.4, 160, 245);
+    }
+
+    private void SortColumn(object sender, RoutedEventArgs args)
+    {
+        int column = Grid.GetColumn((Button)sender);
+        _descending = column == _sort && !_descending;
+        _sort = column;
+        foreach (var button in ColumnHeaders.Children.OfType<Button>())
+        {
+            int i = Grid.GetColumn(button);
+            if (i >= Columns.Length) continue;
+            var direction = i != column ? "" : _descending ? " ↓" : " ↑";
+            button.Content = Columns[i] + direction;
+            AutomationProperties.SetName(button, Columns[i] + (i != column ? "" : _descending ? "，降序" : "，升序"));
+        }
+        ApplyFilter();
+        if (_visible.Count > 0) RuleList.ScrollIntoView(_visible[0]);
+    }
+
+    private async void RefreshRules(object sender, RoutedEventArgs args)
+    {
+        _nextLocalRead = 0;
+        await Ui.Window.RefreshAsync();
     }
 
     private void ManageLocal(object sender, RoutedEventArgs args) => Ui.Navigate("/local-rules");
+    private void ManageProviders(object sender, RoutedEventArgs args) => Ui.Navigate("/providers");
+
+    private void ActionLoaded(object sender, RoutedEventArgs args)
+    {
+        var button = (Button)sender;
+        _actions.Add(button);
+        ShowAction(button);
+    }
+
+    private void ActionUnloaded(object sender, RoutedEventArgs args) => _actions.Remove((Button)sender);
+
+    private void RefreshActions()
+    {
+        _editedTint.Color = ActualTheme == ElementTheme.Dark ? Windows.UI.Color.FromArgb(255, 231, 154, 53)
+            : Windows.UI.Color.FromArgb(255, 153, 80, 11);
+        foreach (var button in _actions) ShowAction(button);
+    }
+
+    private void ActionChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is Button { IsLoaded: true } button) ShowAction(button);
+    }
+
+    private static void UpdateActionVisibility(Button button)
+    {
+        bool hidden = button.Tag is true && button.FocusState == FocusState.Unfocused
+            && button.Parent is Grid { Tag: not true } && !Ui.Window.ContrastEnabled;
+        button.Opacity = hidden ? 0 : 1;
+    }
+
+    private void RevealAction(object sender, PointerRoutedEventArgs args) => Hover((Grid)sender, true);
+    private void HideAction(object sender, PointerRoutedEventArgs args) => Hover((Grid)sender, false);
+    private void ActionFocus(object sender, RoutedEventArgs args) => UpdateActionVisibility((Button)sender);
+
+    private static void Hover(Grid row, bool over)
+    {
+        row.Tag = over;
+        if (row.FindName("RowAction") is Button button) UpdateActionVisibility(button);
+    }
+
+    private void ShowAction(Button button)
+    {
+        if (_sources == null || button.DataContext is not RuleRow row)
+        {
+            button.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var origin = _sources.Find(row, out _);
+        button.Visibility = origin == Origin.Fixed ? Visibility.Collapsed : Visibility.Visible;
+        button.Content = origin switch
+        {
+            Origin.Managed => "自动", Origin.Local or Origin.Tailnet => "本地", Origin.Edited => "已修改", _ => "修改"
+        };
+        button.Tag = origin == Origin.Subscription;
+        UpdateActionVisibility(button);
+        button.IsEnabled = origin != Origin.Managed;
+        bool local = origin is Origin.Local or Origin.Tailnet;
+        if (local && !Ui.Window.ContrastEnabled) button.Background = _localTint;
+        else button.ClearValue(Control.BackgroundProperty);
+        button.Foreground = origin == Origin.Edited && !Ui.Window.ContrastEnabled
+            ? _editedTint : (Brush)Application.Current.Resources[local ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"];
+        string hint = origin switch
+        {
+            Origin.Managed => "应用自动管理", Origin.Local => "编辑本地规则", Origin.Tailnet => "在本地节点中管理 Tailscale 规则",
+            Origin.Edited => "编辑已修改的规则", _ => "修改订阅规则"
+        };
+        ToolTipService.SetToolTip(button, hint);
+        AutomationProperties.SetName(button, $"{hint}，第 {row.Index} 条");
+    }
+
+    private async void EditRuntime(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: RuleRow row }) await EditRow(row);
+    }
+
+    private async void RuleKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.F2 || RuleList.SelectedItem is not RuleRow row) return;
+        args.Handled = true;
+        await EditRow(row);
+    }
+
+    private async Task EditRow(RuleRow row)
+    {
+        if (_changing || _editing || !Core.IsStandalone) return;
+        _editing = true;
+        try
+        {
+            await LocalRulesPage.EditRuntime(this, row, _local.Get("profile").Str("id"));
+            _nextLocalRead = 0;
+            if (IsLoaded) await RefreshAsync(default);
+        }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "规则修改未完成"); }
+        finally { _editing = false; }
+    }
 
     private void DisplayLocal(JsonElement state, string? focus = null)
     {
@@ -88,12 +202,14 @@ public sealed partial class RulesPage : Page, IRefreshPage
         var skipped = LocalForms.Strings(state.Get("skippedRules")).ToHashSet();
         var settings = state.Get("settings");
         var edits = settings.Get("profileEdits").Get(state.Get("profile").Str("id")).Rows().Count();
-        LocalDetails.Content = edits > 0 ? $"管理全部 · 订阅修改 {edits}" : "管理全部";
+        LocalDetails.Text = edits > 0 ? $"管理本地规则 · 订阅修改 {edits}" : "管理本地规则";
+        _sources = new LocalRulesPage.RuntimeSources(state);
+        RefreshActions();
         var rules = settings.Get("rules").Rows().ToArray();
         var items = rules.Select((row, i) => new InlineRule(row, i > 0, i + 1 < rules.Length,
             row.Bool("enabled") && skipped.Contains(row.Str("id")) ? Visibility.Visible : Visibility.Collapsed)).ToArray();
         LocalEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LocalList.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        RuleSurface.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (LocalList.ItemsSource is not InlineRule[] previous || !items.SequenceEqual(previous, InlineComparer.Instance))
             LocalList.ItemsSource = items;
         if (focus != null && items.FirstOrDefault(r => r.Source.Str("id") == focus) is { } item)
@@ -127,7 +243,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
 
     private async Task ChangeLocal(string action, JsonElement source)
     {
-        if (_changing) return;
+        if (_changing || _editing) return;
         _changing = true;
         ++_revision;
         LocalList.IsEnabled = LocalDetails.IsEnabled = LocalAdd.IsEnabled = false;
@@ -228,7 +344,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         if (selected != null)
             RuleList.SelectedIndex = Array.FindIndex(matches, r => r.Index == selected.Index &&
                 r.Type == selected.Type && r.Payload == selected.Payload && r.Proxy == selected.Proxy);
-        MatchOrder.Text = _sort == 0 && !_descending ? "内核按顺序列从小到大匹配" : "仅改变显示顺序，内核仍按顺序列匹配";
+        MatchOrder.Text = _sort == 0 && !_descending && query.Length == 0
+            ? "规则将按照从上至下的顺序进行测试。" : "仅改变显示顺序，内核仍按 ID 从小到大匹配。";
         CountLabel.Text = query.Length == 0
             ? $"共 {_rows.Length:N0} 条规则" + (_hits.HasValue ? $" · 命中 {_hits:N0} 次" : "")
             : $"{matches.Length:N0} / {_rows.Length:N0} 条规则";
@@ -236,5 +353,9 @@ public sealed partial class RulesPage : Page, IRefreshPage
         EmptyState.Visibility = matches.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void PageUnloaded(object sender, RoutedEventArgs args) => ++_revision;
+    private void PageUnloaded(object sender, RoutedEventArgs args)
+    {
+        ++_revision;
+        Ui.Window.AppearanceChanged -= RefreshActions;
+    }
 }

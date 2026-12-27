@@ -60,7 +60,7 @@ internal sealed partial class LocalRulesPage : NativePage
                     }, activeProfile: profileId);
                     await LoadAsync(default);
                     await LocalStore.Feedback(warning);
-                }))), "可在运行规则列表中选中一条规则，再点击“修改规则”。")));
+                }))), "可在运行规则列表中点击对应行右侧的“修改”。")));
     }
 
     private async Task ChangeRule(JsonElement row, string action)
@@ -236,32 +236,89 @@ internal sealed partial class LocalRulesPage : NativePage
             position + $"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。";
     }
 
-    internal static async Task EditRuntime(FrameworkElement owner, RuleRow row)
+    // Use the same identity for the visible origin badge and the fresh lookup
+    // when opening the editor. Never classify a row by its filtered position.
+    internal enum Origin { Managed, Local, Tailnet, Edited, Subscription, Fixed }
+
+    internal sealed class RuntimeSources
+    {
+        private readonly record struct Key(string Type, string Payload, string Proxy);
+        private readonly Dictionary<Key, JsonElement> _locals = new();
+        private readonly Dictionary<Key, JsonElement> _edits = new();
+        private readonly HashSet<Key> _tailnet = [];
+        private readonly HashSet<string> _managed;
+
+        private static Key Identity(string kind, string value, string proxy)
+        {
+            string type = TypeKey(kind);
+            return new(type, type == "MATCH" ? "" : value.Trim().ToLowerInvariant(), proxy.Trim());
+        }
+
+        private static void Add(Dictionary<Key, JsonElement> map, string line, JsonElement source)
+        {
+            var (fields, target) = SplitRule(line);
+            if (fields.Length > target)
+                map.TryAdd(Identity(fields[0], fields[1], fields[target]), source);
+        }
+
+        internal RuntimeSources(JsonElement state)
+        {
+            var settings = state.Get("settings");
+            var skipped = Strings(state.Get("skippedRules")).ToHashSet();
+            var stale = Strings(state.Get("staleEdits")).ToHashSet();
+            _managed = Strings(state.Get("managedProxies")).ToHashSet();
+            foreach (var rule in settings.Get("rules").Rows())
+                if (rule.Bool("enabled") && !skipped.Contains(rule.Str("id")))
+                    Add(_locals, rule.Str("rule"), rule);
+            foreach (var node in settings.Get("nodes").Rows())
+            {
+                var config = node.Get("config");
+                if (!node.Bool("enabled") || !node.Bool("tailnetRules") ||
+                    !config.Str("type").Equals("tailscale", StringComparison.OrdinalIgnoreCase)) continue;
+                string name = config.Str("name");
+                _tailnet.Add(Identity("DOMAIN-SUFFIX", "ts.net", name));
+                _tailnet.Add(Identity("IP-CIDR", "100.64.0.0/10", name));
+                _tailnet.Add(Identity("IP-CIDR6", "fd7a:115c:a1e0::/48", name));
+            }
+            foreach (var edit in settings.Get("profileEdits").Get(state.Get("profile").Str("id")).Rows())
+            {
+                if (stale.Contains(edit.Str("id"))) continue;
+                if (edit.Str("action") == "replace") Add(_edits, edit.Str("replacement"), edit);
+                else if (edit.Str("action") == "retarget")
+                    _edits.TryAdd(Identity(edit.Str("ruleType"), edit.Str("payload"), edit.Str("newTarget")), edit);
+            }
+        }
+
+        internal Origin Find(RuleRow row, out JsonElement source)
+        {
+            source = default;
+            if (_managed.Contains(row.Proxy)) return Origin.Managed;
+            var key = Identity(row.Type, row.Payload, row.Proxy);
+            if (_locals.TryGetValue(key, out source)) return Origin.Local;
+            if (_tailnet.Contains(key)) return Origin.Tailnet;
+            if (_edits.TryGetValue(key, out source)) return Origin.Edited;
+            return key.Type is "AND" or "OR" or "NOT" or "SUBRULE" or "SUBRULES" or "SCRIPT"
+                ? Origin.Fixed : Origin.Subscription;
+        }
+    }
+
+    internal static async Task EditRuntime(FrameworkElement owner, RuleRow row, string profile)
     {
         var state = await Call("local:get-state");
-        if (Strings(state.Get("managedProxies")).Contains(row.Proxy))
-            throw new InvalidOperationException("这条规则由应用自动管理。");
-        static bool Matches(string line, RuleRow row)
+        if (!owner.IsLoaded) return;
+        if (state.Get("profile").Str("id") != profile)
+            throw new InvalidOperationException("当前配置已变更，请刷新后再选择规则。");
+        var origin = new RuntimeSources(state).Find(row, out var edit);
+        if (origin == Origin.Tailnet) { Ui.Navigate("/local-nodes"); return; }
+        if (origin == Origin.Managed) throw new InvalidOperationException("这条规则由应用自动管理。");
+        if (origin == Origin.Local)
         {
-            var (parts, index) = SplitRule(line);
-            if (parts.Length <= index || parts[index] != row.Proxy) return false;
-            return TypeKey(parts[0]) == TypeKey(row.Type) &&
-                (index == 1 || parts[1].Equals(row.Payload.Trim(), StringComparison.OrdinalIgnoreCase));
-        }
-        var settings = state.Get("settings");
-        var local = settings.Get("rules").Rows().FirstOrDefault(r => r.Bool("enabled") && Matches(r.Str("rule"), row));
-        if (local.ValueKind == JsonValueKind.Object)
-        {
-            await WriteRule(owner, local, state);
+            await WriteRule(owner, edit, state);
             return;
         }
-        string profile = state.Get("profile").Str("id");
-        if (profile.Length == 0) throw new InvalidOperationException("请先启用一个配置。");
-        if (row.Type.ToUpperInvariant() is "AND" or "OR" or "NOT" or "SUBRULE" or "SUBRULES" or "SCRIPT")
-            throw new InvalidOperationException("复合规则请在配置文档中编辑。");
-        var edit = settings.Get("profileEdits").Get(profile).Rows().FirstOrDefault(e =>
-            e.Str("action") == "replace" ? Matches(e.Str("replacement"), row) :
-            e.Str("ruleType") == row.Type && e.Str("payload") == row.Payload && e.Str("newTarget") == row.Proxy);
+        if (origin == Origin.Fixed) throw new InvalidOperationException("复合规则请在配置文档中编辑。");
+        if (state.Get("profile").Str("id").Length == 0)
+            throw new InvalidOperationException("请先启用一个配置。");
         await EditSubscription(owner, state, edit.Str("ruleType", row.Type), edit.Str("payload", row.Payload),
             edit.Str("target", row.Proxy), edit);
     }

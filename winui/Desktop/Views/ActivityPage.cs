@@ -8,16 +8,14 @@ namespace Client.Views;
 internal sealed partial class ActivityPage : NativePage
 {
     private readonly TextBlock network = Label("正在检查内核状态…");
-    private readonly StackPanel live = new() { Spacing = 16, Visibility = Visibility.Collapsed };
+    private readonly StackPanel live = new() { Spacing = 15, Visibility = Visibility.Collapsed };
     private readonly Grid context;
     private readonly StackPanel offline;
     private readonly TextBlock networkName = Dashboard.Heading("");
     private readonly TextBlock profile = Dashboard.Heading("");
     private readonly TextBlock modeName = Dashboard.Heading("");
-    private readonly TextBlock upRate = Label("—");
-    private readonly TextBlock downRate = Label("—");
-    private readonly TextBlock sent = Label("", true);
-    private readonly TextBlock received = Label("", true);
+    private readonly SpeedCard upRate = new("上传", "UploadLine");
+    private readonly SpeedCard downRate = new("下载", "DownloadLine");
     private readonly TextBlock connections = Label("—");
     private readonly TextBlock directCount = Label("", true);
     private readonly TextBlock memory = Label("", true);
@@ -53,27 +51,40 @@ internal sealed partial class ActivityPage : NativePage
         AutomationProperties.SetName(rank, "流量排行分组");
         AutomationProperties.SetName(service, "检测服务");
         service.SelectionChanged += (_, _) => services.Text = "";
-        context = Dashboard.Columns(ContextAction("网络信息", networkName, ShowNetwork),
-            ContextAction("当前配置", profile, () => { Navigate("/profiles"); return Task.CompletedTask; }),
-            ContextAction("出站模式", modeName, ChangeMode));
+        var external = Dashboard.Heading("点击显示");
+        ip.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => external.Text = ip.Text.Length == 0 ? "点击显示" : ip.Text);
+        context = Dashboard.Columns(ContextAction("网络", networkName, ShowNetwork),
+            ContextAction("配置", profile, () => { Navigate("/profiles"); return Task.CompletedTask; }),
+            ContextAction("出站模式", modeName, ChangeMode), ContextAction("外部 IP", external, () => ip.Text.Length > 0 ? HideIp() : RevealIp()));
         context.Visibility = Visibility.Collapsed;
         offline = Stack(network, Row(Link("前往概览", "/overview"), Link("管理配置", "/profiles"),
             Dashboard.Quiet("网络信息", ShowNetwork)));
-        Body.Children.Add(Card("", Dashboard.Line(Stack(offline, context), Row(
-            Dashboard.Quiet("内核与服务", () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950"),
-            Dashboard.Quiet("选择策略", () => { Navigate("/policies"); return Task.CompletedTask; }, "\uE8AB"),
-            Dashboard.Quiet("流量历史", ShowUsage, "\uE81C"),
-            Dashboard.Quiet("排列卡片", EditCards, "\uE713")), stackBelow: 580)));
+        Button Tool(string title, string icon, Func<Task> action)
+        {
+            var button = Dashboard.Quiet(title, action);
+            button.Padding = new Thickness(7);
+            button.Content = AppIcons.Create(icon, 16);
+            AutomationProperties.SetName(button, title);
+            ToolTipService.SetToolTip(button, title);
+            return button;
+        }
+        Body.Children.Add(Dashboard.Line(Stack(offline, context), Row(
+            Tool("内核与服务", "Cpu", () => { Navigate("/overview"); return Task.CompletedTask; }),
+            Tool("选择策略", "Route", () => { Navigate("/policies"); return Task.CompletedTask; }),
+            Tool("流量历史", "History", ShowUsage),
+            Tool("排列卡片", "Settings2", EditCards)), stackBelow: 604));
         Body.Children.Add(report);
         Body.Children.Add(live);
 
-        AddCard("traffic", "实时流量", Row(Link("连接详情", "/connections"), Link("进程", "/processes"), Link("设备", "/devices")),
-            Dashboard.Columns(Metric("\uE898", "上传速率", upRate, sent),
-                Metric("\uE896", "下载速率", downRate, received),
-                Metric("\uE968", "活跃连接", connections, directCount)), RateChart());
+        connections.Style = StyleFor("TitleTextBlockStyle");
+        var overview = Card("", Dashboard.Line(Caption("活动连接"), Link("连接详情", "/connections")),
+            Dashboard.Line(connections, memory), Dashboard.Line(directCount, Row(Link("进程", "/processes"), Link("设备", "/devices"))));
+        cards.Add("traffic", ("实时流量", new Border { Child = Dashboard.Pair(overview, Dashboard.Columns(upRate.View, downRate.View), 600) }));
+        upRate.Plot.SizeChanged += (_, _) => Plot();
+        downRate.Plot.SizeChanged += (_, _) => Plot();
         AddCard("top", "流量排行", rank, top);
 
-        var reveal = Dashboard.Quiet("查询出口 IP", async () =>
+        async Task RevealIp()
         {
             var current = ++ipRequest;
             ip.Text = "正在查询出口 IP…";
@@ -82,13 +93,15 @@ internal sealed partial class ActivityPage : NativePage
             catch { if (current == ipRequest) ip.Text = ""; throw; }
             if (!IsLoaded || current != ipRequest) return;
             ip.Text = result.ValueKind == JsonValueKind.String ? result.GetString()! : "无法获取出口 IP，请检查内核与网络。";
-        });
-        var hide = Dashboard.Quiet("隐藏出口 IP", () =>
+        }
+        Task HideIp()
         {
             ipRequest++;
             ip.Text = "";
             return Task.CompletedTask;
-        }, "\uED1A");
+        }
+        var reveal = Dashboard.Quiet("查询出口 IP", RevealIp);
+        var hide = Dashboard.Quiet("隐藏出口 IP", HideIp, "\uED1A");
         hide.IsEnabled = false;
         ip.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => hide.IsEnabled = ip.Text.Length > 0);
         AddCard("tools", "网络检测", ActionButton("测试延迟", TestLatency),
@@ -114,8 +127,9 @@ internal sealed partial class ActivityPage : NativePage
         button.Padding = new Thickness(5, 3, 5, 3);
         value.TextTrimming = TextTrimming.CharacterEllipsis;
         value.TextWrapping = TextWrapping.NoWrap;
-        button.Content = new StackPanel { Spacing = 4, IsHitTestVisible = false,
-            Children = { Label(label, true), value } };
+        value.FontSize = Ui.Scale(16);
+        button.Content = new StackPanel { Spacing = 3, IsHitTestVisible = false,
+            Children = { Caption(label + "  ▾"), value } };
         AutomationProperties.SetName(button, label);
         value.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
@@ -190,7 +204,7 @@ internal sealed partial class ActivityPage : NativePage
         context.Visibility = Visibility.Visible;
         networkName.Text = summary.Str("networkName", "未识别网络");
         profile.Text = summary.Str("profileName", "管理配置");
-        modeName.Text = label + "  ▾";
+        modeName.Text = label;
         var now = Stopwatch.GetTimestamp();
         var seconds = Stopwatch.GetElapsedTime(timestamp, now).TotalSeconds;
         string Speed(long current, long previous) => timestamp == 0 || seconds is <= 0 or >= 15 || current < previous
@@ -202,10 +216,8 @@ internal sealed partial class ActivityPage : NativePage
         else samples.Clear();
         if (samples.Count > 60) samples.Dequeue();
         Plot();
-        upRate.Text = Speed(up, upload);
-        downRate.Text = Speed(down, download);
-        sent.Text = $"累计 {Format.Bytes(up)}";
-        received.Text = $"累计 {Format.Bytes(down)}";
+        upRate.Update(Speed(up, upload), up);
+        downRate.Update(Speed(down, download), down);
         memory.Text = $"内存 {Format.Bytes(snapshot.Int("memory"))}";
         (timestamp, upload, download) = (now, up, down);
         active = snapshot.Get("connections").Rows().ToArray();

@@ -257,7 +257,7 @@ internal sealed partial class AppearancePage : NativePage
         }
         var flyout = new Flyout();
         var pick = new Button { Flyout = flyout, Width = 34, Height = 32, Padding = new Thickness(0),
-            Content = new FontIcon { Glyph = "\uE790", FontSize = 16 } };
+            Content = AppIcons.Create("Palette", 16) };
         AutomationProperties.SetName(pick, "自定义强调色");
         ToolTipService.SetToolTip(pick, "自定义强调色");
         flyout.Opening += (_, _) =>

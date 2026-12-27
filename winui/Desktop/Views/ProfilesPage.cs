@@ -1,12 +1,33 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Automation;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
 
 internal sealed partial class ProfilesPage : NativePage
 {
-    private string _search = "";
+    private readonly TextBox search = new() { PlaceholderText = "搜索配置", Width = 150, CornerRadius = new CornerRadius(15) };
+    private Action? _render;
+
+    public ProfilesPage()
+    {
+        var add = new MenuFlyout();
+        add.Items.Add(Option("订阅链接", ImportUrl));
+        add.Items.Add(Option("选择文件", ImportFile));
+        add.Items.Add(Option("编写 YAML", () => DocumentEditor(default)));
+        var import = new Button
+        {
+            Content = Row(AppIcons.Create("FilePlus2", 16), new TextBlock { Text = "添加配置" }),
+            Style = StyleFor("AccentButtonStyle"), Flyout = add
+        };
+        AutomationProperties.SetName(import, "添加配置");
+        AutomationProperties.SetName(search, "搜索配置");
+        search.TextChanged += (_, _) => _render?.Invoke();
+        var toolbar = Row(search, Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import);
+        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(toolbar, keepRefresh: true);
+    }
 
     protected override async Task LoadAsync(CancellationToken token)
     {
@@ -16,22 +37,12 @@ internal sealed partial class ProfilesPage : NativePage
         var airports = Strings(local.Get("settings").Get("airports")).ToHashSet();
         Body.Children.Clear();
         var ordered = profiles.Rows().OrderByDescending(p => p.Bool("active")).ThenBy(p => p.Int("createdAt")).ToArray();
-        var add = new MenuFlyout();
-        add.Items.Add(Option("订阅链接", ImportUrl));
-        add.Items.Add(Option("选择文件", ImportFile));
-        add.Items.Add(Option("编写 YAML", () => DocumentEditor(default)));
-        var search = new TextBox { PlaceholderText = "搜索配置", Text = _search, MinWidth = 144 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索配置");
-        var import = new Button { Content = "添加配置  ▾", Style = StyleFor("AccentButtonStyle"), Flyout = add };
-        Body.Children.Add(Dashboard.Line(search, Row(
-            Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import), stackBelow: 420));
         var panel = new StackPanel { Spacing = 14 };
         Body.Children.Add(panel);
         void Render()
         {
             panel.Children.Clear();
-            _search = search.Text;
-            var term = _search.Trim();
+            var term = search.Text.Trim();
             var rows = ordered.Where(p =>
                 $"{(p.Bool("active") ? "正在使用" : "")} {p.Str("name")} {Kind(p)} {Format.Bytes(p.Int("size"))} {Time(p.Int("updatedAt"))}"
                     .Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -42,11 +53,10 @@ internal sealed partial class ProfilesPage : NativePage
                     : "没有匹配的配置，请调整搜索条件。", true)));
                 return;
             }
-            Border Tile(JsonElement p) => ProfileActions(p, airports.Contains(p.Str("id")));
-            foreach (var pair in rows.Chunk(2))
-                panel.Children.Add(pair.Length == 1 ? Tile(pair[0]) : Dashboard.Pair(Tile(pair[0]), Tile(pair[1])));
+            panel.Children.Add(TileGrid(rows.Select(p => ProfileActions(p, airports.Contains(p.Str("id")))),
+                minWidth: Ui.Scale(200), gap: 14));
         }
-        search.TextChanged += (_, _) => Render();
+        _render = Render;
         Render();
     }
 
@@ -75,6 +85,7 @@ internal sealed partial class ProfilesPage : NativePage
         var active = profile.Bool("active");
         var menu = new MenuFlyout();
         var actions = menu.Items;
+        if (source.Str("type") == "url") actions.Add(Option("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id))));
         if (active) actions.Add(Option("模式与端口", () => EditScalars(id, name)));
         actions.Add(Option("重命名", async () =>
         {
@@ -126,25 +137,39 @@ internal sealed partial class ProfilesPage : NativePage
             }));
         var more = new Button
         {
-            Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu,
+            Content = AppIcons.Create("Ellipsis", 16), Flyout = menu,
             Style = StyleFor("SubtleButtonStyle")
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"{name} 的更多操作");
         ToolTipService.SetToolTip(more, $"{name} 的更多操作");
         var buttons = Row();
-        if (source.Str("type") == "url")
-            buttons.Children.Add(Dashboard.Quiet("更新订阅", () => Mutate("profiles:update-from-source", id), "\uE72C"));
-        buttons.Children.Add(Dashboard.Quiet("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id)), "\uE70F"));
-        buttons.Children.Add(more);
-        var title = Dashboard.Heading(name, active);
-        title.FontSize = 17;
-        title.MaxLines = 2;
+        var remote = source.Str("type") == "url";
+        var primary = remote
+            ? Dashboard.Quiet("更新订阅", () => Mutate("profiles:update-from-source", id))
+            : Dashboard.Quiet("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id)));
+        var help = (string)primary.Content;
+        AutomationProperties.SetName(primary, help);
+        ToolTipService.SetToolTip(primary, help);
+        primary.Content = AppIcons.Create(remote ? "RotateCw" : "Pencil", 15);
+        foreach (var button in new[] { primary, more })
+        {
+            button.Width = button.Height = button.MinWidth = button.MinHeight = 26;
+            button.Padding = new Thickness(0);
+            button.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+            buttons.Children.Add(button);
+        }
+        var title = Dashboard.Heading(name);
+        title.FontSize = Ui.Scale(14);
+        title.MaxLines = 1;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(title, name);
-        var status = Row(Label(Kind(profile), true));
-        if (active) status.Children.Add(Dashboard.Heading("正在使用", true));
-        if (airport) status.Children.Add(Label("已用作机场", true));
+        static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
+        var selection = BrushFor("UploadBrush");
+        var status = Row(Badge(Kind(profile)));
+        if (active) status.Children.Add(Badge("正在使用", selection));
+        if (airport) status.Children.Add(Badge("已用作机场"));
         var info = Stack(Dashboard.Line(title, buttons), status);
+        info.Spacing = 12;
         var usage = source.Get("usage");
         if (usage.ValueKind == JsonValueKind.Object)
         {
@@ -156,9 +181,26 @@ internal sealed partial class ProfilesPage : NativePage
         }
         if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
         var updated = Label($"{Format.Bytes(profile.Int("size"))}   ·   {Time(profile.Int("updatedAt"))}", true);
-        if (active) info.Children.Add(updated);
-        else info.Children.Add(Dashboard.Line(updated, ActionButton("使用此配置", () => Mutate("profiles:activate", id), true)));
-        return Card("", info);
+        updated.FontSize = Ui.Scale(11);
+        info.Children.Add(updated);
+        if (!active) info.Children.Add(ActionButton("使用此配置", () => Mutate("profiles:activate", id), true));
+        var card = Card("", info);
+        card.CornerRadius = new CornerRadius(19);
+        card.Padding = new Thickness(14);
+        if (active) card.BorderBrush = selection;
+        return card;
+    }
+
+    private static Border Badge(string text, Brush? accent = null)
+    {
+        var label = new TextBlock { Text = text, Style = StyleFor("ColumnLabel") };
+        if (accent != null) label.Foreground = accent;
+        return new Border
+        {
+            Child = label, Padding = new Thickness(8, 1, 8, 1), CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            BorderBrush = accent ?? (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        };
     }
 
     private async Task Mutate(string channel, params object?[] args)
@@ -218,7 +260,7 @@ internal sealed partial class ProfilesPage : NativePage
     // Close the import dialog before activation so a retry cannot duplicate it.
     private async Task FinishImport(JsonElement imported, bool activate)
     {
-        if (imported.ValueKind == JsonValueKind.Object) _search = "";
+        if (imported.ValueKind == JsonValueKind.Object) search.Text = "";
         if (activate)
         {
             try { await Call("profiles:activate", imported.Str("id")); }

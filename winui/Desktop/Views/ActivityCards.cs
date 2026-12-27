@@ -36,7 +36,7 @@ internal static class Dashboard
 
     internal static Grid Columns(params FrameworkElement[] children)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
+        var grid = new Grid { ColumnSpacing = 15 };
         foreach (var child in children)
         {
             Grid.SetColumn(child, grid.Children.Count);
@@ -89,10 +89,6 @@ internal static class Dashboard
 internal sealed partial class ActivityPage
 {
     private readonly Queue<(double Up, double Down)> samples = new();
-    private readonly Polyline upLine = new() { StrokeThickness = 2 };
-    private readonly Polyline downLine = new() { StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 2 } };
-    private readonly Grid plot = new() { Height = 96 };
-    private readonly TextBlock legend = Label("", true);
     private readonly TextBlock events = Label("");
     private readonly TextBlock delays = Label("");
     private readonly CheckBox warnings = new() { Content = "仅警告和错误" };
@@ -101,49 +97,79 @@ internal sealed partial class ActivityPage
     private JsonElement[] entries = [];
     private long refreshed;
 
-    private StackPanel RateChart()
+    private static TextBlock Caption(string text) => new()
     {
-        upLine.Style = StyleFor("UploadLine");
-        downLine.Style = StyleFor("DownloadLine");
-        for (var i = 0; i <= 3; i++)
-            plot.Children.Add(new Border { Style = StyleFor("UsageBar"), Height = 1, Opacity = .16,
-                Margin = new Thickness(0, 0, 0, 1 + 31 * i) });
-        plot.Children.Add(upLine);
-        plot.Children.Add(downLine);
-        plot.SizeChanged += (_, _) => Plot();
-        return Stack(plot, Dashboard.Line(legend, memory));
+        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(12), TextWrapping = TextWrapping.Wrap
+    };
+
+    // A Canvas keeps the measured width independent of the previous plot when resizing.
+    private sealed class SpeedCard
+    {
+        internal Canvas Plot { get; } = new() { Height = 58 };
+        internal Border View { get; }
+        private readonly Polyline line;
+        private readonly Polygon area = new() { Opacity = .12 };
+        private readonly TextBlock value = Dashboard.Heading("—");
+        private readonly TextBlock unit = Caption("");
+        private readonly TextBlock total = Caption("");
+        private readonly TextBlock peak = Caption("");
+
+        internal SpeedCard(string title, string style)
+        {
+            line = new Polyline { Style = StyleFor(style), StrokeThickness = 2 };
+            Plot.Children.Add(area);
+            Plot.Children.Add(line);
+            value.FontSize = Ui.Scale(26);
+            unit.VerticalAlignment = VerticalAlignment.Bottom;
+            unit.Margin = new Thickness(0, 0, 0, 4);
+            var content = Stack(Caption(title), Row(value, unit), total, peak, Plot);
+            content.Spacing = 3;
+            View = new Border { Style = StyleFor("PanelCard"), Padding = new Thickness(13, 11, 13, 6), Child = content };
+            AutomationProperties.SetName(Plot, title + "速率趋势");
+        }
+
+        internal void Update(string rate, long bytes)
+        {
+            var parts = rate.Split(' ', 2);
+            value.Text = parts[0];
+            unit.Text = parts.Length == 2 ? parts[1] : "";
+            unit.Visibility = parts.Length == 2 ? Visibility.Visible : Visibility.Collapsed;
+            total.Text = $"累计 {Format.Bytes(bytes)}";
+        }
+
+        internal void Draw(double[] series)
+        {
+            var width = Plot.ActualWidth;
+            var height = Plot.Height;
+            var max = series.Length == 0 ? 0 : series.Max();
+            peak.Text = series.Length == 0 ? "正在采样…" : $"峰值 {Format.Bytes((long)max)}/s";
+            var path = new PointCollection();
+            var fill = new PointCollection { new Point(0, height) };
+            int count = Math.Max(2, series.Length);
+            for (int i = 0; i < count; ++i)
+            {
+                var sample = series.Length == 0 ? 0 : series[Math.Min(i, series.Length - 1)];
+                var point = new Point(width * i / (count - 1), height - 3 - (height - 6) * sample / Math.Max(1, max));
+                path.Add(point);
+                fill.Add(point);
+            }
+            fill.Add(new Point(width, height));
+            area.Fill = line.Stroke;
+            area.Points = fill;
+            line.Points = path;
+        }
     }
 
     private void Plot()
     {
-        if (samples.Count < 2)
-        {
-            upLine.Points = new PointCollection();
-            downLine.Points = new PointCollection();
-            legend.Text = "正在采样，收集到两个速率数据后显示曲线";
-            return;
-        }
-        plot.Visibility = Visibility.Visible;
-        var max = samples.Max(row => Math.Max(row.Up, row.Down));
-        var scale = (plot.Height - 4) / Math.Max(1, max);
-        var up = new PointCollection();
-        var down = new PointCollection();
-        int i = 0;
-        foreach (var sample in samples)
-        {
-            var x = i++ * plot.ActualWidth / (samples.Count - 1);
-            up.Add(new Point(x, plot.Height - 2 - sample.Up * scale));
-            down.Add(new Point(x, plot.Height - 2 - sample.Down * scale));
-        }
-        upLine.Points = up;
-        downLine.Points = down;
-        legend.Text = $"上传实线   ·   下载虚线   ·   峰值 {Format.Bytes((long)max)}/s";
+        upRate.Draw(samples.Select(row => row.Up).ToArray());
+        downRate.Draw(samples.Select(row => row.Down).ToArray());
     }
 
     private static string CardFile => System.IO.Path.Combine(Ui.DataDirectory, "activity-layout.txt");
 
     private void AddCard(string id, string title, FrameworkElement actions, params UIElement[] controls) =>
-        cards.Add(id, (title, Card("", Dashboard.Line(Dashboard.Heading(title, true), actions), Stack(controls))));
+        cards.Add(id, (title, Card("", Dashboard.Line(Caption(title), actions), Stack(controls))));
 
     private void InitializeCards()
     {

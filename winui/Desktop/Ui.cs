@@ -39,10 +39,14 @@ internal static class Ui
             ? name : "Segoe UI Variable");
     }
 
+    private static double _fontSize = 14;
+    internal static double Scale(double size) => Math.Round(size * _fontSize / 14);
+
     internal static void ApplyStyle(JsonElement style)
     {
         var font = DisplayFont(style.Str("fontFamily"));
         var size = style.Str("fontScale") switch { "small" => 13d, "large" => 15d, "larger" => 16d, _ => 14d };
+        _fontSize = size;
         Window.SetTextStyle(font, size, ParseAccent(style.Str("accent")));
     }
 
@@ -101,6 +105,32 @@ internal static class Ui
         var row = new ButtonRow();
         foreach (var child in children) row.Children.Add(child);
         return row;
+    }
+
+    internal static Grid TileGrid(IEnumerable<FrameworkElement> tiles, double minWidth, double gap = 15)
+    {
+        var grid = new Grid { ColumnSpacing = gap, RowSpacing = 14 };
+        var links = tiles.ToArray();
+        foreach (var link in links) grid.Children.Add(link);
+
+        // Reflow the existing controls at column breakpoints, keeping keyboard focus.
+        void Reflow(double width)
+        {
+            int columns = Math.Max(1, (int)((width + gap) / (minWidth + gap)));
+            if (grid.ColumnDefinitions.Count == columns) return;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < links.Length; i++)
+            {
+                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(links[i], i / columns);
+                Grid.SetColumn(links[i], i % columns);
+            }
+        }
+        Reflow(0);
+        grid.SizeChanged += (_, e) => Reflow(e.NewSize.Width);
+        return grid;
     }
 
     public static Button ActionButton(string text, Func<Task> action, bool primary = false)

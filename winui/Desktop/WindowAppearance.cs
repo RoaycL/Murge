@@ -79,10 +79,10 @@ public sealed partial class MainWindow
             bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
             Navigation.IsPaneToggleButtonVisible = compact;
             UpdateNavigationMargins();
-            PaneSpace.Height = compact ? 0 : _customTitle ? 52 : 26;
+            PaneSpace.Height = compact ? 0 : _customTitle ? 54 : 26;
             PageLayout.Padding = compact
                 ? new Thickness(16, _customTitle ? 42 : 16, 12, 8)
-                : new Thickness(24, _customTitle ? 50 : 24, 20, 16);
+                : new Thickness(24, _customTitle ? 45 : 24, 20, 16);
             DragRegion.Margin = new Thickness(compact ? 56 : 0, 0, 0, 0);
         }
         Navigation.DisplayModeChanged += (_, _) => ArrangeNavigation();
@@ -120,6 +120,9 @@ public sealed partial class MainWindow
         var resources = Application.Current.Resources;
         resources["ContentControlThemeFontFamily"] = font;
         resources["ControlContentThemeFontSize"] = size;
+        resources["SectionFontSize"] = Ui.Scale(13);
+        resources["CaptionFontSize"] = Ui.Scale(11);
+        resources["DetailFontSize"] = Ui.Scale(12);
         Navigation.FontFamily = font;
         Navigation.FontSize = size;
         Heading.FontFamily = font;
@@ -174,8 +177,8 @@ public sealed partial class MainWindow
         var paper = SystemTone(UIElementType.Window, Tone(0xFFFFFFFF, 0xFF111318));
         var ink = SystemTone(UIElementType.WindowText, Tone(0xFF000000, 0xFFFFFFFF));
         var accent = SystemTone(UIElementType.Highlight, contrast ? Tone(0xFF0054A6, 0xFF8AC9FF) : _customAccent ?? Argb(0xFF1587F8));
-        var actionFill = contrast || _customAccent.HasValue ? accent : Argb(0xFF096ECE);
-        var onAccent = SystemTone(UIElementType.HighlightText, AccentInk(actionFill));
+        var onAccent = SystemTone(UIElementType.HighlightText,
+            !contrast && !_customAccent.HasValue ? Colors.White : AccentInk(accent));
         var start = Tone(0xFFEDF3F9, 0xFF171B23);
         var end = Tone(0xFFF7F4FB, 0xFF201E29);
         if (contrast)
@@ -196,8 +199,10 @@ public sealed partial class MainWindow
         Paint("CardStrokeColorDefaultBrush", contrast ? ink : glass ? Tone(0xE6FFFFFF, 0x0FFFFFFF) : Tone(0xD1FFFFFF, 0x0DFFFFFF));
         Paint("DividerStrokeColorDefaultBrush", contrast ? ink : Tone(0x33828892, 0x29BEC4CE));
         Paint("TextFillColorPrimaryBrush", contrast ? ink : Tone(0xFF191A1D, 0xFFF1F3F6));
-        Paint("TextFillColorSecondaryBrush", contrast ? ink : Tone(0xFF626B78, 0xFFA7AFBB));
-        Paint("SectionBrush", contrast ? ink : Tone(0xFFA825A4, 0xFFE580E1));
+        Paint("TextFillColorSecondaryBrush", contrast ? ink : Tone(0xFF68717E, 0xFF9CA3AE));
+        Paint("SectionBrush", contrast ? ink : Argb(0xFFC32BBF));
+        Paint("UploadBrush", contrast ? ink : Argb(0xFF6652ED));
+        Paint("DownloadBrush", contrast ? accent : Argb(0xFF19BDD6));
         Paint("NavigationViewItemBackgroundSelected", contrast ? accent : Tone(0xC2D7DCE4, 0xB8444954));
         Paint("NavigationViewItemForegroundSelected", contrast ? onAccent : ink);
         Paint("NavigationViewSelectionIndicatorForeground", contrast ? onAccent : Colors.Transparent);
@@ -205,12 +210,12 @@ public sealed partial class MainWindow
         Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
         Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));
         Paint("AccentFillColorDefaultBrush", accent);
-        Paint("AccentButtonBackground", actionFill);
+        Paint("AccentButtonBackground", accent);
         // Keep hover and pressed text readable even for a very pale or dark user accent.
         Color Variant(double amount)
         {
             byte Shift(byte channel) => (byte)Math.Round(channel + (onAccent.R == 0 ? 255 - channel : -channel) * amount);
-            return Color.FromArgb(255, Shift(actionFill.R), Shift(actionFill.G), Shift(actionFill.B));
+            return Color.FromArgb(255, Shift(accent.R), Shift(accent.G), Shift(accent.B));
         }
         Paint("AccentFillColorSecondaryBrush", contrast ? accent : Variant(.09));
         Paint("AccentFillColorTertiaryBrush", contrast ? accent : Variant(.18));

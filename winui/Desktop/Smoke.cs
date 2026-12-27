@@ -191,6 +191,15 @@ public sealed partial class MainWindow
                             ((ListView)((Page)page).FindName("LocalList")).Items.OfType<Views.InlineRule>().FirstOrDefault()
                                 is not { Line: "DOMAIN,app.example.test,Smoke", Enabled: true })
                             throw new InvalidOperationException("The enabled exact rule did not reach the local rules panel.");
+                        if (page is Views.RulesPage)
+                        {
+                            if (HeaderAccessory.Child is not TextBox { IsLoaded: true, ActualWidth: >= 160 } filter ||
+                                filter.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y >=
+                                Host.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
+                                throw new InvalidOperationException("Rules search is missing from the page header.");
+                        }
+                        else if (page is not Views.ProfilesPage && HeaderAccessory.Child != null)
+                            throw new InvalidOperationException("Header action remained after navigation.");
                         if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.Title)
                             throw new InvalidOperationException("The current theme or page header was not applied.");
                         var expectedBack = _items.ContainsKey(route.Id) ? Visibility.Collapsed : Visibility.Visible;

@@ -6,36 +6,46 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Client;
 
-internal sealed record Route(string Id, string Title, string Glyph, Func<Page> Create, string Group = "", bool Hidden = false)
+internal static class AppIcons
+{
+    // Use the original renderer's monochrome shapes. BitmapIcon follows its native foreground.
+    internal static BitmapIcon Create(string name, double size = 18) => new()
+    {
+        UriSource = new Uri($"ms-appx:///Assets/Icons/{name}.png"),
+        Width = size, Height = size, ShowAsMonochrome = true
+    };
+}
+
+internal sealed record Route(string Id, string Title, string Icon, Func<Page> Create, string Group = "", bool Hidden = false)
 {
     internal static readonly Route[] All =
     [
-        new("activity", "活动", "\uE9D9", () => new ActivityPage(), "客户端"),
-        new("overview", "概览", "\uECA5", () => new OverviewPage(), "客户端"),
-        new("connections", "连接", "\uE968", () => new ConnectionsPage(), "客户端"),
-        new("processes", "进程", "\uECAA", () => new ProcessesPage(), "客户端"),
-        new("devices", "设备", "\uE772", () => new DevicesPage(), "客户端", true),
-        new("policies", "策略", "\uE8AB", () => new PoliciesPage(), "代理"),
-        new("rules", "规则", "\uE8FD", () => new RulesPage(), "代理"),
-        new("mitm", "解密", "\uE72E", () => new MitmPage(), "HTTP"),
-        new("rewrite", "重写", "\uE70F", () => new RewritePage(), "HTTP"),
-        new("profiles", "配置", "\uE8F1", () => new ProfilesPage(), "配置"),
-        new("overrides", "覆写", "\uE943", () => new OverridesPage(), "配置"),
-        new("resources", "外部资源", "\uE8B7", () => new ResourcesPage(), "配置"),
-        new("substore", "Sub-Store", "\uE753", () => new SubStorePage(), "配置", true),
-        new("more", "更多", "\uE712", () => new MorePage()),
-        new("general", "通用", "\uE713", () => new GeneralPage()),
-        new("appearance", "外观", "\uE790", () => new AppearancePage()),
-        new("network", "网络", "\uE774", () => new NetworkPage()),
-        new("dns-sniffer", "DNS 与域名嗅探", "\uE721", () => new DnsSnifferPage()),
-        new("kernel-settings", "内核设置", "\uE950", () => new KernelSettingsPage()),
-        new("logs", "日志", "\uE9F9", () => new LogsPage()),
-        new("about", "关于", "\uE946", () => new AboutPage()),
-        new("dns", "DNS 查询", "\uE71B", () => new DnsPage()),
-        new("providers", "资源提供方", "\uE8B7", () => new ProvidersPage()),
-        new("local-rules", "本地规则", "\uE8FD", () => new LocalRulesPage()),
-        new("local-nodes", "本地节点与策略组", "\uE8AB", () => new LocalNodesPage()),
-        new("sidebar", "侧边栏布局", "\uE700", () => new SidebarPage())
+        new("activity", "活动", "Activity", () => new ActivityPage(), "客户端"),
+        new("overview", "概览", "LayoutDashboard", () => new OverviewPage(), "客户端"),
+        new("connections", "连接", "Network", () => new ConnectionsPage(), "客户端"),
+        new("processes", "进程", "AppWindow", () => new ProcessesPage(), "客户端"),
+        new("devices", "设备", "Laptop", () => new DevicesPage(), "客户端", true),
+        new("policies", "策略", "Route", () => new PoliciesPage(), "代理"),
+        new("rules", "规则", "ListTree", () => new RulesPage(), "代理"),
+        new("mitm", "解密", "LockKeyhole", () => new MitmPage(), "HTTP"),
+        new("rewrite", "重写", "Replace", () => new RewritePage(), "HTTP"),
+        new("profiles", "配置", "Files", () => new ProfilesPage(), "配置"),
+        new("overrides", "覆写", "Braces", () => new OverridesPage(), "配置"),
+        new("resources", "外部资源", "Layers", () => new ResourcesPage(), "配置"),
+        new("substore", "Sub-Store", "SubStore", () => new SubStorePage(), "配置", true),
+        new("more", "更多", "Settings2", () => new MorePage()),
+        new("general", "通用", "SlidersHorizontal", () => new GeneralPage()),
+        new("appearance", "外观", "Palette", () => new AppearancePage()),
+        new("network", "网络", "Wifi", () => new NetworkPage()),
+        new("dns-sniffer", "DNS 与域名嗅探", "Globe2", () => new DnsSnifferPage()),
+        new("kernel-settings", "内核设置", "Cpu", () => new KernelSettingsPage()),
+        new("logs", "日志", "Logs", () => new LogsPage()),
+        new("about", "关于", "Info", () => new AboutPage()),
+        new("dns", "DNS 查询", "Search", () => new DnsPage()),
+        new("providers", "资源提供方", "Layers", () => new ProvidersPage()),
+        new("local-rules", "本地规则", "ListTree", () => new LocalRulesPage()),
+        new("local-nodes", "本地节点与策略组", "Route", () => new LocalNodesPage()),
+        new("sidebar", "侧边栏布局", "PanelLeft", () => new SidebarPage())
     ];
 
     internal static Route Find(string id) => All.FirstOrDefault(r => r.Id == id)
@@ -71,27 +81,28 @@ internal sealed partial class MorePage : NativePage
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.MinHeight = 72;
         button.Padding = new Thickness(14, 10, 14, 10);
-        button.CornerRadius = new CornerRadius(14);
+        button.CornerRadius = new CornerRadius(16);
         button.Background = Color("CardBackgroundFillColorDefaultBrush");
         button.BorderBrush = Color("DividerStrokeColorDefaultBrush");
         button.Foreground = Color("TextFillColorPrimaryBrush");
-        var grid = new Grid { ColumnSpacing = 10 };
+        var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var icon = new Border
         {
-            Width = 32, Height = 32, CornerRadius = new CornerRadius(8),
+            Width = 32, Height = 32, CornerRadius = new CornerRadius(10),
             Background = Color("ButtonBackground"), BorderBrush = Color("DividerStrokeColorDefaultBrush"),
-            BorderThickness = new Thickness(1), Child = new FontIcon { Glyph = route.Glyph, FontSize = 20 }
+            BorderThickness = new Thickness(1), Child = AppIcons.Create(route.Icon, 22)
         };
         var hint = Hint(route.Id);
         var text = Stack(
-            new TextBlock { Text = route.Title, Style = StyleFor("BodyStrongTextBlockStyle"), TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), TextWrapping = TextWrapping.Wrap });
+            new TextBlock { Text = route.Title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap });
         text.VerticalAlignment = VerticalAlignment.Center;
         text.Spacing = 4;
-        var arrow = new FontIcon { Glyph = "\uE76C", FontSize = 14, Foreground = Color("TextFillColorSecondaryBrush") };
+        var arrow = AppIcons.Create("ChevronRight", 16);
+        arrow.Foreground = Color("TextFillColorSecondaryBrush");
         Grid.SetColumn(text, 1);
         Grid.SetColumn(arrow, 2);
         grid.Children.Add(icon);
@@ -103,32 +114,7 @@ internal sealed partial class MorePage : NativePage
         return button;
     }
 
-    private static Grid Menu(IEnumerable<Route> routes)
-    {
-        const double minWidth = 280, gap = 15;
-        var grid = new Grid { ColumnSpacing = gap, RowSpacing = 14 };
-        var links = routes.Select(Link).ToArray();
-        foreach (var link in links) grid.Children.Add(link);
-
-        // Reflow the existing controls at column breakpoints, keeping keyboard focus.
-        void Reflow(double width)
-        {
-            int columns = Math.Max(1, (int)((width + gap) / (minWidth + gap)));
-            if (grid.ColumnDefinitions.Count == columns) return;
-            grid.ColumnDefinitions.Clear();
-            grid.RowDefinitions.Clear();
-            for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-            for (int i = 0; i < links.Length; i++)
-            {
-                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(links[i], i / columns);
-                Grid.SetColumn(links[i], i % columns);
-            }
-        }
-        Reflow(0);
-        grid.SizeChanged += (_, e) => Reflow(e.NewSize.Width);
-        return grid;
-    }
+    private static Grid Menu(IEnumerable<Route> routes) => TileGrid(routes.Select(Link), 280);
 
     protected override Task LoadAsync(CancellationToken token)
     {

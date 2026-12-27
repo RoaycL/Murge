@@ -1,6 +1,8 @@
 using Client.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Windowing;
 using WinSize = Windows.Graphics.SizeInt32;
 
@@ -31,6 +33,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         InitializeComponent();
         Ui.Window = this;
         InitializeAppearance();
+        var refresh = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F5 };
+        refresh.Invoked += async (_, args) =>
+        {
+            args.Handled = true;
+            if (Reload.IsEnabled) await RefreshAsync();
+        };
+        Surface.KeyboardAccelerators.Add(refresh);
         SizeToDisplay();
         foreach (var bar in new[] { Problem, ActionProblem })
             bar.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) =>
@@ -154,8 +163,9 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             var item = new NavigationViewItem
             {
                 Content = route.Title, Tag = route.Id, CornerRadius = new CornerRadius(10),
-                Icon = new FontIcon { Glyph = route.Glyph, FontSize = 17 }
+                Icon = AppIcons.Create(route.Icon)
             };
+            item.Icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
             _items.Add(id, item);
             return item;
         }
@@ -229,7 +239,12 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         ToolTipService.SetToolTip(Heading, route.Title);
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Problem.IsOpen = ActionProblem.IsOpen = false;
-        Status.Text = "";
+        SetHeaderAccessory(null);
+        UpdateRefreshHint("");
+        PageHeader.Margin = new Thickness(0, 0, 12, id switch
+        {
+            "activity" => 12, "more" => 24, "profiles" => 34, _ => 18
+        });
         Host.Children.Clear();
         Host.Children.Add(page);
         return (IRefreshPage)page;
@@ -294,12 +309,24 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
     }
 
-    private void ShowLastUpdate() => Status.Text = $"更新于 {DateTime.Now:HH:mm:ss}";
+    internal void SetHeaderAccessory(FrameworkElement? element, bool keepRefresh = false)
+    {
+        HeaderAccessory.Child = element;
+        Reload.Visibility = element == null || keepRefresh ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowLastUpdate() => UpdateRefreshHint($"更新于 {DateTime.Now:HH:mm:ss}");
+
+    private void UpdateRefreshHint(string status)
+    {
+        AutomationProperties.SetItemStatus(Reload, status);
+        ToolTipService.SetToolTip(Reload, status.Length == 0 ? "刷新当前页面 (F5)" : $"刷新当前页面 (F5) · {status}");
+    }
 
     internal void Report(Exception error, string? title = null)
     {
         var bar = title == null ? Problem : ActionProblem;
-        if (title == null) Status.Text = "未更新";
+        if (title == null) UpdateRefreshHint("未更新");
         bar.Title = title ?? (error is CoreException { Code: "NOT_FOUND" } ? "还没有内核配置" : "无法获取运行状态");
         var message = error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException
             ? "原生组件缺失或架构不匹配，请重新安装对应架构的版本。"

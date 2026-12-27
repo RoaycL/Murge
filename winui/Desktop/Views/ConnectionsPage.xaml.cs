@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.System;
 
@@ -34,6 +35,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     public ConnectionsPage()
     {
         InitializeComponent();
+        Dismiss.Content = AppIcons.Create("PanelRightClose", 18);
         // Keep this page's bindings and events, but let the sheet cover the whole
         // window (including navigation) instead of only the scrolled list.
         PageRoot.Children.Remove(Drawer);
@@ -53,13 +55,15 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         Order.SelectedIndex = 0;
         Order.SelectionChanged += (_, _) => { _sort = Order.SelectedIndex; ApplyFilter(); };
         Mode.SelectedItem = Active;
+        SetTabColors();
         if (Core.IsStandalone)
         {
-            Diagnose.Content = ActionButton("检查当前网络", DiagnoseAsync, true);
+            Diagnose.Content = SheetAction("检查当前网络", DiagnoseAsync);
             Mode.SelectionChanged += async (_, _) =>
             {
                 if (Mode.SelectedItem == null || _history == (Mode.SelectedItem == Closed)) return;
                 bool history = _history = Mode.SelectedItem == Closed;
+                SetTabColors();
                 BulkClose.Visibility = _history ? Visibility.Collapsed : Visibility.Visible;
                 _rows = [];
                 ApplyFilter();
@@ -75,8 +79,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             };
         }
         else Closed.Visibility = Visibility.Collapsed;
-        Drawer.SizeChanged += (_, args) =>
-            Drawer.OpenPaneLength = Math.Min(args.NewSize.Width, Math.Clamp(args.NewSize.Width * 0.39, 400, 456));
+        // Leave 12 px on the right, and a light-dismiss area even on very narrow displays.
+        Drawer.SizeChanged += (_, args) => Drawer.OpenPaneLength = Math.Clamp(args.NewSize.Width - 28, 0, 384);
         Drawer.PaneOpened += (_, _) =>
         {
             if (Drawer.IsPaneOpen && IsLoaded) Dismiss.Focus(FocusState.Programmatic);
@@ -106,6 +110,22 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 e.Handled = true;
             }
         };
+    }
+
+    private void SetTabColors()
+    {
+        var selected = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
+        var muted = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        Active.Foreground = _history ? muted : selected;
+        Closed.Foreground = _history ? selected : muted;
+    }
+
+    private static Button SheetAction(string title, Func<Task> action)
+    {
+        var button = ActionButton(title, action, true);
+        button.MinHeight = 32;
+        button.Padding = new Thickness(11, 6, 11, 6);
+        return button;
     }
 
     private async void BulkClicked(object sender, RoutedEventArgs e)
@@ -159,13 +179,26 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 type = "DOMAIN";
             }
             var scope = LocalForms.Choice("", type == "DOMAIN" ? new[] { "仅此域名", "包含子域名" } : new[] { "仅此 IP 地址" });
-            var target = LocalForms.Choice("", LocalStore.Targets(state), "DIRECT");
+            var targets = LocalStore.Targets(state);
+            if (targets.Length == 0) throw new InvalidOperationException("没有可用的出站策略。请检查当前配置，再重新打开连接详情。");
+            // Display a friendly caption without aliasing a user-defined group or changing the saved rule.
+            string direct = targets.Contains("直连 · DIRECT") ? "DIRECT" : "直连 · DIRECT";
+            var target = new ComboBox
+            {
+                ItemsSource = targets.Select(t => t == "DIRECT" ? direct : t).ToArray(),
+                SelectedIndex = Math.Max(0, Array.IndexOf(targets, "DIRECT")),
+                PlaceholderText = "请选择策略"
+            };
             var preview = Label("");
+            preview.FontFamily = new FontFamily("Consolas");
+            preview.FontSize = 12;
             var message = new InfoBar { IsClosable = false };
-            string Rule() => $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{target.SelectedItem}{(type == "DOMAIN" ? "" : ",no-resolve")}";
+            string Rule() => target.SelectedIndex < 0 ? "请选择出站策略" :
+                $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{targets[target.SelectedIndex]}{(type == "DOMAIN" ? "" : ",no-resolve")}";
             void RefreshPreview()
             {
                 preview.Text = Rule();
+                ToolTipService.SetToolTip(target, target.SelectedItem);
                 message.IsOpen = false;
             }
             scope.SelectionChanged += (_, _) => RefreshPreview();
@@ -173,17 +206,20 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             RefreshPreview();
             Grid Field(string title, ComboBox input)
             {
-                var grid = new Grid { ColumnSpacing = 12 };
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+                var grid = new Grid { ColumnSpacing = 10 };
                 grid.ColumnDefinitions.Add(new ColumnDefinition());
-                grid.Children.Add(Label(title));
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
+                grid.Children.Add(new TextBlock { Text = title, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap });
                 input.Header = null;
+                input.FontSize = 13;
+                input.HorizontalAlignment = HorizontalAlignment.Stretch;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(input, title);
                 Grid.SetColumn(input, 1);
                 grid.Children.Add(input);
                 return grid;
             }
-            var save = ActionButton("保存规则", async () =>
+            var save = SheetAction("保存规则", async () =>
             {
                 if (revision != _selection || !Drawer.IsPaneOpen) return;
                 if (_saving)
@@ -228,16 +264,32 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 if (revision != _selection || !Drawer.IsPaneOpen) return;
                 message.IsOpen = true;
                 message.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
-            }, true);
+            });
             SaveRuleButton = save;
-            AddRule.Content = Card("", new TextBlock
-                {
-                    Text = type == "DOMAIN" ? "为此域名创建分流规则" : "为此 IP 地址创建分流规则",
-                    Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = 16, TextWrapping = TextWrapping.Wrap
-                },
-                Label("规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。", true),
-                Field("匹配范围", scope), Field("出站策略", target),
-                Card("", Label("保存前预览", true), preview), save, message);
+            var heading = new TextBlock
+            {
+                Text = type == "DOMAIN" ? "为此域名创建分流规则" : "为此 IP 地址创建分流规则",
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontSize = 16, TextWrapping = TextWrapping.Wrap
+            };
+            var note = new TextBlock
+            {
+                Text = "规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。",
+                Style = (Style)Resources["SheetCaption"]
+            };
+            var caption = Label("保存前预览", true);
+            caption.FontSize = 11;
+            var code = new Border
+            {
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                Padding = new Thickness(9), CornerRadius = new CornerRadius(7),
+                Child = new StackPanel { Spacing = 4, Children = { caption, preview } }
+            };
+            AddRule.Content = new Border
+            {
+                Style = (Style)Resources["SheetCard"],
+                Child = Stack(heading, note, Field("匹配范围", scope), Field("出站策略", target),
+                    code, new StackPanel { Children = { save, message } })
+            };
         }
         catch (Exception error)
         {
@@ -373,8 +425,12 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
 
     private void SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
+        foreach (var previous in args.RemovedItems.OfType<ConnectionItem>()) previous.SetSelected(false);
+        foreach (var current in args.AddedItems.OfType<ConnectionItem>()) current.SetSelected(true);
         if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
         Details.DataContext = item;
+        Diffusion.Visibility = Ui.Window.TransparencyAvailable && Ui.Window.Appearance.Translucent
+            ? Visibility.Visible : Visibility.Collapsed;
         Drawer.Visibility = Visibility.Visible;
         Drawer.IsPaneOpen = true;
         DetailScroll.ChangeView(null, 0, null, true);
@@ -505,6 +561,15 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
     public string Address => Display(_row.Address);
     public string Process => string.IsNullOrWhiteSpace(_row.Process) ? "未知进程" : _row.Process;
     public string Identity => $"{Process}  →  {Host}";
+    public string Subtitle => $"{Process} · {Host}";
+    public Visibility SelectionVisibility { get; private set; } = Visibility.Collapsed;
+
+    internal void SetSelected(bool selected)
+    {
+        SelectionVisibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectionVisibility)));
+    }
+
     public string CloseDescription => $"关闭连接，{Identity}";
     private bool _canClose = true;
     public bool CanClose

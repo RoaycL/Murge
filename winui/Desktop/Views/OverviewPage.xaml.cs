@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Client.Views;
 
@@ -117,7 +118,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
     }
 
     private Border SwitchCard(string title, string hint, string status, bool on, bool enabled,
-        string enable, string disable, string? warning = null, Button? restore = null)
+        string enable, string disable, string? warning = null, Button? restore = null, bool restoreFailed = false)
     {
         var toggle = new ToggleSwitch
         {
@@ -139,10 +140,40 @@ internal sealed class RuntimePanel(bool showSettings = false)
                 changing = false;
             }
         };
-        var action = restore ?? Dashboard.Quiet("打开网络设置", () => { Navigate("/network"); return Task.CompletedTask; }, "\uE76C");
-        if (restore == null && !showSettings) action.Visibility = Visibility.Collapsed;
-        return Card("", Dashboard.Line(Dashboard.Heading(title, true), toggle), Label(hint, true),
-            Dashboard.Line(Label(status), action));
+        var action = restore ?? Dashboard.Quiet("打开网络设置", () => { Navigate("/network"); return Task.CompletedTask; });
+        if (restore == null)
+        {
+            action.Content = AppIcons.Create("ChevronRight", 14);
+            AutomationProperties.SetName(action, $"打开网络设置 · {title}");
+            ToolTipService.SetToolTip(action, "打开网络设置");
+            if (!showSettings) action.Visibility = Visibility.Collapsed;
+        }
+        var description = new StackPanel { Spacing = 4, Children =
+        {
+            new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap }
+        }};
+        var header = Dashboard.Line(description, toggle);
+        toggle.VerticalAlignment = VerticalAlignment.Top;
+        var active = on && !restoreFailed;
+        var dot = new Border
+        {
+            Width = 7, Height = 7, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center,
+            Background = (Brush)Application.Current.Resources[active ? "AccentFillColorDefaultBrush" : "TextFillColorSecondaryBrush"],
+            Opacity = active ? 1 : .58
+        };
+        var details = new Grid { ColumnSpacing = 7 };
+        details.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        details.ColumnDefinitions.Add(new ColumnDefinition());
+        details.Children.Add(dot);
+        var text = Label(status);
+        text.FontSize = Ui.Scale(12);
+        Grid.SetColumn(text, 1);
+        details.Children.Add(text);
+        var card = Card("", header, Dashboard.Line(details, action));
+        card.MinHeight = 118;
+        card.Padding = new Thickness(16, 13, 16, 12);
+        return card;
     }
 
     public async Task<bool> RefreshAsync(CancellationToken token, bool readMode = true)
@@ -195,7 +226,8 @@ internal sealed class RuntimePanel(bool showSettings = false)
             $"{Phase(proxyPhase)}    {proxy.Str("address")}".Trim(), proxyOwned,
             proxy.Bool("supported") && ready && proxyPhase is not ("enabling" or "restoring"),
             "system-proxy:enable", "system-proxy:disable",
-            proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null);
+            proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null,
+            restoreFailed: proxyPhase == "restore-failed");
         var tunCard = SwitchCard("TUN 模式", "通过虚拟网卡接管系统网络流量。", Phase(tunPhase), tunPhase == "active",
             tun.Bool("supported") && (tunPhase == "active" || ready && tunPhase is "configured" or "failed" or "restore-failed"),
             "tun:enable", "tun:disable", restore: tunPhase is "conflict" or "restore-failed" or "starting" or "restoring"
@@ -223,7 +255,11 @@ internal sealed class RuntimePanel(bool showSettings = false)
                 body.Children.Add(Label(message == "TUN_DATA_PLANE_UNCONFIRMED" ? "TUN 已开启，尚未确认网络可用。" : message));
         }
         View.Children.Clear();
-        _controls.Content = new StackPanel { Spacing = 16, Children = { Dashboard.Pair(proxyCard, tunCard, 540), Card("", body) } };
+        var management = new StackPanel { Spacing = 12 };
+        if (showSettings) management.Children.Add(Dashboard.Heading("网络管理", true));
+        management.Children.Add(Dashboard.Pair(proxyCard, tunCard, 540));
+        management.Children.Add(Card("", body));
+        _controls.Content = management;
         View.Children.Add(_controls);
         _snapshot = snapshot;
         return running;

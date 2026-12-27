@@ -2,13 +2,14 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.System;
 
 namespace Client.Views;
 
 internal sealed partial class LogsPage : NativePage
 {
-    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块 (Ctrl+F)", Width = 220, IsSpellCheckEnabled = false };
+    private readonly TextBox search = new() { PlaceholderText = "筛选消息或模块 (Ctrl+F)", IsSpellCheckEnabled = false };
     private readonly ComboBox level = new()
     {
         ItemsSource = new[] { "全部级别", "调试", "信息", "警告", "错误" }, SelectedIndex = 0
@@ -22,7 +23,6 @@ internal sealed partial class LogsPage : NativePage
     };
     private readonly List<(string Level, string Module, string Text)> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
-    private readonly Button source;
     private readonly ContentControl clear = new(), export = new();
     private bool app, switching;
     private string[] visible = [];
@@ -33,6 +33,8 @@ internal sealed partial class LogsPage : NativePage
     public LogsPage()
     {
         detail.Visibility = Visibility.Collapsed;
+        detail.FontFamily = new FontFamily("Consolas");
+        detail.FontSize = Ui.Scale(12);
         AutomationProperties.SetName(search, "筛选消息或模块");
         AutomationProperties.SetName(level, "日志级别");
         AutomationProperties.SetName(modules, "日志模块");
@@ -57,16 +59,25 @@ internal sealed partial class LogsPage : NativePage
         {
             if (IsLoaded) await Ui.Window.RefreshAsync();
         };
-        source = ActionButton("切换到应用日志", async () =>
+        var core = new SelectorBarItem { Text = "内核日志" };
+        var application = new SelectorBarItem { Text = "应用日志" };
+        var source = new SelectorBar { Items = { core, application }, SelectedItem = core };
+        AutomationProperties.SetName(source, "日志来源");
+        source.SelectionChanged += async (_, _) =>
         {
+            if (switching || source.SelectedItem == null || app == (source.SelectedItem == application)) return;
             switching = true;
+            source.IsEnabled = false;
             try { await LoadSource(!app, CancellationToken.None); }
+            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, "切换日志来源失败"); }
             finally
             {
+                source.SelectedItem = app ? application : core;
+                source.IsEnabled = true;
                 switching = false;
                 if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
             }
-        });
+        };
         clear.Content = ActionButton("清空内核日志", async () =>
         {
             if (!await Confirm("清空内核日志", "只清空内存中的内核日志，不会删除磁盘文件。")) return;
@@ -85,11 +96,18 @@ internal sealed partial class LogsPage : NativePage
                 string.Join(Environment.NewLine, visible)));
         });
         Filter();
-        Body.Children.Add(Card("日志浏览", Row(source, level, modules, search, pause), count, list, detail, Row(clear, export)));
-        Body.Children.Add(Card("排查问题", Label("日志包包含近期日志和诊断信息。发送给他人之前请检查内容。", true),
-            Row(ActionButton("打开日志目录", () => Call("logs:open-folder")),
-                ActionButton("导出日志包", async () => await Save(await Call("logs:export-bundle"))),
-                ActionButton("导出诊断报告", ExportDiagnostics))));
+        Body.Children.Add(Dashboard.Line(source, Row(clear, export), stackBelow: 520));
+        var hint = Label("日志包包含近期日志和诊断信息。发送前请检查内容。", true);
+        hint.FontSize = Ui.Scale(11);
+        var help = Stack(Dashboard.Heading("排查问题"), hint);
+        help.Spacing = 4;
+        var actions = Row(ActionButton("打开日志目录", () => Call("logs:open-folder")),
+            ActionButton("导出诊断报告", ExportDiagnostics),
+            ActionButton("导出日志包", async () => await Save(await Call("logs:export-bundle")), true));
+        Body.Children.Add(Card("", Dashboard.Line(help, actions, stackBelow: 610)));
+        level.MinWidth = Ui.Scale(112);
+        Body.Children.Add(Dashboard.Line(search, Row(modules, level, pause), stackBelow: 520));
+        Body.Children.Add(Card("", count, list, detail));
     }
 
     protected override Task LoadAsync(CancellationToken token) =>
@@ -112,7 +130,6 @@ internal sealed partial class LogsPage : NativePage
             modules.ItemsSource = names;
             modules.SelectedIndex = Math.Max(0, Array.IndexOf(names, previous));
         }
-        source.Content = app ? "切换到内核日志" : "切换到应用日志";
         clear.Visibility = pause.Visibility = app ? Visibility.Collapsed : Visibility.Visible;
         cursor = snapshot.Int("lastSeq");
         foreach (var row in snapshot.Get("entries").Rows())

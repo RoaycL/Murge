@@ -19,6 +19,7 @@
     <WindowsSdkPackageVersion>10.0.19041.87</WindowsSdkPackageVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="Assets\Icons\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
     <Content Include="$(NativeCore)" Link="desktop_core.dll" Condition="'$(NativeCore)' != ''"

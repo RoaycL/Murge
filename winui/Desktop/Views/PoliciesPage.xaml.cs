@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Client.Views;
 
@@ -14,7 +15,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private readonly Dictionary<string, int> _order = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PolicyGroup> _byName = new(StringComparer.Ordinal);
     private readonly HashSet<Border> _tiles = [];
-    private readonly Panel _modes = Row();
     private string? _mode;
     private bool _changingMode;
     private long _nextOrderRead;
@@ -33,9 +33,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (Core.IsStandalone)
         {
             var progress = Label("", true);
-            PolicyTools.Children.Add(Row(_modes,
-                ActionButton("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }),
-                ActionButton("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; })));
+            PolicyTools.Visibility = Visibility.Visible;
+            Management.Children.Add(Dashboard.Quiet("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }));
+            Management.Children.Add(Dashboard.Quiet("代理集合", () => { Ui.Navigate("/providers"); return Task.CompletedTask; }));
             MemberTools.Children.Add(Row(
                 ActionButton("节点测速", async () =>
                 {
@@ -93,9 +93,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         if (GroupList == null) return;
         var height = args.NewSize.Height;
-        Sections.MinHeight = height;
-        Sections.RowSpacing = height < 480 ? 5 : 10;
-        GroupList.MaxHeight = height >= 550 ? 206 : 104;
+        Sections.RowSpacing = height < 480 ? 5 : 12;
+        GroupList.MaxHeight = height >= 550 ? 194 : 98;
         SizeMembers(height);
     }
 
@@ -109,7 +108,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (ReferenceEquals(sender, GroupList)) SizeMembers(Viewport.ActualHeight);
         if (sender is not ListView list || list.ItemsPanelRoot is not ItemsWrapGrid grid) return;
         double width = Math.Max(1, args.NewSize.Width - 12);
-        int columns = Math.Max(1, (int)(width / (list == GroupList ? 172 : 218)));
+        int columns = Math.Max(1, (int)(width / (list == GroupList ? 160 : 168)));
         grid.ItemWidth = Math.Floor(width / columns);
     }
 
@@ -137,6 +136,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void DisplayTile(Border tile)
     {
         if (tile.DataContext is not string name || !_byName.TryGetValue(name, out var group)) return;
+        tile.BorderBrush = (Brush)Application.Current.Resources[
+            _active?.Name == name ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
         if (tile.FindName("Kind") is TextBlock kind) kind.Text = KindName(group.Type);
         if (tile.FindName("Using") is TextBlock current)
         {
@@ -149,12 +150,17 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         if (_mode == value) return;
         _mode = value;
-        _modes.Children.Clear();
+        Modes.Children.Clear();
         foreach (var (mode, label) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
         {
             var button = ActionButton(label, () => ChangeMode(mode), mode == value);
+            if (mode != value) button.Style = StyleFor("SubtleButtonStyle");
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.CornerRadius = new CornerRadius(15);
+            button.Padding = new Thickness(6, 3, 6, 3);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, mode == value ? $"{label}，当前模式" : $"切换到{label}模式");
-            _modes.Children.Add(button);
+            Grid.SetColumn(button, Modes.Children.Count);
+            Modes.Children.Add(button);
         }
     }
 

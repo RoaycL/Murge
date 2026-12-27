@@ -1,5 +1,9 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace Client.Views;
 
@@ -29,40 +33,86 @@ internal sealed partial class GeneralPage : NativePage
         else Body.Children.Add(Label("当前环境不支持 WebDAV 备份。", true));
     }
 
+    private static ToggleSwitch Switch(bool enabled) => new()
+    {
+        IsOn = enabled, OnContent = "", OffContent = "", Width = 46, MinWidth = 0,
+        HorizontalAlignment = HorizontalAlignment.Right
+    };
+
+    private static Border Setting(string title, Control control, string hint = "")
+    {
+        AutomationProperties.SetName(control, title);
+        var text = new StackPanel { Spacing = 4 };
+        text.Children.Add(new TextBlock
+        {
+            Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap
+        });
+        if (hint.Length > 0)
+        {
+            text.Children.Add(new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), TextWrapping = TextWrapping.Wrap });
+            AutomationProperties.SetHelpText(control, hint);
+        }
+        return new Border
+        {
+            MinHeight = 65, Padding = new Thickness(14, 10, 14, 10),
+            Child = Dashboard.Line(text, control)
+        };
+    }
+
+    private static StackPanel PreferencesList(string title, params Border[] rows)
+    {
+        var list = new StackPanel();
+        foreach (var row in rows)
+        {
+            row.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+            if (list.Children.Count > 0) row.BorderThickness = new Thickness(0, 1, 0, 0);
+            list.Children.Add(row);
+        }
+        return Stack(Dashboard.Heading(title, true), new Border
+        {
+            Style = StyleFor("PanelCard"), Padding = new Thickness(0), CornerRadius = new CornerRadius(10), Child = list
+        });
+    }
+
     private static StackPanel Preferences(JsonElement settings, JsonElement startup)
     {
         var status = Label("", true);
-        Button launch = null!;
-        launch = ActionButton("开机启动", async () =>
+        var launch = Switch(startup.Bool("enabled"));
+        void DisplayStartup()
         {
-            var enabled = !startup.Bool("enabled");
-            DisplayStartup(await Call("startup:set-enabled", enabled));
-            if (startup.Str("phase") == "error" || startup.Bool("enabled") != enabled)
-                throw new InvalidOperationException(startup.Str("errorMessage", "开机启动设置未生效。"));
-        });
-        void DisplayStartup(JsonElement state)
-        {
-            startup = state;
-            launch.Content = state.Bool("enabled") ? "关闭开机启动" : "开启开机启动";
-            launch.IsEnabled = state.Bool("supported");
-            status.Text = state.Str("errorMessage", state.Bool("supported") ? "" : "当前环境不支持开机启动。");
+            launch.IsOn = startup.Bool("enabled");
+            launch.IsEnabled = startup.Bool("supported");
+            status.Text = startup.Str("errorMessage", launch.IsEnabled ? "" : "当前环境不支持登录时启动。");
             status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        DisplayStartup(startup);
-        CheckBox Flag(string key, string title) => new() { Content = title, IsChecked = settings.Bool(key) };
-        var silent = Flag("silentLaunch", "开机时静默启动");
-        var tray = Flag("closeToTray", "关闭窗口后留在托盘");
-        var guard = Flag("proxyGuard", "守护系统代理");
-        var update = Flag("autoCheckUpdate", "自动检查更新");
+        DisplayStartup();
+        launch.Toggled += async (_, _) =>
+        {
+            var enabled = launch.IsOn;
+            if (!launch.IsEnabled || enabled == startup.Bool("enabled")) return;
+            launch.IsEnabled = false;
+            try
+            {
+                startup = await Call("startup:set-enabled", enabled);
+                if (startup.Str("phase") == "error" || startup.Bool("enabled") != enabled)
+                    throw new InvalidOperationException(startup.Str("errorMessage", "登录启动设置未生效。"));
+            }
+            catch (Exception error) { Ui.Window.Report(error, "设置登录启动失败"); }
+            finally { DisplayStartup(); }
+        };
+        var silent = Switch(settings.Bool("silentLaunch"));
+        var tray = Switch(settings.Bool("closeToTray"));
+        var guard = Switch(settings.Bool("proxyGuard"));
+        var update = Switch(settings.Bool("autoCheckUpdate"));
         string[] languages = ["system", "zh-CN", "en"];
         var language = new ComboBox
         {
-            Header = "托盘和通知语言", ItemsSource = new[] { "跟随系统", "简体中文", "English" },
+            ItemsSource = new[] { "跟随系统", "简体中文", "English" },
             SelectedIndex = Math.Max(0, Array.IndexOf(languages, settings.Str("language"))), MinWidth = 150
         };
         var scope = new ComboBox
         {
-            Header = "延迟测试地址", ItemsSource = new[] { "优先使用策略组配置", "使用全局地址" },
+            ItemsSource = new[] { "跟随策略组", "始终使用全局地址" }, MinWidth = 150,
             SelectedIndex = settings.Str("delayTestUrlScope") == "global" ? 1 : 0
         };
         var url = new TextBox
@@ -77,12 +127,12 @@ internal sealed partial class GeneralPage : NativePage
         };
         (string Id, string Title)[] sections =
         [
-            ("copy-terminal-proxy", "终端代理"), ("outbound-mode", "出站模式"), ("groups", "策略组"),
-            ("network-quality", "网络质量"), ("processes", "进程"), ("configuration", "配置"),
+            ("copy-terminal-proxy", "复制终端代理命令"), ("outbound-mode", "出站模式"), ("groups", "策略组"),
+            ("network-quality", "网络质量"), ("processes", "进程与客户端"), ("configuration", "配置"),
             ("modules", "模块"), ("open-directory", "打开目录"), ("check-update", "检查更新")
         ];
         var hidden = settings.Get("trayHiddenSections").Rows().Select(x => x.GetString()).ToHashSet();
-        var entries = sections.Select(s => new CheckBox { Content = s.Title, IsChecked = !hidden.Contains(s.Id) }).ToArray();
+        var entries = sections.Select(s => Switch(!hidden.Contains(s.Id))).ToArray();
         var save = ActionButton("保存偏好设置", async () =>
         {
             var address = url.Text.Trim();
@@ -91,14 +141,14 @@ internal sealed partial class GeneralPage : NativePage
                 throw new ArgumentException("请输入不含凭据的 HTTP 或 HTTPS 测速地址，或留空。");
             var patch = new
             {
-                silentLaunch = silent.IsChecked == true,
-                closeToTray = tray.IsChecked == true,
-                proxyGuard = guard.IsChecked == true,
-                autoCheckUpdate = update.IsChecked == true,
+                silentLaunch = silent.IsOn,
+                closeToTray = tray.IsOn,
+                proxyGuard = guard.IsOn,
+                autoCheckUpdate = update.IsOn,
                 language = languages[language.SelectedIndex],
                 delayTestUrlScope = scope.SelectedIndex == 1 ? "global" : "group",
                 delayTestUrl = address, profileEditor = editor.Text,
-                trayHiddenSections = sections.Where((_, i) => entries[i].IsChecked != true).Select(s => s.Id).ToArray()
+                trayHiddenSections = sections.Where((_, i) => !entries[i].IsOn).Select(s => s.Id).ToArray()
             };
             var applied = await Call("app-settings:set", patch);
             foreach (var field in JsonSerializer.SerializeToElement(patch).EnumerateObject())
@@ -106,17 +156,37 @@ internal sealed partial class GeneralPage : NativePage
                     throw new InvalidOperationException($"设置项 {field.Name} 与保存结果不一致，请刷新后核对。");
             await Notice("偏好设置已保存", "开机启动行为将在下次登录时生效。");
         }, true);
-        return Stack(
-            Card("启动与偏好", Row(launch, status), Row(silent, tray, guard, update),
-                Label("开机启动开关立即生效。其他偏好请在配置编辑器下方点击“保存偏好设置”。", true)),
-            Card("托盘与通知", language, new Expander { Header = "在托盘菜单中显示", Content = Row(entries),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch }),
-            Card("延迟测试", scope, url),
-            Card("配置编辑器", editor, Row(ActionButton("选择编辑器", async () =>
-            {
-                var path = await Call("profiles:pick-editor");
-                if (path.ValueKind == JsonValueKind.String) editor.Text = path.GetString()!;
-            }), ActionButton("使用系统默认", () => { editor.Text = ""; return Task.CompletedTask; }))), save);
+        var startupGroup = PreferencesList("启动",
+            Setting("登录 Windows 时启动", launch, "此开关立即生效。其他偏好请按 Ctrl+S 或点击下方的“保存偏好设置”。"),
+            Setting("静默启动", silent, "开启后登录 Windows 时只在托盘运行，不弹出主窗口。关闭则自动打开主窗口。手动启动应用总会显示。"),
+            Setting("关闭窗口时最小化到托盘", tray));
+        startupGroup.Children.Add(status);
+        var trayGroup = PreferencesList("托盘菜单", sections.Select((s, i) => Setting(s.Title, entries[i])).ToArray());
+        trayGroup.Children.Add(new TextBlock
+        {
+            Text = "选择托盘右键菜单里显示哪些内容。显示主窗口、系统代理、TUN 模式和退出始终显示。",
+            Style = StyleFor("ColumnLabel"), TextWrapping = TextWrapping.Wrap
+        });
+        var delay = PreferencesList("延迟测试", Setting("测试地址来源", scope),
+            new Border { Padding = new Thickness(14, 10, 14, 14), Child = url });
+        var preferences = Stack(
+            PreferencesList("语言", Setting("托盘和通知语言", language)),
+            startupGroup, trayGroup,
+            Card("配置文件", Label("配置页「外部编辑」使用的程序。未选择时用系统默认应用打开 .yaml 文件。", true),
+                editor, Row(ActionButton("选择编辑器", async () =>
+                {
+                    var path = await Call("profiles:pick-editor");
+                    if (path.ValueKind == JsonValueKind.String) editor.Text = path.GetString()!;
+                }), ActionButton("使用系统默认", () => { editor.Text = ""; return Task.CompletedTask; }))),
+            PreferencesList("更新", Setting("自动检查更新", update)),
+            PreferencesList("系统代理", Setting("守护系统代理", guard)),
+            delay, save);
+        preferences.Spacing = 24;
+        save.KeyboardAccelerators.Add(new KeyboardAccelerator
+        {
+            ScopeOwner = preferences, Key = VirtualKey.S, Modifiers = VirtualKeyModifiers.Control
+        });
+        return preferences;
     }
 
     private Button BackupAction(string title, Func<Task> action) =>

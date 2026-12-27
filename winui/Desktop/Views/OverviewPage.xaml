@@ -19,8 +19,9 @@
             <Setter Property="IsTextSelectionEnabled" Value="True" />
         </Style>
     </Page.Resources>
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="20" Padding="0,0,12,20">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                  VerticalScrollBarVisibility="Auto" IsTabStop="False">
+        <StackPanel Spacing="24" Padding="0,0,12,20">
             <StackPanel x:Name="RuntimeArea" Visibility="Collapsed" />
             <StackPanel Spacing="12">
                 <TextBlock Text="流量与连接" Style="{StaticResource SectionHeading}" Foreground="{ThemeResource UploadBrush}" />

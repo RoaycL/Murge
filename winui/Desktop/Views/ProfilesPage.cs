@@ -44,7 +44,7 @@ internal sealed partial class ProfilesPage : NativePage
             panel.Children.Clear();
             var term = search.Text.Trim();
             var rows = ordered.Where(p =>
-                $"{(p.Bool("active") ? "正在使用" : "")} {p.Str("name")} {Kind(p)} {Format.Bytes(p.Int("size"))} {Time(p.Int("updatedAt"))}"
+                $"{(p.Bool("active") ? "正在使用 使用中" : "")} {p.Str("name")} {Kind(p).Description} {Format.Bytes(p.Int("size"))} {Time(p.Int("updatedAt"))}"
                     .Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (rows.Length == 0)
             {
@@ -73,10 +73,27 @@ internal sealed partial class ProfilesPage : NativePage
         return option;
     }
 
-    private static string Kind(JsonElement profile) => profile.Get("source").Str("type") switch
+    private static (string Badge, string Description) Kind(JsonElement profile) => profile.Get("source").Str("type") switch
     {
-        "url" => "订阅", "file" => "本地文件", _ => "手动配置"
+        "url" => ("远程", "远程订阅"), "file" => ("本地", "本地文件"), _ => ("手动", "手动配置")
     };
+
+    private static (string Relative, string Local) Updated(long millis)
+    {
+        if (millis is <= 0 or > 253402300799999) return ("—", "—");
+        var timestamp = DateTimeOffset.FromUnixTimeMilliseconds(millis);
+        var elapsed = DateTimeOffset.UtcNow - timestamp;
+        var relative = elapsed.TotalMinutes switch
+        {
+            < 1 => "刚刚",
+            < 60 => $"{elapsed.Minutes} 分钟前",
+            < 1440 => $"{elapsed.Hours} 小时前",
+            _ when elapsed.Days < 30 => $"{elapsed.Days} 天前",
+            _ when elapsed.Days < 360 => $"{elapsed.Days / 30} 个月前",
+            _ => $"{elapsed.Days / 360} 年前"
+        };
+        return (relative, timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", System.Globalization.CultureInfo.InvariantCulture));
+    }
 
     private Border ProfileActions(JsonElement profile, bool airport)
     {
@@ -85,6 +102,10 @@ internal sealed partial class ProfilesPage : NativePage
         var active = profile.Bool("active");
         var menu = new MenuFlyout();
         var actions = menu.Items;
+        var kind = Kind(profile);
+        var updated = Updated(profile.Int("updatedAt"));
+        var details = $"更新时间  {updated.Local}\n文件大小  {Format.Bytes(profile.Int("size"))}";
+        actions.Add(Option("配置详情", () => Notice("配置详情", $"{name} · {kind.Description}\n{details}")));
         if (source.Str("type") == "url") actions.Add(Option("编辑 YAML", async () => await DocumentEditor(await Call("profiles:get", id))));
         if (active) actions.Add(Option("模式与端口", () => EditScalars(id, name)));
         actions.Add(Option("重命名", async () =>
@@ -142,7 +163,7 @@ internal sealed partial class ProfilesPage : NativePage
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"{name} 的更多操作");
         ToolTipService.SetToolTip(more, $"{name} 的更多操作");
-        var buttons = Row();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         var remote = source.Str("type") == "url";
         var primary = remote
             ? Dashboard.Quiet("更新订阅", () => Mutate("profiles:update-from-source", id))
@@ -151,25 +172,34 @@ internal sealed partial class ProfilesPage : NativePage
         AutomationProperties.SetName(primary, help);
         ToolTipService.SetToolTip(primary, help);
         primary.Content = AppIcons.Create(remote ? "RotateCw" : "Pencil", 15);
+        static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
         foreach (var button in new[] { primary, more })
         {
             button.Width = button.Height = button.MinWidth = button.MinHeight = 26;
             button.Padding = new Thickness(0);
-            button.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+            button.Foreground = BrushFor("TextFillColorSecondaryBrush");
+            button.BorderBrush = BrushFor("DividerStrokeColorDefaultBrush");
             buttons.Children.Add(button);
         }
         var title = Dashboard.Heading(name);
         title.FontSize = Ui.Scale(14);
+        title.Foreground = BrushFor("SectionBrush");
+        title.TextWrapping = TextWrapping.NoWrap;
         title.MaxLines = 1;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(title, name);
-        static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
+        var header = Dashboard.Line(title, buttons);
+        title.VerticalAlignment = VerticalAlignment.Top;
         var selection = BrushFor("UploadBrush");
-        var status = Row(Badge(Kind(profile)));
-        if (active) status.Children.Add(Badge("正在使用", selection));
-        if (airport) status.Children.Add(Badge("已用作机场"));
-        var info = Stack(Dashboard.Line(title, buttons), status);
-        info.Spacing = 12;
+        var status = Row(Badge(kind.Badge));
+        if (active) status.Children.Add(Badge("使用中", selection));
+        if (airport) status.Children.Add(Badge("机场"));
+        var age = new TextBlock { Text = updated.Relative, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
+        ToolTipService.SetToolTip(age, details);
+        var footer = Dashboard.Line(status, age);
+        footer.ColumnSpacing = 6;
+        var info = Stack(header, footer);
+        info.Spacing = 14;
         var usage = source.Get("usage");
         if (usage.ValueKind == JsonValueKind.Object)
         {
@@ -179,10 +209,8 @@ internal sealed partial class ProfilesPage : NativePage
             info.Children.Add(Label(total > 0 ? $"已用 {Format.Bytes(used)} / {Format.Bytes(total)}"
                 : $"已用 {Format.Bytes(used)}，总量未知", true));
         }
-        if (source.Int("expire") > 0) info.Children.Add(Label($"到期时间 {Time(source.Int("expire") * 1000)}", true));
-        var updated = Label($"{Format.Bytes(profile.Int("size"))}   ·   {Time(profile.Int("updatedAt"))}", true);
-        updated.FontSize = Ui.Scale(11);
-        info.Children.Add(updated);
+        var expires = source.Int("expire");
+        if (expires > 0) info.Children.Add(Label($"到期时间 {(expires <= 253402300799 ? Time(expires * 1000) : "—")}", true));
         if (!active) info.Children.Add(ActionButton("使用此配置", () => Mutate("profiles:activate", id), true));
         var card = Card("", info);
         card.CornerRadius = new CornerRadius(19);
@@ -193,11 +221,11 @@ internal sealed partial class ProfilesPage : NativePage
 
     private static Border Badge(string text, Brush? accent = null)
     {
-        var label = new TextBlock { Text = text, Style = StyleFor("ColumnLabel") };
+        var label = new TextBlock { Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
         if (accent != null) label.Foreground = accent;
         return new Border
         {
-            Child = label, Padding = new Thickness(8, 1, 8, 1), CornerRadius = new CornerRadius(10),
+            Child = label, Padding = new Thickness(9, 0, 9, 0), MinHeight = 20, CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             BorderBrush = accent ?? (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
         };

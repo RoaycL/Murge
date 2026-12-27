@@ -76,20 +76,35 @@ internal sealed partial class AppearancePage : NativePage
         return new Viewbox { Child = canvas, MaxHeight = 100, IsHitTestVisible = false };
     }
 
-    private static Grid Preference(string name, TextBlock description, ToggleSwitch toggle)
+    private static Grid Preference(string name, TextBlock description, FrameworkElement control)
     {
-        var row = new Grid { ColumnSpacing = 14 };
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(new StackPanel { Spacing = 3, Children =
-            { new TextBlock { Text = name, Style = StyleFor("BodyStrongTextBlockStyle") }, description } });
-        toggle.OnContent = toggle.OffContent = "";
-        toggle.MinWidth = 0;
-        toggle.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(toggle, 1);
-        AutomationProperties.SetName(toggle, name);
-        row.Children.Add(toggle);
+        var title = Dashboard.Heading(name);
+        title.FontSize = Ui.Scale(13);
+        description.FontSize = Ui.Scale(11);
+        if (control is ToggleSwitch toggle)
+        {
+            toggle.OnContent = toggle.OffContent = "";
+            toggle.MinWidth = 0;
+            toggle.Width = 42;
+        }
+        AutomationProperties.SetName(control, name);
+        var row = Dashboard.Line(new StackPanel { Spacing = 4, Children = { title, description } }, control,
+            stackBelow: control is ToggleSwitch ? 0 : 480);
+        row.MinHeight = 65;
+        row.Padding = new Thickness(14, 10, 14, 10);
         return row;
+    }
+
+    private static Border Group(params Grid[] rows)
+    {
+        foreach (var row in rows.Skip(1))
+        {
+            row.BorderThickness = new Thickness(0, 1, 0, 0);
+            row.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+        }
+        var panel = Stack(rows);
+        panel.Spacing = 0;
+        return new Border { Style = StyleFor("PanelCard"), Padding = new Thickness(0), CornerRadius = new CornerRadius(10), Child = panel };
     }
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -97,23 +112,30 @@ internal sealed partial class AppearancePage : NativePage
         var style = await Call("ui-style:get");
         token.ThrowIfCancellationRequested();
         Body.Children.Clear();
-        var choices = new Grid { ColumnSpacing = 12 };
+        Body.Spacing = 25;
+        var choices = new Grid { ColumnSpacing = 12, MaxWidth = 804 };
         var ticks = new Dictionary<string, FontIcon>();
-        var themes = new[] { ("system", "跟随系统", "随 Windows 自动切换"), ("light", "浅色", "始终使用浅色外观"),
-            ("dark", "深色", "始终使用深色外观") };
+        var themes = new[] { ("system", "跟随系统", "自动匹配 Windows 的浅色或深色外观。"), ("light", "浅色", "始终使用浅色界面。"),
+            ("dark", "深色", "始终使用深色界面。") };
         Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
         foreach (var (theme, title, hint) in themes)
         {
             var tick = new FontIcon { Glyph = "\uE73E", FontSize = 14, Foreground = BrushFor("AccentTextFillColorPrimaryBrush") };
             ticks[theme] = tick;
+            var name = Dashboard.Heading(title);
+            name.FontSize = Ui.Scale(13);
+            name.Margin = new Thickness(0, 6, 0, 0);
+            var illustration = new Border { CornerRadius = new CornerRadius(7), Child = PreviewWindow(theme),
+                BorderThickness = new Thickness(1), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush") };
             var button = new Button
             {
                 VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(10), CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2),
+                Padding = new Thickness(11), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+                VerticalContentAlignment = VerticalAlignment.Top, MinHeight = 157,
                 Background = BrushFor("CardBackgroundFillColorDefaultBrush"), Tag = theme,
-                Content = new StackPanel { IsHitTestVisible = false, Spacing = 6, Children =
-                    { PreviewWindow(theme), Dashboard.Line(Dashboard.Heading(title), tick),
-                        new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), TextWrapping = TextWrapping.Wrap } } }
+                Content = new StackPanel { IsHitTestVisible = false, Spacing = 3, Children =
+                    { illustration, Dashboard.Line(name, tick),
+                        new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(10), TextWrapping = TextWrapping.Wrap } } }
             };
             AutomationProperties.SetName(button, title);
             AutomationProperties.SetHelpText(button, hint);
@@ -136,7 +158,14 @@ internal sealed partial class AppearancePage : NativePage
             {
                 bool selected = (string)item.Tag == settings.Theme;
                 ticks[(string)item.Tag].Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-                item.BorderBrush = BrushFor(selected ? "AccentTextFillColorPrimaryBrush" : "CardStrokeColorDefaultBrush");
+                item.BorderBrush = BrushFor(selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
+                if (selected && !Ui.Window.ContrastEnabled)
+                {
+                    var color = ((SolidColorBrush)BrushFor("AccentFillColorDefaultBrush")).Color;
+                    color.A = 20;
+                    item.Background = new SolidColorBrush(color);
+                }
+                else item.Background = BrushFor("CardBackgroundFillColorDefaultBrush");
                 AutomationProperties.SetItemStatus(item, selected ? "已选择" : "");
             }
             glass.IsOn = Ui.Window.Material.Length != 0;
@@ -155,12 +184,14 @@ internal sealed partial class AppearancePage : NativePage
         glass.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { Translucent = glass.IsOn }); };
         contrast.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { HighContrast = contrast.IsOn }); };
         motion.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { ReduceMotion = motion.IsOn }); };
-        Body.Children.Add(Card("窗口", Preference("磨砂效果", material, glass)));
+        Body.Children.Add(Stack(Dashboard.Heading("窗口", true), Group(Preference("磨砂半透明背景", material, glass))));
         string[] scales = ["small", "default", "large", "larger"];
-        var size = new ComboBox { Header = "字号", ItemsSource = new[] { "小", "标准", "大", "更大" },
-            SelectedIndex = Math.Max(0, Array.IndexOf(scales, style.Str("fontScale", "default"))), MinWidth = 130 };
-        var font = new TextBox { Header = "字体", Text = style.Str("fontFamily"), PlaceholderText = "跟随系统", Width = 220 };
-        var accent = new TextBox { Width = 116, Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
+        var size = new SelectorBar();
+        foreach (var name in new[] { "小", "标准", "大", "特大" }) size.Items.Add(new SelectorBarItem { Text = name });
+        size.SelectedItem = size.Items[Math.Max(0, Array.IndexOf(scales, style.Str("fontScale", "default")))];
+        int SizeIndex() => size.SelectedItem == null ? -1 : size.Items.IndexOf(size.SelectedItem);
+        var font = new TextBox { Text = style.Str("fontFamily"), PlaceholderText = "系统默认", Width = 260 };
+        var accent = new TextBox { Header = "自定义强调色", Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
         AutomationProperties.SetName(accent, "强调色十六进制值");
         var palette = AccentPalette(accent);
         var validation = Label("", true);
@@ -168,7 +199,7 @@ internal sealed partial class AppearancePage : NativePage
         var preview = Label("显示效果预览  ·  Windows  123");
         void Preview()
         {
-            preview.FontSize = size.SelectedIndex switch { 0 => 13, 2 => 15, 3 => 16, _ => 14 };
+            preview.FontSize = SizeIndex() switch { 0 => 13, 2 => 15, 3 => 16, _ => 14 };
             preview.FontFamily = DisplayFont(font.Text);
         }
         size.SelectionChanged += (_, _) => Preview();
@@ -179,9 +210,9 @@ internal sealed partial class AppearancePage : NativePage
             Content = ActionButton("应用样式", async () =>
             {
                 var color = accent.Text.Trim().ToLowerInvariant();
-                if (size.SelectedIndex < 0) throw new ArgumentException("请选择字号。");
+                if (SizeIndex() < 0) throw new ArgumentException("请选择字号。");
                 var requestedFont = font.Text.Trim();
-                var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[size.SelectedIndex] });
+                var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[SizeIndex()] });
                 ApplyStyle(saved);
                 if (!IsLoaded) return;
                 if (accent.Text.Trim().Equals(color, StringComparison.OrdinalIgnoreCase)) accent.Text = saved.Str("accent");
@@ -193,24 +224,27 @@ internal sealed partial class AppearancePage : NativePage
         void ValidateAccent()
         {
             bool invalid = accent.Text.Trim().Length > 0 && ParseAccent(accent.Text) == null;
-            validation.Text = invalid ? "请输入 #RGB 或 #RRGGBB，例如 #1587F8。" : "";
+            validation.Text = invalid ? "请在调色板中输入 #RGB 或 #RRGGBB，例如 #1587F8。" : "";
             validation.Visibility = invalid ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = !invalid;
         }
         accent.TextChanged += (_, _) => ValidateAccent();
         ValidateAccent();
-        Body.Children.Add(Card("文本与强调色", Dashboard.Heading("强调色"), palette, validation,
-            Row(font, size), preview,
-            Label("留空使用默认值。网页自定义 CSS 会保留，原生控件不加载 CSS。", true),
-            Row(apply, ActionButton("填入默认值", () =>
-            {
-                size.SelectedIndex = 1;
-                accent.Text = font.Text = "";
-                return Task.CompletedTask;
-            }))));
-        Body.Children.Add(Card("辅助功能",
-            Preference("高对比度", Label("加强文字与边框对比，始终遵循 Windows 对比度主题。", true), contrast),
-            Preference("减少动态效果", Label("关闭页面切换动效，系统控件动画由 Windows 管理。", true), motion),
+        var reset = ActionButton("填入默认值", () =>
+        {
+            size.SelectedItem = size.Items[1];
+            accent.Text = font.Text = "";
+            return Task.CompletedTask;
+        });
+        Body.Children.Add(Stack(Dashboard.Line(Dashboard.Heading("样式", true), reset),
+            Group(Preference("强调色", Label("按钮、开关和选中项的颜色。", true), palette),
+                Preference("字体", Label("填写已安装的字体名，留空使用系统默认字体。", true), font),
+                Preference("字号", Label("调整界面文字的大小。", true), size)),
+            validation, Dashboard.Line(preview, apply),
+            Label("网页自定义 CSS 会保留，原生控件不加载 CSS。", true)));
+        Body.Children.Add(Stack(Dashboard.Heading("辅助功能", true),
+            Group(Preference("高对比度", Label("加强文字与边框对比，始终遵循 Windows 对比度主题。", true), contrast),
+                Preference("减少动态效果", Label("关闭页面切换动效，系统控件动画由 Windows 管理。", true), motion)),
             Row(ActionButton("对比度主题", () => OpenSettings("easeofaccess-highcontrast")),
                 ActionButton("视觉效果", () => OpenSettings("easeofaccess-visualeffects")))));
         Body.Children.Add(Card("导航", ActionButton("自定义侧栏", () =>
@@ -227,7 +261,7 @@ internal sealed partial class AppearancePage : NativePage
             ("默认蓝", ""), ("紫色", "#8e5af7"), ("粉色", "#e5508f"), ("红色", "#e0443e"),
             ("橙色", "#f2862e"), ("黄色", "#e8b21c"), ("绿色", "#3fb34f"), ("石墨色", "#8c8c91")
         ];
-        var palette = Row();
+        var palette = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var blue = ParseAccent("#1587f8")!.Value;
         foreach (var (name, hex) in presets)
         {
@@ -235,9 +269,10 @@ internal sealed partial class AppearancePage : NativePage
             var mark = new FontIcon { Glyph = "\uE73E", FontSize = 14, Foreground = new SolidColorBrush(MainWindow.AccentInk(color)) };
             var option = new Button
             {
-                Content = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
+                Content = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10),
                     Background = new SolidColorBrush(color), Child = mark },
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Width = 32, Height = 32,
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Width = 26, Height = 26,
+                MinWidth = 0, MinHeight = 0,
                 Padding = new Thickness(0), CornerRadius = new CornerRadius(16)
             };
             AutomationProperties.SetName(option, name);
@@ -245,17 +280,18 @@ internal sealed partial class AppearancePage : NativePage
             option.Click += (_, _) => field.Text = hex;
             void Update()
             {
-                var selected = hex.Length == 0 ? field.Text.Trim().Length == 0 : ParseAccent(field.Text) == color;
+                var selected = (field.Text.Trim().Length == 0 ? blue : ParseAccent(field.Text)) == color;
                 mark.Opacity = selected ? 1 : 0;
                 AutomationProperties.SetItemStatus(option, selected ? "已选择" : "");
-                option.BorderThickness = new Thickness(selected ? 1 : 0);
-                option.BorderBrush = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+                option.BorderThickness = new Thickness(selected ? 2 : 0);
+                option.BorderBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
             }
             field.TextChanged += (_, _) => Update();
             Update();
             palette.Children.Add(option);
         }
-        var flyout = new Flyout();
+        var pickerHost = new ContentControl();
+        var flyout = new Flyout { Content = ScrollContent(Stack(field, pickerHost), 320) };
         var pick = new Button { Flyout = flyout, Width = 34, Height = 32, Padding = new Thickness(0),
             Content = AppIcons.Create("Palette", 16) };
         AutomationProperties.SetName(pick, "自定义强调色");
@@ -264,10 +300,9 @@ internal sealed partial class AppearancePage : NativePage
         {
             var picker = new ColorPicker { Color = ParseAccent(field.Text) ?? blue, IsAlphaEnabled = false, IsMoreButtonVisible = false };
             picker.ColorChanged += (_, e) => field.Text = $"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}";
-            flyout.Content = ScrollContent(picker, 320);
+            pickerHost.Content = picker;
         };
         palette.Children.Add(pick);
-        palette.Children.Add(field);
         return palette;
     }
 

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -117,68 +118,181 @@ internal sealed class RuntimePanel(bool showSettings = false)
         }
     }
 
-    private Border SwitchCard(string title, string hint, string status, bool on, bool enabled,
-        string enable, string disable, string? warning = null, Button? restore = null, bool restoreFailed = false)
+    private sealed record SwitchState(bool On, bool Enabled, string Status, bool Active, string? Detail = null);
+    private sealed record Extras(SwitchState Lan, SwitchState Gateway, SwitchState Sniffer, SwitchState Dns);
+    private Extras? _extras;
+    private long _nextRead;
+
+    private Border SwitchCard(string title, string hint, SwitchState state, string route, Func<Task> change, Button? restore = null)
     {
         var toggle = new ToggleSwitch
         {
-            IsOn = on, IsEnabled = enabled, OnContent = "", OffContent = "", Width = 50, MinWidth = 0,
+            IsOn = state.On, IsEnabled = state.Enabled, OnContent = "", OffContent = "",
+            Width = 40, MinWidth = 0, Height = 22, MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Right
         };
         AutomationProperties.SetName(toggle, title);
+        AutomationProperties.SetHelpText(toggle, $"{hint} {state.Status}");
         bool changing = false;
         toggle.Toggled += async (_, _) =>
         {
-            if (changing || toggle.IsOn == on) return;
+            if (changing || toggle.IsOn == state.On) return;
             changing = true;
-            try { await Execute(on ? disable : enable, warning); }
-            catch (Exception error) { Ui.Window.Report(error, $"{title}切换失败"); }
+            try { await change(); }
+            catch (Exception error) { if (View.IsLoaded) Ui.Window.Report(error, $"{title}切换失败"); }
             finally
             {
-                // A successful transition replaces the card. Roll back a declined or failed request.
-                if (toggle.IsLoaded) toggle.IsOn = on;
+                if (toggle.IsLoaded) toggle.IsOn = state.On;
                 changing = false;
             }
         };
-        var action = restore ?? Dashboard.Quiet("打开网络设置", () => { Navigate("/network"); return Task.CompletedTask; });
-        if (restore == null)
-        {
-            action.Content = AppIcons.Create("ChevronRight", 14);
-            AutomationProperties.SetName(action, $"打开网络设置 · {title}");
-            ToolTipService.SetToolTip(action, "打开网络设置");
-            if (!showSettings) action.Visibility = Visibility.Collapsed;
-        }
         var description = new StackPanel { Spacing = 4, Children =
         {
             new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
             new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap }
         }};
-        var header = Dashboard.Line(description, toggle);
-        toggle.VerticalAlignment = VerticalAlignment.Top;
-        var active = on && !restoreFailed;
+        FrameworkElement control = restore is null ? toggle : restore;
+        var header = Dashboard.Line(description, control);
+        control.VerticalAlignment = description.VerticalAlignment = VerticalAlignment.Top;
+        var action = Dashboard.Quiet($"打开{title}设置", () => { Navigate(route); return Task.CompletedTask; });
+        action.Content = AppIcons.Create("ChevronRight", 14);
+        action.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        action.MinWidth = action.MinHeight = 0;
+        action.Width = 26;
+        action.Height = 22;
+        action.Padding = new Thickness(0);
+        action.Margin = new Thickness(0, 0, -7, -5);
+        AutomationProperties.SetName(action, $"打开{title}设置");
+        ToolTipService.SetToolTip(action, $"打开{title}设置");
+        if (!showSettings) action.Visibility = Visibility.Collapsed;
+
         var dot = new Border
         {
             Width = 7, Height = 7, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center,
-            Background = (Brush)Application.Current.Resources[active ? "AccentFillColorDefaultBrush" : "TextFillColorSecondaryBrush"],
-            Opacity = active ? 1 : .58
+            Background = state.Active && !Ui.Window.ContrastEnabled
+                ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 49, 201, 90))
+                : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         };
-        var details = new Grid { ColumnSpacing = 7 };
+        var details = new Grid { ColumnSpacing = 8 };
         details.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         details.ColumnDefinitions.Add(new ColumnDefinition());
         details.Children.Add(dot);
-        var text = Label(status);
-        text.FontSize = Ui.Scale(12);
+        var text = Label(state.Status);
+        text.FontSize = Ui.Scale(11);
+        if (!string.IsNullOrWhiteSpace(state.Detail)) ToolTipService.SetToolTip(text, state.Detail);
         Grid.SetColumn(text, 1);
         details.Children.Add(text);
-        var card = Card("", header, Dashboard.Line(details, action));
-        card.MinHeight = 118;
-        card.Padding = new Thickness(16, 13, 16, 12);
-        return card;
+        var footer = Dashboard.Line(details, action);
+        footer.MinHeight = 22;
+        var layout = new Grid { RowSpacing = 8 };
+        layout.RowDefinitions.Add(new RowDefinition());
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(footer, 1);
+        layout.Children.Add(header);
+        layout.Children.Add(footer);
+        return new Border
+        {
+            Child = layout, Style = StyleFor("PanelCard"), MinHeight = 118,
+            Padding = new Thickness(16, 13, 16, 12)
+        };
     }
 
-    public async Task<bool> RefreshAsync(CancellationToken token, bool readMode = true)
+    private static StackPanel Section(string title, string brush, Border left, Border right)
     {
-        if (Busy) return false;
+        var heading = Dashboard.Heading(title, true);
+        heading.Foreground = (Brush)Application.Current.Resources[brush];
+        return new StackPanel { Spacing = 12, Children = { heading, Dashboard.Pair(left, right, 575) } };
+    }
+
+    private static async Task<Extras> ReadExtras(bool running, bool tunActive, bool tunSupported, bool unverified)
+    {
+        // A failure on one optional service should not disable the other controls.
+        static async Task<JsonElement> Read(string channel)
+        {
+            try { return await Call(channel); }
+            catch (CoreException e) { return JsonSerializer.SerializeToElement(new { error = e.Message }); }
+        }
+        var data = await Task.WhenAll(Read("core-settings:get"), Read("lan-gateway:get-state"),
+            Read("app:list-local-addresses"), Read("sniffer:get"), Read("dns:get"));
+        var core = data[0];
+        var gateway = data[1];
+        var addresses = data[2].Rows().Where(r => r.Bool("lan")).ToArray();
+        string host = addresses.FirstOrDefault().Str("address");
+        string addressList = string.Join(Environment.NewLine, addresses.Select(r => $"{r.Str("name")} · {r.Str("address")}"));
+        bool lanOn = core.Bool("allowLan");
+        // The configured port can differ from the live port until the next restart.
+        var live = running && lanOn ? await Read("mihomo:get-config") : default;
+        long port = live.Int("mixed-port");
+        bool listening = live.Bool("allow-lan") && port > 0;
+        var lan = core.Get("allowLan").ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            ? Unavailable(core)
+            : new SwitchState(lanOn, true, !lanOn ? "未启用" : !running ? "已允许局域网连接 · 内核未运行" :
+                host.Length == 0 ? "已允许局域网连接 · 未检测到局域网地址" :
+                !listening ? "已允许局域网连接 · 尚未确认监听端口" :
+                $"代理监听在 {host}:{port}", listening && host.Length > 0, addressList);
+
+        bool forwarding = gateway.Bool("enabled");
+        bool hasTun = tunActive && gateway.Get("tunPresent").ValueKind != JsonValueKind.False;
+        bool supported = gateway.Str("mode") != "unsupported";
+        string error = gateway.Str("error");
+        string status = !supported ? "当前平台不支持网关模式" :
+            !tunSupported ? "当前平台不支持 TUN" :
+            forwarding && error.Length > 0 ? $"网关状态异常 · {error}" :
+            !forwarding ? (tunActive ? "未启用" : "未启用 · 需同时开启 TUN 模式") :
+            !hasTun ? "已启用 · 等待 TUN 模式开启" :
+            unverified ? "TUN 已启用 · 连通性未确认" :
+            host.Length == 0 ? "TUN 已启用 · 未检测到局域网地址" : $"网关地址 {host}";
+        var adapters = gateway.Get("interfaces").Rows().Select(i =>
+            $"{i.Str("name")} · {(i.Bool("forwarding") ? "已开启转发" : "未开启转发")}");
+        var route = gateway.Get("enabled").ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            ? Unavailable(gateway)
+            : new SwitchState(forwarding, supported && (tunSupported || forwarding), status,
+                supported && tunSupported && forwarding && hasTun && !unverified && host.Length > 0 && error.Length == 0,
+                string.Join(Environment.NewLine, adapters.Prepend(error)).Trim());
+        return new Extras(lan, route, Enhancement(data[3]), Enhancement(data[4]));
+
+        static SwitchState Unavailable(JsonElement result) =>
+            new(false, false, "无法读取设置", false, result.Str("error"));
+
+        static SwitchState Enhancement(JsonElement result)
+        {
+            var model = result.Get("enhancement");
+            if (model.Get("enabled").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return Unavailable(result);
+            bool on = model.Bool("enabled");
+            return new(on, true, on ? "已启用" : "未启用", on);
+        }
+    }
+
+    private static async Task<JsonElement> SetFlag(string channel, bool on)
+    {
+        // Re-read the full model at click time. Dashboard snapshots only store
+        // presentation data and must never replace newer settings.
+        bool core = channel == "core-settings:set";
+        string key = core ? "allowLan" : "enabled";
+        var current = await Call(channel.Replace(":set", ":get"));
+        var model = (core ? current : current.Get("enhancement")).Deserialize<JsonObject>();
+        if (model?[key] == null) throw new InvalidOperationException("无法读取当前设置。");
+        model[key] = on;
+        var saved = await Call(channel, model);
+        if ((core ? saved : saved.Get("enhancement")).Bool(key, !on) != on)
+            throw new InvalidOperationException("未能确认设置已保存，请刷新后检查。");
+        return saved;
+    }
+
+    private static async Task<JsonElement> SetGateway(bool on)
+    {
+        var device = (await Call("tun-config:get")).Get("config").Str("device");
+        if (device == "Mihomo") device = $"{(await Call("app:get-brand")).Str("shortName")} TUN";
+        var result = await Call("lan-gateway:set-enabled", on, device);
+        if (result.Str("error").Length > 0 || result.Bool("enabled", !on) != on)
+            throw new InvalidOperationException(result.Str("error", "未能确认网关状态，请刷新后检查。"));
+        return result;
+    }
+
+    public async Task<bool> RefreshAsync(CancellationToken token, bool readMode = true, bool afterAction = false)
+    {
+        if (Busy && !afterAction) return false;
         int request = ++_request;
         var kernel = await Call("kernel:get-status");
         var proxy = await Call("system-proxy:get-status");
@@ -203,9 +317,23 @@ internal sealed class RuntimePanel(bool showSettings = false)
             catch (CoreException) { /* Keep service controls available during controller startup. */ }
             token.ThrowIfCancellationRequested();
         }
-        string snapshot = $"{kernel}|{proxy}|{tun}";
+        string snapshot = $"{kernel}|{proxy}|{tun}|{Ui.Window.ContrastEnabled}";
         if (request != _request) return running;
-        if (snapshot == _snapshot)
+        string tunPhase = tun.Str("phase");
+        bool tunSupported = tun.Bool("supported") && tunPhase != "unsupported";
+        bool tunOn = tunPhase == "active";
+        bool unverified = tunOn && tun.Str("errorMessage") == "TUN_DATA_PLANE_UNCONFIRMED";
+        var extra = _extras;
+        // The forwarding service and network adapters change much less often
+        // than traffic counters. A switch or kernel transition forces a re-read.
+        if (showSettings && (extra == null || snapshot != _snapshot || Environment.TickCount64 >= _nextRead))
+        {
+            extra = await ReadExtras(running, tunOn, tunSupported, unverified);
+            token.ThrowIfCancellationRequested();
+            if (request != _request) return running;
+            _nextRead = Environment.TickCount64 + 10_000;
+        }
+        if (snapshot == _snapshot && _extras == extra)
         {
             if (readMode && running) ShowMode(mode);
             return running;
@@ -214,7 +342,6 @@ internal sealed class RuntimePanel(bool showSettings = false)
         var phase = kernel.Str("phase");
         var ready = phase is "running" or "stopped" or "failed";
         var proxyPhase = proxy.Str("phase");
-        var tunPhase = tun.Str("phase");
         var proxyOwned = proxyPhase is "enabled" or "restore-failed";
         Button Command(string text, string channel, bool enabled, string? warning = null)
         {
@@ -222,16 +349,27 @@ internal sealed class RuntimePanel(bool showSettings = false)
             button.IsEnabled = enabled;
             return button;
         }
-        var proxyCard = SwitchCard("系统代理", "让支持系统代理的应用通过内核联网。",
-            $"{Phase(proxyPhase)}    {proxy.Str("address")}".Trim(), proxyOwned,
-            proxy.Bool("supported") && ready && proxyPhase is not ("enabling" or "restoring"),
-            "system-proxy:enable", "system-proxy:disable",
-            proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null,
-            restoreFailed: proxyPhase == "restore-failed");
-        var tunCard = SwitchCard("TUN 模式", "通过虚拟网卡接管系统网络流量。", Phase(tunPhase), tunPhase == "active",
-            tun.Bool("supported") && (tunPhase == "active" || ready && tunPhase is "configured" or "failed" or "restore-failed"),
-            "tun:enable", "tun:disable", restore: tunPhase is "conflict" or "restore-failed" or "starting" or "restoring"
-                ? Command("还原 TUN", "tun:disable", tun.Bool("supported")) : null);
+        bool proxySupported = proxy.Bool("supported") && proxyPhase != "unsupported";
+        string proxyStatus = !proxySupported ? proxy.Str("errorMessage", "当前平台不支持系统代理") : proxyPhase switch
+        {
+            "enabled" when proxy.Str("address").Length > 0 => $"已启用 · {proxy.Str("address")}",
+            "conflict" => "已被其他程序接管，打开开关可重新接管",
+            "restore-failed" => "系统代理还原失败",
+            _ => Phase(proxyPhase)
+        };
+        var proxyCard = SwitchCard("系统代理", "将系统 HTTP 代理指向内核 mixed-port。",
+            new SwitchState(proxyOwned, proxySupported && ready && proxyPhase is not ("enabling" or "restoring"),
+                proxyStatus, proxyPhase == "enabled", proxy.Str("conflictDetail")),
+            "/network", () => Execute(proxyOwned ? "system-proxy:disable" : "system-proxy:enable",
+                proxyPhase == "conflict" ? "其他程序已更改系统代理，继续将由本应用接管。" : null));
+        string tunStatus = !tunSupported ? "当前平台不支持 TUN（需打包后的 Windows 版本）"
+            : unverified ? "TUN 已启用（连通性未确认）" : Phase(tunPhase);
+        var tunCard = SwitchCard("TUN 模式", "虚拟网卡接管全部流量，由系统服务负责运行。",
+            new SwitchState(tunOn, tunSupported && (tunOn || ready && tunPhase is "configured" or "failed"),
+                tunStatus, tunOn && !unverified, tun.Str("conflictDetail")),
+            "/network", () => Execute(tunOn ? "tun:disable" : "tun:enable", null),
+            tunSupported && tunPhase is ("conflict" or "restore-failed" or "starting" or "restoring")
+                ? Command("还原 TUN", "tun:disable", true) : null);
         var commands = Row();
         if (!running) commands.Children.Add(Command("重试启动", "core-recovery:retry", ready));
         var repair = Command("修复服务", "core-recovery:repair", ready,
@@ -255,9 +393,26 @@ internal sealed class RuntimePanel(bool showSettings = false)
                 body.Children.Add(Label(message == "TUN_DATA_PLANE_UNCONFIRMED" ? "TUN 已开启，尚未确认网络可用。" : message));
         }
         View.Children.Clear();
-        var management = new StackPanel { Spacing = 12 };
-        if (showSettings) management.Children.Add(Dashboard.Heading("网络管理", true));
-        management.Children.Add(Dashboard.Pair(proxyCard, tunCard, 540));
+        var management = new StackPanel { Spacing = showSettings ? 24 : 12 };
+        if (extra != null)
+        {
+            management.Children.Add(Section("网络管理", "SectionBrush", proxyCard, tunCard));
+            management.Children.Add(Section("局域网设备接管", "UploadBrush",
+                SwitchCard("HTTP 与 SOCKS5 代理", "允许局域网内的其他设备把本机用作标准的 HTTP 与 SOCKS5 代理服务器。",
+                    extra.Lan, "/kernel-settings", () => Execute("core-settings:set",
+                        extra.Lan.On ? null : "将向局域网内的其他设备开放代理端口，请仅在可信网络中启用。", !extra.Lan.On)),
+                SwitchCard("网关模式", "把其他设备的网关指向本机，由 TUN 接管它们的全部流量。",
+                    extra.Gateway, "/network", () => Execute("lan-gateway:set-enabled",
+                        extra.Gateway.On ? null : "将为本机局域网和 TUN 网卡启用 IPv4 转发，可能需要管理员权限。请确认你有权管理此网络。",
+                        !extra.Gateway.On))));
+            management.Children.Add(Section("覆写", "AccentFillColorDefaultBrush",
+                SwitchCard("嗅探覆写", "域名嗅探、端口与跳过/强制域名规则。", extra.Sniffer, "/dns-sniffer",
+                    () => Execute("sniffer:set", null, !extra.Sniffer.On)),
+                SwitchCard("DNS 覆写", "Fake-IP、解析服务器与分流策略。", extra.Dns, "/dns-sniffer",
+                    () => Execute("dns:set", null, !extra.Dns.On))));
+        }
+        else management.Children.Add(Dashboard.Pair(proxyCard, tunCard, 540));
+        _extras = extra;
         management.Children.Add(Card("", body));
         _controls.Content = management;
         View.Children.Add(_controls);
@@ -267,7 +422,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
 
     private async Task Execute(string channel, string? warning, params object?[] args)
     {
-        if (Busy || (warning != null && !await Confirm("确认操作", warning))) return;
+        if (Busy || !View.IsLoaded) return;
         Busy = true;
         ++_request;
         _controls.IsEnabled = false;
@@ -275,7 +430,13 @@ internal sealed class RuntimePanel(bool showSettings = false)
         View.Children.Add(waiting);
         try
         {
-            var result = await Call(channel, args);
+            if (warning != null && (!await Confirm("确认操作", warning) || !View.IsLoaded)) return;
+            var result = channel switch
+            {
+                "core-settings:set" or "sniffer:set" or "dns:set" => await SetFlag(channel, (bool)args[0]!),
+                "lan-gateway:set-enabled" => await SetGateway((bool)args[0]!),
+                _ => await Call(channel, args)
+            };
             if (channel is "core-recovery:retry" or "core-recovery:repair")
             {
                 var service = result.Get("service");
@@ -291,18 +452,28 @@ internal sealed class RuntimePanel(bool showSettings = false)
         }
         finally
         {
+            _nextRead = 0;
             if (channel == "core-recovery:repair") _installStatus = _snapshot = null;
             View.Children.Remove(waiting);
-            _controls.IsEnabled = true;
-            Busy = false;
-            if (View.IsLoaded) await RefreshAsync(CancellationToken.None);
+            // Keep controls disabled through the read-back. A read failure is
+            // distinct from a failed write and must not mask an earlier error.
+            try
+            {
+                if (View.IsLoaded) await RefreshAsync(CancellationToken.None, afterAction: true);
+            }
+            catch (Exception error) { if (View.IsLoaded) Ui.Window.Report(error); }
+            finally
+            {
+                _controls.IsEnabled = true;
+                Busy = false;
+            }
         }
     }
 
     private static string Phase(string value) => value switch
     {
         "running" => "运行中", "stopped" => "已停止", "starting" => "启动中", "stopping" => "停止中",
-        "enabling" => "开启中", "enabled" or "active" => "已开启", "configured" or "disabled" => "未开启",
+        "enabling" => "开启中", "enabled" or "active" => "已启用", "configured" or "disabled" => "未启用",
         "failed" => "启动失败", "conflict" => "状态冲突", "restoring" => "还原中", "restore-failed" => "还原失败",
         "unsupported" => "当前不可用", _ => "状态未知"
     };

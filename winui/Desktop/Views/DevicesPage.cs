@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
@@ -15,8 +16,14 @@ internal sealed partial class DevicesPage : NativePage
     {
         groups = new ActiveConnections(false, "断开所选设备的连接", CloseDevice);
         Body.Children.Add(groups.View);
-        Body.Children.Add(Card("本机地址", adapters,
-            Label("设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。", true)));
+        var hint = Label("设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。", true);
+        hint.FontSize = Ui.Scale(11);
+        var overview = new HyperlinkButton { Content = "前往概览", FontSize = Ui.Scale(11) };
+        overview.Click += (_, _) => Navigate("/overview");
+        var local = Dashboard.Quiet("本机地址", () => Notice("本机地址", adapters.Text));
+        local.FontSize = Ui.Scale(11);
+        Body.Spacing = 4;
+        Body.Children.Add(Dashboard.Line(hint, Row(overview, local), stackBelow: 450));
     }
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -33,11 +40,11 @@ internal sealed partial class DevicesPage : NativePage
         if (token.IsCancellationRequested || version != generation) return;
         groups.Update(snapshot, address =>
         {
-            if (!IPAddress.TryParse(address, out var ip)) return address;
+            if (!IPAddress.TryParse(address, out var ip)) return "未知地址";
             if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-            if (IPAddress.IsLoopback(ip)) return $"{address} · 本机回环";
-            if (ip.GetAddressBytes() is [198, 18 or 19, _, _]) return $"{address} · 本机 TUN";
-            return addresses.Contains(ip.ToString()) ? $"{address} · 本机" : address;
+            if (IPAddress.IsLoopback(ip)) return "本机 · 回环地址";
+            if (ip.GetAddressBytes() is [198, 18 or 19, _, _]) return "本机 · TUN";
+            return addresses.Contains(ip.ToString()) ? "本机 · 网卡地址" : "来源地址";
         });
     }
 

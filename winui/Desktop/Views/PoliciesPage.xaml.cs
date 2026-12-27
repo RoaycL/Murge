@@ -26,12 +26,27 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private bool _rendering;
     private CancellationTokenSource? _switch;
 
+    internal SplitView MemberDrawer => Drawer;
+    internal string? SelectedMember => MemberList.SelectedItem as string;
+    private bool _editingLocal;
+
     public PoliciesPage()
     {
         InitializeComponent();
         _groupIcon = new(GroupIcon);
+        PrepareDrawer(this, PageRoot, Drawer, Dismiss);
+        Drawer.PaneClosed += (_, _) =>
+        {
+            if (Drawer.IsPaneOpen) return;
+            Drawer.Visibility = Visibility.Collapsed;
+            if (!IsLoaded) return;
+            if (_switch == null) _pending = null;
+            if (GroupList.SelectedIndex >= 0 && GroupList.ContainerFromIndex(GroupList.SelectedIndex) is ListViewItem item)
+                item.Focus(FocusState.Programmatic);
+        };
         if (Core.IsStandalone)
         {
+            NewGroup.Visibility = Visibility.Visible;
             var progress = Label("", true);
             PolicyTools.Visibility = Visibility.Visible;
             Management.Children.Add(Dashboard.Quiet("本地节点与策略组", () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }));
@@ -89,26 +104,105 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         };
     }
 
+    private void GroupClicked(object sender, ItemClickEventArgs args)
+    {
+        if (args.ClickedItem is string name) OpenMembers(name);
+    }
+
+    internal void OpenMembers(string name)
+    {
+        if (_switch != null || !_byName.ContainsKey(name)) return;
+        _preferredGroup = name;
+        MemberSearch.Text = "";
+        SelectionError.IsOpen = false;
+        Render();
+        Drawer.Visibility = Visibility.Visible;
+        Drawer.IsPaneOpen = true;
+    }
+
+    private void CloseMembers(object sender, RoutedEventArgs args) => Drawer.IsPaneOpen = false;
+
+    private async void CreateGroup(object sender, RoutedEventArgs args)
+    {
+        try { await EditLocal(null, true); }
+        catch (Exception error) { Ui.Window.Report(error, "未能新建策略组"); }
+    }
+
+    private async Task EditLocal(string? id, bool group = false)
+    {
+        if (_editingLocal) return;
+        _editingLocal = true;
+        try
+        {
+            var state = await Call("local:get-state");
+            if (!IsLoaded) return;
+            _nextOrderRead = 0;
+            if (group) await LocalNodesPage.Group(this, state, default);
+            else
+            {
+                var node = id == null ? default : state.Get("settings").Get("nodes").Rows()
+                    .FirstOrDefault(n => n.Str("id") == id);
+                if (id != null && node.ValueKind == JsonValueKind.Undefined)
+                    throw new InvalidOperationException("节点已被删除，请刷新后重试。");
+                await LocalNodesPage.Node(this, state, node);
+            }
+        }
+        finally { _editingLocal = false; }
+    }
+
+    private void ShowLocalNodes(JsonElement state)
+    {
+        Button Tile(string title, string? id)
+        {
+            var button = ActionButton(title, () => EditLocal(id));
+            button.Content = new TextBlock
+            {
+                Text = id == null ? "＋" : title, FontSize = Ui.Scale(id == null ? 20 : 13),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
+            ToolTipService.SetToolTip(button, title);
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.Height = 86;
+            button.CornerRadius = new CornerRadius(10);
+            button.Style = StyleFor("SubtleButtonStyle");
+            button.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+            return button;
+        }
+        var tiles = state.Get("settings").Get("nodes").Rows()
+            .Select(n => Tile(n.Get("config").Str("name"), n.Str("id")));
+        NodeTiles.Content = TileGrid(tiles.Append(Tile("添加节点", null)), 178, 10);
+        LocalPanel.Visibility = Visibility.Visible;
+    }
+
     private void ResizeGroups(object sender, SizeChangedEventArgs args)
     {
         if (GroupList == null) return;
-        var height = args.NewSize.Height;
-        Sections.RowSpacing = height < 480 ? 5 : 12;
-        GroupList.MaxHeight = height >= 550 ? 194 : 98;
-        SizeMembers(height);
+        double height = args.NewSize.Height;
+        Sections.RowSpacing = height < 480 ? 6 : 12;
+        GroupList.MaxHeight = Math.Max(96, height - 146);
+        MemberList.MaxHeight = Math.Max(108, height - 176);
     }
 
-    // Keep both lists virtualized while leaving room for the search and action
-    // rows. Overflow from a wrapped toolbar or a long error remains scrollable.
-    private void SizeMembers(double height) =>
-        MemberList.MaxHeight = Math.Max(54, height - Math.Max(58, GroupList.ActualHeight) - (height < 480 ? 226 : 250));
+    private void FitShelf(object sender, SizeChangedEventArgs args) => SizeShelf(args.NewSize.Width);
+
+    private void SizeShelf(double width)
+    {
+        if (width < 1) return;
+        int columns = Math.Max(1, (int)(width / 184));
+        double cell = Math.Floor(width / columns);
+        int occupied = Math.Clamp(GroupList.Items.Count, 1, Math.Max(1, columns - 1));
+        bool inline = columns > 1 && Core.IsStandalone;
+        NewGroup.Visibility = inline ? Visibility.Visible : Visibility.Collapsed;
+        NewGroup.Width = cell - Math.Min(cell, 10);
+        Shelf.ColumnDefinitions[0].Width = inline ? new GridLength(cell * occupied) : new GridLength(1, GridUnitType.Star);
+    }
 
     private void ResizeTiles(object sender, SizeChangedEventArgs args)
     {
-        if (ReferenceEquals(sender, GroupList)) SizeMembers(Viewport.ActualHeight);
         if (sender is not ListView list || list.ItemsPanelRoot is not ItemsWrapGrid grid) return;
-        double width = Math.Max(1, args.NewSize.Width - 12);
-        int columns = Math.Max(1, (int)(width / (list == GroupList ? 160 : 168)));
+        double width = Math.Max(1, args.NewSize.Width - 4);
+        int columns = Math.Max(1, (int)(width / (list == GroupList ? 178 : 152)));
         grid.ItemWidth = Math.Floor(width / columns);
     }
 
@@ -151,13 +245,15 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (_mode == value) return;
         _mode = value;
         Modes.Children.Clear();
-        foreach (var (mode, label) in new[] { ("rule", "规则"), ("global", "全局"), ("direct", "直连") })
+        foreach (var (mode, label) in new[] { ("rule", "规则判定"), ("global", "全局代理"), ("direct", "直接连接") })
         {
             var button = ActionButton(label, () => ChangeMode(mode), mode == value);
             if (mode != value) button.Style = StyleFor("SubtleButtonStyle");
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.CornerRadius = new CornerRadius(15);
-            button.Padding = new Thickness(6, 3, 6, 3);
+            button.Padding = new Thickness(5, 2, 5, 2);
+            button.MinHeight = 27;
+            button.FontSize = Ui.Scale(13);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, mode == value ? $"{label}，当前模式" : $"切换到{label}模式");
             Grid.SetColumn(button, Modes.Children.Count);
             Modes.Children.Add(button);
@@ -212,6 +308,20 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             catch (CoreException) { names = []; }
             cancellationToken.ThrowIfCancellationRequested();
             if (request != _refresh) return;
+            try
+            {
+                var state = await Call("local:get-state");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (request != _refresh) return;
+                ShowLocalNodes(state);
+            }
+            catch (CoreException error)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (request != _refresh) return;
+                LocalPanel.Visibility = Visibility.Collapsed;
+                Ui.Window.Report(error, "本地节点读取失败，仍可使用内核策略组");
+            }
             _order.Clear();
             foreach (var name in names) _order.TryAdd(name, _order.Count);
             _nextOrderRead = Environment.TickCount64 + 60_000;
@@ -254,8 +364,10 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
-            GroupHeading.Text = $"策略组  {groups.Length}";
+            if (!sameGroup && Drawer.IsPaneOpen) Drawer.IsPaneOpen = false;
+            GroupHeading.Text = query.Length == 0 ? "策略组" : $"策略组  {groups.Length}";
             ShowList(GroupList, groups.Select(g => g.Name).ToArray(), group?.Name);
+            SizeShelf(Shelf.ActualWidth);
             foreach (var tile in _tiles) DisplayTile(tile);
             EmptyGroups.Text = _groups.Length == 0 ? "暂无策略组" : "无匹配的策略组";
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
@@ -357,6 +469,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         {
             if (operation.IsCancellationRequested) return;
             _pending = null;
+            if (!Drawer.IsPaneOpen) Ui.Window.Report(ex, $"切换 {group.Name} 到 {member} 失败");
             SelectionError.Message = $"{group.Name} → {member}。{ex.Message}";
             SelectionError.IsOpen = true;
             SelectionError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });

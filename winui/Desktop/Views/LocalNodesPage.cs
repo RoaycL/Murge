@@ -22,7 +22,7 @@ internal sealed partial class LocalNodesPage : NativePage
             (!item.Bool("enabled") ? "已停用" : skipped.Contains(item.Str("id")) ? "已跳过" : "已启用");
         Body.Children.Clear();
         Body.Children.Add(Card("本地节点",
-            Row(ActionButton("添加节点", () => Node(state, default), true),
+            Row(ActionButton("添加节点", () => Node(this, state, default), true),
                 ActionButton("批量导入", () => ImportNodes("")),
                 ActionButton("从文件导入", async () =>
                 {
@@ -31,7 +31,7 @@ internal sealed partial class LocalNodesPage : NativePage
                 }),
                 ActionButton("本地规则", () => { Ui.Navigate("/local-rules"); return Task.CompletedTask; })),
             Browse(settings.Get(Nodes).Rows(), "搜索节点", Summary, item => Actions(state, item, Nodes), "暂无本地节点。")));
-        Body.Children.Add(Card("本地策略组", ActionButton("新建策略组", () => Group(state, default), true),
+        Body.Children.Add(Card("本地策略组", ActionButton("新建策略组", () => Group(this, state, default), true),
             Browse(settings.Get(Groups).Rows(), "搜索策略组", Summary, item => Actions(state, item, Groups), "暂无本地策略组。")));
         var ts = state.Get("tailscale");
         bool coexist = settings.Bool("tailscaleCoexist", true);
@@ -51,7 +51,7 @@ internal sealed partial class LocalNodesPage : NativePage
         string name = config.Str("name"), id = item.Str("id");
         var buttons = new List<UIElement>
         {
-            ActionButton("编辑", () => field == Nodes ? Node(state, item) : Group(state, item)),
+            ActionButton("编辑", () => field == Nodes ? Node(this, state, item) : Group(this, state, item)),
             ActionButton(item.Bool("enabled") ? "停用" : "启用", async () => await Finish(await LocalStore.Change(s =>
             {
                 var list = LocalStore.Array(s, field);
@@ -119,7 +119,7 @@ internal sealed partial class LocalNodesPage : NativePage
     private static JsonObject Parse(TextBox box) => JsonNode.Parse(Document(box)) as JsonObject
         ?? throw new InvalidOperationException("附加参数应为 JSON 对象。");
 
-    private async Task Node(JsonElement state, JsonElement item)
+    internal static async Task Node(FrameworkElement owner, JsonElement state, JsonElement item)
     {
         var config = item.Get("config");
         var name = Field("节点名称", config.Str("name"));
@@ -135,7 +135,7 @@ internal sealed partial class LocalNodesPage : NativePage
         var extra = Extra(config, "name", "type", "server", "port", "password");
         var options = Field("其他 mihomo 参数（JSON 对象）", extra.ToJsonString(Pretty), 5);
         string warning = "";
-        if (!await Edit(this, item.Str("id").Length == 0 ? "添加节点" : "编辑节点", "保存", async () =>
+        if (!await Edit(owner, item.Str("id").Length == 0 ? "添加节点" : "编辑节点", "保存", async () =>
         {
             var next = Parse(options);
             next["name"] = Required(name.Text, "名称");
@@ -157,10 +157,11 @@ internal sealed partial class LocalNodesPage : NativePage
         }, name, type, server, port, password, options,
             Label("例如，Shadowsocks 需要 cipher，VMess 和 VLESS 需要 uuid。留空的可选字段不写入配置。", true),
             tail, groups)) return;
-        await Finish(warning);
+        if (owner.IsLoaded) await Ui.Window.RefreshAsync();
+        await LocalStore.Feedback(warning);
     }
 
-    private async Task Group(JsonElement state, JsonElement item)
+    internal static async Task Group(FrameworkElement owner, JsonElement state, JsonElement item)
     {
         var config = item.Get("config");
         var name = Field("策略组名称", config.Str("name"));
@@ -172,7 +173,7 @@ internal sealed partial class LocalNodesPage : NativePage
             string.Join("\n", item.Get("providers").Rows().Select(p => $"{p.Str("url")} {p.Int("interval")}")), 3);
         var extra = Field("其他 mihomo 参数（JSON 对象）", Extra(config, "name", "type", "icon", "proxies").ToJsonString(Pretty), 5);
         string warning = "";
-        if (!await Edit(this, item.Str("id").Length == 0 ? "新建策略组" : "编辑策略组", "保存", async () =>
+        if (!await Edit(owner, item.Str("id").Length == 0 ? "新建策略组" : "编辑策略组", "保存", async () =>
         {
             var next = Parse(extra);
             next["name"] = Required(name.Text, "名称");
@@ -196,7 +197,8 @@ internal sealed partial class LocalNodesPage : NativePage
             warning = await Upsert(Groups, item, draft);
         }, name, type, icon, members, include, Label("外部代理集合每行一个 URL，空格后填写刷新间隔秒数。", true), external, extra,
             Label("可在附加参数中设置 use、filter、url、interval 等。smart 需要支持该类型的内核。", true))) return;
-        await Finish(warning);
+        if (owner.IsLoaded) await Ui.Window.RefreshAsync();
+        await LocalStore.Feedback(warning);
     }
 
     private async Task ImportNodes(string source)

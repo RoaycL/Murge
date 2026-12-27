@@ -99,19 +99,21 @@ internal sealed partial class ActivityPage
 
     private static TextBlock Caption(string text) => new()
     {
-        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(12), TextWrapping = TextWrapping.Wrap
+        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
     };
 
     // A Canvas keeps the measured width independent of the previous plot when resizing.
     private sealed class SpeedCard
     {
-        internal Canvas Plot { get; } = new() { Height = 58 };
+        internal Canvas Plot { get; } = new() { Height = 72, VerticalAlignment = VerticalAlignment.Bottom };
         internal Border View { get; }
         private readonly Polyline line;
         private readonly Polygon area = new() { Opacity = .12 };
         private readonly TextBlock value = Dashboard.Heading("—");
         private readonly TextBlock unit = Caption("");
-        private readonly TextBlock total = Caption("");
+        internal readonly TextBlock Total = Caption("");
+        private readonly TextBlock middle = Caption("");
+        private readonly string caption;
         private readonly TextBlock peak = Caption("");
 
         internal SpeedCard(string title, string style)
@@ -119,12 +121,27 @@ internal sealed partial class ActivityPage
             line = new Polyline { Style = StyleFor(style), StrokeThickness = 2 };
             Plot.Children.Add(area);
             Plot.Children.Add(line);
-            value.FontSize = Ui.Scale(26);
+            caption = title;
+            value.FontSize = Ui.Scale(32);
             unit.VerticalAlignment = VerticalAlignment.Bottom;
-            unit.Margin = new Thickness(0, 0, 0, 4);
-            var content = Stack(Caption(title), Row(value, unit), total, peak, Plot);
-            content.Spacing = 3;
-            View = new Border { Style = StyleFor("PanelCard"), Padding = new Thickness(13, 11, 13, 6), Child = content };
+            unit.Margin = new Thickness(0, 0, 0, 5);
+            middle.HorizontalAlignment = HorizontalAlignment.Right;
+            middle.FontSize = peak.FontSize = Ui.Scale(10);
+            var labels = Stack(Dashboard.Line(Caption(title), peak), Row(value, unit), middle);
+            labels.Spacing = 3;
+            labels.Margin = new Thickness(13, 14, 10, 0);
+            labels.VerticalAlignment = VerticalAlignment.Top;
+            var content = new Grid();
+            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            content.RowDefinitions.Add(new RowDefinition());
+            content.Children.Add(labels);
+            Grid.SetRow(Plot, 1);
+            content.Children.Add(Plot);
+            View = new Border
+            {
+                Style = StyleFor("PanelCard"), Padding = new Thickness(0), MinHeight = 184,
+                Child = content
+            };
             AutomationProperties.SetName(Plot, title + "速率趋势");
         }
 
@@ -132,9 +149,10 @@ internal sealed partial class ActivityPage
         {
             var parts = rate.Split(' ', 2);
             value.Text = parts[0];
+            value.FontSize = Ui.Scale(parts[0].Length > 5 ? 23 : 32);
             unit.Text = parts.Length == 2 ? parts[1] : "";
             unit.Visibility = parts.Length == 2 ? Visibility.Visible : Visibility.Collapsed;
-            total.Text = $"累计 {Format.Bytes(bytes)}";
+            Total.Text = $"累计{caption} {Format.Bytes(bytes)}";
         }
 
         internal void Draw(double[] series)
@@ -142,14 +160,18 @@ internal sealed partial class ActivityPage
             var width = Plot.ActualWidth;
             var height = Plot.Height;
             var max = series.Length == 0 ? 0 : series.Max();
-            peak.Text = series.Length == 0 ? "正在采样…" : $"峰值 {Format.Bytes((long)max)}/s";
+            var scale = Math.Pow(2, Math.Ceiling(Math.Log2(Math.Max(1024, max * 1.15))));
+            peak.Text = Format.Bytes((long)scale) + "/s";
+            middle.Text = Format.Bytes((long)(scale / 2)) + "/s";
+            ToolTipService.SetToolTip(View, series.Length == 0 ? "正在采样…" : $"峰值 {Format.Bytes((long)max)}/s");
+            area.Visibility = line.Visibility = series.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             var path = new PointCollection();
             var fill = new PointCollection { new Point(0, height) };
             int count = Math.Max(2, series.Length);
             for (int i = 0; i < count; ++i)
             {
                 var sample = series.Length == 0 ? 0 : series[Math.Min(i, series.Length - 1)];
-                var point = new Point(width * i / (count - 1), height - 3 - (height - 6) * sample / Math.Max(1, max));
+                var point = new Point(width * i / (count - 1), height - 6 - (height - 12) * sample / scale);
                 path.Add(point);
                 fill.Add(point);
             }
@@ -164,6 +186,11 @@ internal sealed partial class ActivityPage
     {
         upRate.Draw(samples.Select(row => row.Up).ToArray());
         downRate.Draw(samples.Select(row => row.Down).ToArray());
+        var recent = samples.TakeLast(bars.Length).ToArray();
+        var max = Math.Max(1, recent.Select(row => row.Down).DefaultIfEmpty().Max());
+        for (int i = 0; i < bars.Length; ++i)
+            bars[i].Height = i < recent.Length ? Math.Max(3, 66 * recent[i].Down / max) : 0;
+        period.Text = recent.Length == 0 ? "正在采样…" : $"{recent.Length} 次采样";
     }
 
     private static string CardFile => System.IO.Path.Combine(Ui.DataDirectory, "activity-layout.txt");
@@ -173,6 +200,12 @@ internal sealed partial class ActivityPage
 
     private void InitializeCards()
     {
+        live.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0 || singleColumn == (args.NewSize.Width < 560)) return;
+            singleColumn = args.NewSize.Width < 560;
+            ApplyCards(order);
+        };
         warnings.Checked += (_, _) => ShowEvents();
         warnings.Unchecked += (_, _) => ShowEvents();
         AddCard("delays", "节点延迟", Link("前往策略", "/policies"),
@@ -197,21 +230,34 @@ internal sealed partial class ActivityPage
         ApplyCards(saved.All(x => x.StartsWith('-')) ? cards.Keys.ToArray() : saved.ToArray());
     }
 
+    private bool singleColumn;
+
     private void ApplyCards(string[] layout)
     {
         order = layout;
-        foreach (var pair in live.Children.OfType<Grid>()) pair.Children.Clear();
         live.Children.Clear();
-        var visible = order.Where(x => !x.StartsWith('-')).ToArray();
-        for (var i = 0; i < visible.Length; i++)
+        live.ColumnDefinitions.Clear();
+        live.RowDefinitions.Clear();
+        int columns = singleColumn ? 1 : 2;
+        for (int c = 0; c < columns; c++) live.ColumnDefinitions.Add(new ColumnDefinition());
+        var occupied = new HashSet<int>();
+        int slot = 0;
+        var visible = order.Where(id => !id.StartsWith('-')).ToArray();
+        foreach (var id in visible)
         {
-            var id = visible[i];
+            while (occupied.Contains(slot)) slot++;
+            int span = id == "top" && columns > 1 ? 2 : 1;
+            int row = slot / columns;
+            if (span == 2) occupied.Add(slot + columns);
+            while (live.RowDefinitions.Count < row + span)
+                live.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var view = cards[id].View;
-            Grid.SetRow(view, 0);
-            Grid.SetColumn(view, 0);
+            Grid.SetRow(view, row);
+            Grid.SetRowSpan(view, span);
+            Grid.SetColumn(view, slot % columns);
             Grid.SetColumnSpan(view, 1);
-            if (id == "traffic" || i + 1 == visible.Length || visible[i + 1] == "traffic") live.Children.Add(view);
-            else live.Children.Add(Dashboard.Pair(view, cards[visible[++i]].View));
+            live.Children.Add(view);
+            slot++;
         }
         refreshed = 0;
     }

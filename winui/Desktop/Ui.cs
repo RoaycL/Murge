@@ -166,6 +166,45 @@ internal static class Ui
         return button;
     }
 
+    // Both detail panes cover the navigation rail. Keep light dismiss, keyboard
+    // access and acrylic fallback consistent when the window or theme changes.
+    internal static void PrepareDrawer(Page owner, Grid root, SplitView drawer, Button dismiss)
+    {
+        root.Children.Remove(drawer);
+        owner.Loaded += (_, _) => Window.Overlays.Children.Add(drawer);
+        owner.Unloaded += (_, _) =>
+        {
+            Window.Overlays.Children.Remove(drawer);
+            drawer.IsPaneOpen = false;
+        };
+        drawer.Content = new Grid
+        {
+            IsHitTestVisible = false,
+            Children =
+            {
+                new Border { Background = (Brush)Application.Current.Resources["DrawerBackdrop"], Opacity = 0.55 },
+                new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(107, 10, 13, 19)) }
+            }
+        };
+        if (!Window.MotionEnabled || Smoke.Enabled)
+        {
+            drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
+            drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
+            drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
+        }
+        drawer.SizeChanged += (_, e) => drawer.OpenPaneLength = Math.Clamp(e.NewSize.Width - 28, 0, 384);
+        drawer.PaneOpened += (_, _) =>
+        {
+            if (drawer.IsPaneOpen && owner.IsLoaded) dismiss.Focus(FocusState.Programmatic);
+        };
+        drawer.KeyDown += (_, e) =>
+        {
+            if (e.Key != Windows.System.VirtualKey.Escape || !drawer.IsPaneOpen) return;
+            drawer.IsPaneOpen = false;
+            e.Handled = true;
+        };
+    }
+
     internal static ContentDialog Dialog(string title, object content, string accept = "") => new()
     {
         XamlRoot = Window.Content.XamlRoot,

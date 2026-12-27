@@ -34,6 +34,8 @@
             <SolidColorBrush x:Key="ButtonBackground" Color="#207F7F7F" />
             <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TextControlBackground" Color="#3DFFFFFF" />
+            <AcrylicBrush x:Key="DrawerBackdrop" TintColor="#0A0D13" TintOpacity="0.02"
+                          TintLuminosityOpacity="0" FallbackColor="Transparent" />
             <AcrylicBrush x:Key="DesktopPopoverBrush" TintColor="#FBFBFC" TintOpacity="0.8"
                           TintLuminosityOpacity="0.65" FallbackColor="#FBFBFC" />
             <StaticResource x:Key="ContentDialogBackground" ResourceKey="DesktopPopoverBrush" />

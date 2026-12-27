@@ -12,7 +12,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
-using Windows.System;
 
 namespace Client.Views;
 
@@ -36,18 +35,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     {
         InitializeComponent();
         Dismiss.Content = AppIcons.Create("PanelRightClose", 18);
-        // Keep this page's bindings and events, but let the sheet cover the whole
-        // window (including navigation) instead of only the scrolled list.
-        PageRoot.Children.Remove(Drawer);
-        Loaded += (_, _) => Ui.Window.Overlays.Children.Add(Drawer);
-        // Incoming snapshots should not replay item entrance or reordering effects.
+        PrepareDrawer(this, PageRoot, Drawer, Dismiss);
         ConnectionList.ItemContainerTransitions = new TransitionCollection();
-        if (!Ui.Window.MotionEnabled || Smoke.Enabled)
-        {
-            Drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
-            Drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
-            Drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
-        }
         _processIcon = new(ProcessIcon);
         ConnectionList.ItemsSource = _visible;
         Filter.TextChanged += (_, _) => ApplyFilter();
@@ -79,12 +68,6 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             };
         }
         else Closed.Visibility = Visibility.Collapsed;
-        // Leave 12 px on the right, and a light-dismiss area even on very narrow displays.
-        Drawer.SizeChanged += (_, args) => Drawer.OpenPaneLength = Math.Clamp(args.NewSize.Width - 28, 0, 384);
-        Drawer.PaneOpened += (_, _) =>
-        {
-            if (Drawer.IsPaneOpen && IsLoaded) Dismiss.Focus(FocusState.Programmatic);
-        };
         Drawer.PaneClosed += (_, _) =>
         {
             if (Drawer.IsPaneOpen) return;
@@ -101,14 +84,6 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 row.Focus(FocusState.Programmatic);
             else if (_visible.Count > 0) ConnectionList.Focus(FocusState.Programmatic);
             else Filter.Focus(FocusState.Programmatic);
-        };
-        Drawer.KeyDown += (_, e) =>
-        {
-            if (e.Key == VirtualKey.Escape && Drawer.IsPaneOpen)
-            {
-                Drawer.IsPaneOpen = false;
-                e.Handled = true;
-            }
         };
     }
 
@@ -429,8 +404,6 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         foreach (var current in args.AddedItems.OfType<ConnectionItem>()) current.SetSelected(true);
         if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
         Details.DataContext = item;
-        Diffusion.Visibility = Ui.Window.TransparencyAvailable && Ui.Window.Appearance.Translucent
-            ? Visibility.Visible : Visibility.Collapsed;
         Drawer.Visibility = Visibility.Visible;
         Drawer.IsPaneOpen = true;
         DetailScroll.ChangeView(null, 0, null, true);
@@ -526,8 +499,6 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private void PageUnloaded(object sender, RoutedEventArgs args)
     {
         ++_revision;
-        Ui.Window.Overlays.Children.Remove(Drawer);
-        Drawer.IsPaneOpen = false;
         _processIcon.Clear();
         var request = _closing;
         _closing = null;

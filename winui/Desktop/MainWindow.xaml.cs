@@ -241,9 +241,10 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Problem.IsOpen = ActionProblem.IsOpen = false;
         SetHeaderAccessory(null);
         UpdateRefreshHint("");
-        PageHeader.Margin = new Thickness(0, 0, 12, id switch
+        bool framed = ContentPanel.Visibility == Visibility.Visible;
+        PageHeader.Margin = new Thickness(0, framed ? 6 : 0, id == "rules" ? 0 : 12, id switch
         {
-            "activity" => 12, "more" => 24, "profiles" => 34, _ => 18
+            "activity" => 12, "more" => 24, "profiles" => 31, _ => 18
         });
         Host.Children.Clear();
         Host.Children.Add(page);

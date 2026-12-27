@@ -82,7 +82,7 @@ public sealed partial class MainWindow
             PaneSpace.Height = compact ? 0 : _customTitle ? 54 : 26;
             PageLayout.Padding = compact
                 ? new Thickness(16, _customTitle ? 42 : 16, 12, 8)
-                : new Thickness(24, _customTitle ? 45 : 24, 20, 16);
+                : new Thickness(25, _customTitle ? 45 : 24, 22, 16);
             DragRegion.Margin = new Thickness(compact ? 56 : 0, 0, 0, 0);
         }
         Navigation.DisplayModeChanged += (_, _) => ArrangeNavigation();
@@ -171,7 +171,9 @@ public sealed partial class MainWindow
         bool contrast = systemContrast || Appearance.HighContrast;
         bool dark = Surface.ActualTheme == ElementTheme.Dark;
         bool translucent = !contrast && Appearance.Translucent && _advancedEffects;
-        bool glass = SetBackdrop(translucent);
+        // RenderTargetBitmap excludes DWM. Keep the panel and cards on the same
+        // opaque fallback as the window whenever the backdrop cannot be rendered.
+        bool glass = SetBackdrop(translucent) && !Smoke.Enabled;
         Color Tone(uint light, uint night) => Argb(dark ? night : light);
         Color SystemTone(UIElementType type, Color fallback) => systemContrast ? _systemUi.UIElementColor(type) : fallback;
         var paper = SystemTone(UIElementType.Window, Tone(0xFFFFFFFF, 0xFF111318));
@@ -183,7 +185,7 @@ public sealed partial class MainWindow
         var end = Tone(0xFFF7F4FB, 0xFF201E29);
         if (contrast)
             Surface.Background = new SolidColorBrush(paper);
-        else if (glass && !Smoke.Enabled)
+        else if (glass)
             Surface.Background = new SolidColorBrush(Tone(0xA8F2F4F8, 0x381C1E26));
         else
             Surface.Background = new LinearGradientBrush
@@ -226,6 +228,7 @@ public sealed partial class MainWindow
         var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
         popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
         popover.AlwaysUseFallback = !translucent;
+        ((AcrylicBrush)Application.Current.Resources["DrawerBackdrop"]).AlwaysUseFallback = !translucent;
         if (_customTitle)
         {
             var caption = AppWindow.TitleBar;

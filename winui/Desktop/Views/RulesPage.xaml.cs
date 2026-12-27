@@ -150,7 +150,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         button.Visibility = origin == Origin.Fixed ? Visibility.Collapsed : Visibility.Visible;
         button.Content = origin switch
         {
-            Origin.Managed => "自动", Origin.Local or Origin.Tailnet => "本地", Origin.Edited => "已修改", _ => "修改"
+            Origin.Managed => "自动", Origin.Local or Origin.Tailnet => "本地", Origin.Edited => "已修改",
+            Origin.Ambiguous => "管理", _ => "修改"
         };
         button.Tag = origin == Origin.Subscription;
         UpdateActionVisibility(button);
@@ -163,7 +164,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         string hint = origin switch
         {
             Origin.Managed => "应用自动管理", Origin.Local => "编辑本地规则", Origin.Tailnet => "在本地节点中管理 Tailscale 规则",
-            Origin.Edited => "编辑已修改的规则", _ => "修改订阅规则"
+            Origin.Edited => "编辑已修改的规则", Origin.Ambiguous => "多条规则相同，请在本地规则页选择要修改的条目",
+            _ => "修改订阅规则"
         };
         ToolTipService.SetToolTip(button, hint);
         AutomationProperties.SetName(button, $"{hint}，第 {row.Index} 条");

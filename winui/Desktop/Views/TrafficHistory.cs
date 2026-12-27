@@ -68,6 +68,13 @@ internal static class TrafficHistory
         previous = next;
     }
 
+    internal static string Rate(bool process, string name, string path)
+    {
+        if (seconds is <= 0 or >= 15 || !Entries.TryGetValue((process, name, path), out var entry))
+            return "正在采样";
+        return Format.Bytes((long)((entry.Up + (double)entry.Down) / seconds)) + "/s";
+    }
+
     internal static string Describe(bool process, string name, string path)
     {
         if (!Entries.TryGetValue((process, name, path), out var item)) return "";

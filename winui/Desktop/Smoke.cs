@@ -125,6 +125,9 @@ public sealed partial class MainWindow
                 || !rows.Any(r => r.Host == "other.example.test" && r.Rule == "DomainSuffix example.test" && r.Chain == "DIRECT"))
                 throw new InvalidOperationException("Unexpected live routes: " + string.Join(", ", rows
                     .Where(r => r.Host.EndsWith(".example.test")).Select(r => $"{r.Host} / {r.Rule} / {r.Chain}")));
+            stage = "verify rule badges and inline edit targets";
+            Smoke.Record(stage);
+            CheckRuleSources();
             stage = "verify native appearance preferences and opaque fallback";
             Smoke.Record(stage);
             CheckAppearance();
@@ -151,6 +154,12 @@ public sealed partial class MainWindow
                         if (!_items.ContainsKey(route.Id)) _history.Push(route.Id == "sidebar" ? "appearance" : "more");
                         var page = ShowPage(route.Id);
                         await page.RefreshAsync(default);
+                        if (page is Views.ActivityPage)
+                        {
+                            // Rates require two real counter readings.
+                            await Task.Delay(300);
+                            await page.RefreshAsync(default);
+                        }
                         ShowLastUpdate();
                         if (page is Views.ConnectionsPage connections)
                         {
@@ -185,6 +194,12 @@ public sealed partial class MainWindow
                                     throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
                             }
                         }
+                        else if (page is Views.PoliciesPage policies)
+                        {
+                            if (policies.MemberDrawer.IsPaneOpen || Overlays.Children.Count != 1 ||
+                                Overlays.Children[0] != policies.MemberDrawer)
+                                throw new InvalidOperationException("The policy shelf must start with only its own drawer, closed.");
+                        }
                         else if (Overlays.Children.Count != 0)
                             throw new InvalidOperationException("A previous page left its drawer attached.");
                         if (page is Views.RulesPage &&
@@ -206,6 +221,21 @@ public sealed partial class MainWindow
                         if (Back.Visibility != expectedBack)
                             throw new InvalidOperationException("Back control does not match page history.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.PoliciesPage policy)
+                        {
+                            policy.OpenMembers("Smoke");
+                            await Task.Delay(400);
+                            if (!policy.MemberDrawer.IsPaneOpen ||
+                                policy.MemberDrawer.Pane is not Border { IsLoaded: true, ActualWidth: > 0 } ||
+                                policy.SelectedMember != "DIRECT")
+                                throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            policy.MemberDrawer.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && policy.MemberDrawer.Visibility != Visibility.Collapsed; i++)
+                                await Task.Delay(50);
+                            if (policy.MemberDrawer.Visibility != Visibility.Collapsed)
+                                throw new InvalidOperationException("The policy drawer did not dismiss.");
+                        }
                         if (compact && page is NativePage { Content: ScrollViewer { ScrollableHeight: > 1 } scroll })
                         {
                             scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
@@ -261,6 +291,38 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Dismissing the editor must not commit its content.");
     }
 
+    private static void CheckRuleSources()
+    {
+        var sources = new Views.LocalRulesPage.RuntimeSources(JsonSerializer.SerializeToElement(new
+        {
+            profile = new { id = "demo" },
+            skippedNodes = new[] { "collision" },
+            settings = new
+            {
+                nodes = new[] { new { id = "collision", enabled = true, tailnetRules = true,
+                    config = new { type = "tailscale", name = "Smoke" } } },
+                rules = new[]
+                {
+                    new { id = "ip", enabled = true, rule = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve" },
+                    new { id = "a", enabled = true, rule = "DOMAIN,EXAMPLE.test,DIRECT" },
+                    new { id = "b", enabled = true, rule = "DOMAIN,example.test,DIRECT" }
+                },
+                profileEdits = new { demo = new[]
+                {
+                    new { id = "A", action = "retarget", ruleType = "RuleSet", payload = "Demo", target = "A", newTarget = "DIRECT" },
+                    new { id = "B", action = "retarget", ruleType = "RuleSet", payload = "demo", target = "B", newTarget = "DIRECT" }
+                } }
+            }
+        }));
+        if (sources.Find(new(1, "RuleSet", "demo", "DIRECT", 0), out var edit) != Views.LocalRulesPage.Origin.Edited ||
+            edit.Str("id") != "B" ||
+            sources.Find(new(4, "IPCIDR", "2001:db8::/32", "DIRECT", 0), out var ip) != Views.LocalRulesPage.Origin.Local ||
+            ip.Str("id") != "ip" ||
+            sources.Find(new(2, "DomainSuffix", "ts.net", "Smoke", 0), out _) != Views.LocalRulesPage.Origin.Subscription ||
+            sources.Find(new(3, "Domain", "example.test", "DIRECT", 0), out _) != Views.LocalRulesPage.Origin.Ambiguous)
+            throw new InvalidOperationException("A runtime row would open the wrong source rule.");
+    }
+
     private void CheckAppearance()
     {
         if (ParseAccent("#abc") != ParseAccent("#aabbcc") || ParseAccent("#aabbcc77") != null ||
@@ -311,11 +373,11 @@ public sealed partial class MainWindow
                 if (row.Host != "127.0.0.1" || !row.Rule.Contains("127.0.0.1") || row.Chain != "Smoke → DIRECT")
                     throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");
                 break;
-            case Views.PoliciesPage:
+            case Views.PoliciesPage policy:
                 var groups = (ListView)page.FindName("GroupList");
                 groups.SelectedItem = "Smoke";
                 if (groups.SelectedItem as string != "Smoke" ||
-                    ((ListView)page.FindName("MemberList")).SelectedItem as string != "DIRECT")
+                    policy.SelectedMember != "DIRECT")
                     throw new InvalidOperationException("Missing live selector or current member.");
                 break;
             case Views.RulesPage:

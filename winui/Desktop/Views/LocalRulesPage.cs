@@ -204,7 +204,8 @@ internal sealed partial class LocalRulesPage : NativePage
 
     private static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
     {
-        "IPCIDR6" => "IPCIDR", "SRCIPCIDR6" => "SRCIPCIDR", "FINAL" => "MATCH", var key => key
+        "IPCIDR6" => "IPCIDR", "SRCIPCIDR6" => "SRCIPCIDR", "FINAL" => "MATCH",
+        "SUBRULE" => "SUBRULES", var key => key
     };
 
     internal static async Task<string> CheckRuntime(string line)
@@ -238,7 +239,7 @@ internal sealed partial class LocalRulesPage : NativePage
 
     // Use the same identity for the visible origin badge and the fresh lookup
     // when opening the editor. Never classify a row by its filtered position.
-    internal enum Origin { Managed, Local, Tailnet, Edited, Subscription, Fixed }
+    internal enum Origin { Managed, Local, Tailnet, Edited, Subscription, Fixed, Ambiguous }
 
     internal sealed class RuntimeSources
     {
@@ -248,23 +249,45 @@ internal sealed partial class LocalRulesPage : NativePage
         private readonly HashSet<Key> _tailnet = [];
         private readonly HashSet<string> _managed;
 
+        private static string Network(string value)
+        {
+            int slash = value.IndexOf('/');
+            if (slash <= 0 || !System.Net.IPAddress.TryParse(value[..slash], out var address)) return value;
+            return $"{address}/{value[(slash + 1)..].Trim()}";
+        }
+
         private static Key Identity(string kind, string value, string proxy)
         {
             string type = TypeKey(kind);
-            return new(type, type == "MATCH" ? "" : value.Trim().ToLowerInvariant(), proxy.Trim());
+            // Rule-set names, process paths and regular expressions can differ by case.
+            string payload = type switch
+            {
+                "MATCH" => "",
+                "IPCIDR" or "SRCIPCIDR" => Network(value.Trim()),
+                "DOMAIN" or "DOMAINSUFFIX" or "DOMAINKEYWORD" or "DOMAINWILDCARD" => value.Trim().ToLowerInvariant(),
+                _ => value.Trim()
+            };
+            return new(type, payload, proxy.Trim());
+        }
+
+        private static void Index(Dictionary<Key, JsonElement> map, Key key, JsonElement source)
+        {
+            // The controller does not expose source IDs. Never edit the first of multiple matches.
+            if (!map.TryAdd(key, source)) map[key] = default;
         }
 
         private static void Add(Dictionary<Key, JsonElement> map, string line, JsonElement source)
         {
             var (fields, target) = SplitRule(line);
             if (fields.Length > target)
-                map.TryAdd(Identity(fields[0], fields[1], fields[target]), source);
+                Index(map, Identity(fields[0], fields[1], fields[target]), source);
         }
 
         internal RuntimeSources(JsonElement state)
         {
             var settings = state.Get("settings");
             var skipped = Strings(state.Get("skippedRules")).ToHashSet();
+            var skippedNodes = Strings(state.Get("skippedNodes")).ToHashSet();
             var stale = Strings(state.Get("staleEdits")).ToHashSet();
             _managed = Strings(state.Get("managedProxies")).ToHashSet();
             foreach (var rule in settings.Get("rules").Rows())
@@ -273,7 +296,7 @@ internal sealed partial class LocalRulesPage : NativePage
             foreach (var node in settings.Get("nodes").Rows())
             {
                 var config = node.Get("config");
-                if (!node.Bool("enabled") || !node.Bool("tailnetRules") ||
+                if (!node.Bool("enabled") || !node.Bool("tailnetRules") || skippedNodes.Contains(node.Str("id")) ||
                     !config.Str("type").Equals("tailscale", StringComparison.OrdinalIgnoreCase)) continue;
                 string name = config.Str("name");
                 _tailnet.Add(Identity("DOMAIN-SUFFIX", "ts.net", name));
@@ -285,7 +308,7 @@ internal sealed partial class LocalRulesPage : NativePage
                 if (stale.Contains(edit.Str("id"))) continue;
                 if (edit.Str("action") == "replace") Add(_edits, edit.Str("replacement"), edit);
                 else if (edit.Str("action") == "retarget")
-                    _edits.TryAdd(Identity(edit.Str("ruleType"), edit.Str("payload"), edit.Str("newTarget")), edit);
+                    Index(_edits, Identity(edit.Str("ruleType"), edit.Str("payload"), edit.Str("newTarget")), edit);
             }
         }
 
@@ -294,10 +317,13 @@ internal sealed partial class LocalRulesPage : NativePage
             source = default;
             if (_managed.Contains(row.Proxy)) return Origin.Managed;
             var key = Identity(row.Type, row.Payload, row.Proxy);
-            if (_locals.TryGetValue(key, out source)) return Origin.Local;
+            if (_locals.TryGetValue(key, out source))
+                return source.ValueKind == JsonValueKind.Undefined || _tailnet.Contains(key) || _edits.ContainsKey(key)
+                    ? Origin.Ambiguous : Origin.Local;
             if (_tailnet.Contains(key)) return Origin.Tailnet;
-            if (_edits.TryGetValue(key, out source)) return Origin.Edited;
-            return key.Type is "AND" or "OR" or "NOT" or "SUBRULE" or "SUBRULES" or "SCRIPT"
+            if (_edits.TryGetValue(key, out source))
+                return source.ValueKind == JsonValueKind.Undefined ? Origin.Ambiguous : Origin.Edited;
+            return key.Type is "AND" or "OR" or "NOT" or "SUBRULES" or "SCRIPT"
                 ? Origin.Fixed : Origin.Subscription;
         }
     }
@@ -309,6 +335,7 @@ internal sealed partial class LocalRulesPage : NativePage
         if (state.Get("profile").Str("id") != profile)
             throw new InvalidOperationException("当前配置已变更，请刷新后再选择规则。");
         var origin = new RuntimeSources(state).Find(row, out var edit);
+        if (origin == Origin.Ambiguous) { Ui.Navigate("/local-rules"); return; }
         if (origin == Origin.Tailnet) { Ui.Navigate("/local-nodes"); return; }
         if (origin == Origin.Managed) throw new InvalidOperationException("这条规则由应用自动管理。");
         if (origin == Origin.Local)

@@ -120,6 +120,7 @@ internal sealed partial class ActivityPage
             Row(window, metric, ActionButton("查询", () => Load(false), true)),
             output, Dashboard.Quiet("清空全部历史", () => Load(true))));
         report.Visibility = Visibility.Visible;
+        report.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
         await Load(false);
     }
 

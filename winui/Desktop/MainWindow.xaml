@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="Surface" Language="zh-CN">
         <NavigationView x:Name="Navigation" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
-                        PaneDisplayMode="Auto" ExpandedModeThresholdWidth="832" OpenPaneLength="190"
+                        PaneDisplayMode="Auto" ExpandedModeThresholdWidth="832" OpenPaneLength="191"
                         IsTitleBarAutoPaddingEnabled="False" Background="Transparent"
                         IsPaneOpen="True" IsPaneToggleButtonVisible="False" AlwaysShowHeader="False">
             <NavigationView.Resources>

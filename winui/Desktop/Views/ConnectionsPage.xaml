@@ -30,16 +30,6 @@
     <Grid x:Name="PageRoot">
         <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
                    LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
-            <SplitView.Content>
-                <Grid IsHitTestVisible="False">
-                    <Border x:Name="Diffusion" Opacity="0.38">
-                        <Border.Background>
-                            <AcrylicBrush TintColor="#0A0D13" TintOpacity="0.02" TintLuminosityOpacity="0" FallbackColor="Transparent" />
-                        </Border.Background>
-                    </Border>
-                    <Border Background="#6B0A0D13" />
-                </Grid>
-            </SplitView.Content>
             <SplitView.Pane>
                 <Border x:Name="Details" Style="{StaticResource PanelCard}" Background="{ThemeResource DesktopPopoverBrush}"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"

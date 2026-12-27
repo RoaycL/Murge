@@ -106,8 +106,9 @@ try {
         $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom)$' })
         if ($pages.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
         foreach ($theme in @('', '-dark')) {
-            foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom")) {
-                if ($shot -notin $shots.BaseName) { throw "Missing compact view: $shot" }
+            foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom",
+                "policies${theme}-drawer", "policies-compact${theme}-drawer")) {
+                if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
             }
         }
         if ($EvidenceDirectory) {

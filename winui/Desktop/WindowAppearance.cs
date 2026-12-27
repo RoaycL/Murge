@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
 using Windows.UI.ViewManagement;
 using Colors = Microsoft.UI.Colors;
+using ThemeSettings = Microsoft.UI.System.ThemeSettings;
 
 namespace Client;
 
@@ -46,17 +47,22 @@ internal sealed record DesktopAppearance(string Theme = "system", bool Transluce
 public sealed partial class MainWindow
 {
     private readonly UISettings _systemUi = new();
-    private readonly AccessibilitySettings _accessibility = new();
+    private ThemeSettings _themeSettings = null!;
+    private bool _advancedEffects;
+    private bool _animations;
     private readonly bool _customTitle = AppWindowTitleBar.IsCustomizationSupported();
     private Color? _customAccent;
     internal DesktopAppearance Appearance { get; private set; } = new();
-    internal bool ContrastEnabled => _accessibility.HighContrast || Appearance.HighContrast;
-    internal bool MotionEnabled => !Appearance.ReduceMotion && _systemUi.AnimationsEnabled;
+    internal bool ContrastEnabled => _themeSettings.HighContrast || Appearance.HighContrast;
+    internal bool MotionEnabled => !Appearance.ReduceMotion && _animations;
     internal string Material { get; private set; } = "";
     internal event Action? AppearanceChanged;
 
     private void InitializeAppearance()
     {
+        // AccessibilitySettings.HighContrastChanged requires a CoreWindow. WinUI desktop
+        // windows have an AppWindow ID instead, including when launched to the tray.
+        _themeSettings = ThemeSettings.CreateForWindowId(AppWindow.Id);
         if (_customTitle)
         {
             ExtendsContentIntoTitleBar = true;
@@ -80,16 +86,14 @@ public sealed partial class MainWindow
         var queue = DispatcherQueue;
         void SystemChanged(object sender, object args) =>
             queue.TryEnqueue(() => { if (!_closed) UpdateMaterials(); });
-        _accessibility.HighContrastChanged += SystemChanged;
-        _systemUi.AdvancedEffectsEnabledChanged += SystemChanged;
-        _systemUi.AnimationsEnabledChanged += SystemChanged;
-        _systemUi.ColorValuesChanged += SystemChanged;
-        Closed += (_, _) =>
+        _themeSettings.Changed += SystemChanged;
+        Closed += (_, _) => _themeSettings.Changed -= SystemChanged;
+        // Re-read display preferences after returning from Windows Settings.
+        Activated += (_, args) =>
         {
-            _accessibility.HighContrastChanged -= SystemChanged;
-            _systemUi.AdvancedEffectsEnabledChanged -= SystemChanged;
-            _systemUi.AnimationsEnabledChanged -= SystemChanged;
-            _systemUi.ColorValuesChanged -= SystemChanged;
+            if (!_closed && args.WindowActivationState != WindowActivationState.Deactivated &&
+                (_advancedEffects != _systemUi.AdvancedEffectsEnabled || _animations != _systemUi.AnimationsEnabled))
+                UpdateMaterials();
         };
         UpdateMaterials();
     }
@@ -152,10 +156,12 @@ public sealed partial class MainWindow
     // Keep the original tokens.css distinction between the window, inset content and cards.
     private void UpdateMaterials()
     {
-        bool systemContrast = _accessibility.HighContrast;
+        _animations = _systemUi.AnimationsEnabled;
+        _advancedEffects = _systemUi.AdvancedEffectsEnabled;
+        bool systemContrast = _themeSettings.HighContrast;
         bool contrast = systemContrast || Appearance.HighContrast;
         bool dark = Surface.ActualTheme == ElementTheme.Dark;
-        bool translucent = !contrast && Appearance.Translucent && _systemUi.AdvancedEffectsEnabled;
+        bool translucent = !contrast && Appearance.Translucent && _advancedEffects;
         bool glass = SetBackdrop(translucent);
         Color Tone(uint light, uint night) => Argb(dark ? night : light);
         Color SystemTone(UIElementType type, Color fallback) => systemContrast ? _systemUi.UIElementColor(type) : fallback;

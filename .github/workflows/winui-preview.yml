@@ -1,0 +1,83 @@
+name: WinUI 3 preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [winui3]
+    paths:
+      - 'winui/**'
+      - 'native/winui-core/**'
+      - '.github/workflows/winui-preview.yml'
+      - 'brand.config.json'
+      - 'resources/mihomo-assets.json'
+      - 'src-tauri/src/brand.rs'
+      - 'src-tauri/src/error.rs'
+      - 'src-tauri/src/mihomo.rs'
+      - 'src-tauri/src/yaml_value.rs'
+  pull_request:
+    paths:
+      - 'winui/**'
+      - 'native/winui-core/**'
+      - '.github/workflows/winui-preview.yml'
+      - 'brand.config.json'
+      - 'resources/mihomo-assets.json'
+      - 'src-tauri/src/brand.rs'
+      - 'src-tauri/src/error.rs'
+      - 'src-tauri/src/mihomo.rs'
+      - 'src-tauri/src/yaml_value.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winui-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }} preview
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - name: Preserve repository LF line endings on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/winui-core -> target
+          shared-key: winui-${{ matrix.arch }}
+      - name: Test the native core
+        if: matrix.arch == 'x64'
+        run: cargo test --locked --manifest-path native/winui-core/Cargo.toml
+      - name: Build the unpackaged desktop app
+        run: ./winui/build.ps1 -Architecture ${{ matrix.arch }} -Configuration Release
+      - name: Check preview files
+        run: |
+          foreach ($name in 'Desktop.exe', 'desktop_core.dll') {
+            $file = Get-Item -LiteralPath "./out/winui/${{ matrix.arch }}/$name" -ErrorAction Stop
+            if ($file.Length -eq 0) { throw "Empty preview file: $name" }
+          }
+      - name: Smoke test offline and against the pinned loopback core
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./winui/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winui-preview-${{ matrix.arch }}
+          path: out/winui/${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 14

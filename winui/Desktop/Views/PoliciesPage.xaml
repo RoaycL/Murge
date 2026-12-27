@@ -1,0 +1,87 @@
+<Page
+    x:Class="Client.Views.PoliciesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Page.Resources>
+        <Style x:Key="ListPanelStyle" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12" />
+        </Style>
+        <DataTemplate x:Key="NameTemplate">
+            <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}"
+                       TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+        </DataTemplate>
+    </Page.Resources>
+    <Grid RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="切换节点仅影响当前运行的内核，不会改写配置文件。"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" MaxWidth="340" />
+                <ColumnDefinition Width="3*" />
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource ListPanelStyle}">
+                <Grid RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="GroupHeading" Text="策略组" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="4,2" />
+                    <TextBox Grid.Row="1" x:Name="GroupSearch" PlaceholderText="搜索策略组"
+                             AutomationProperties.Name="搜索策略组" TextChanged="SearchChanged" />
+                    <ListView Grid.Row="2" x:Name="GroupList" ItemTemplate="{StaticResource NameTemplate}"
+                              AutomationProperties.Name="策略组" SelectionMode="Single" SelectionChanged="GroupChanged" />
+                    <TextBlock Grid.Row="2" x:Name="EmptyGroups" Visibility="Collapsed" TextAlignment="Center"
+                               TextWrapping="Wrap" Margin="4,20" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </Grid>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource ListPanelStyle}">
+                <Grid RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="8" Margin="4,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="MemberHeading" Text="节点" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Grid.Column="1" x:Name="GroupType" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                    <TextBox Grid.Row="1" x:Name="MemberSearch" PlaceholderText="搜索节点"
+                             AutomationProperties.Name="搜索节点" TextChanged="SearchChanged" />
+                    <TextBlock Grid.Row="2" x:Name="CurrentMember" Margin="4,0" TextWrapping="Wrap" MaxLines="2"
+                               TextTrimming="CharacterEllipsis" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <ListView Grid.Row="3" x:Name="MemberList" ItemTemplate="{StaticResource NameTemplate}"
+                              AutomationProperties.Name="可用节点" SelectionMode="Single" SelectionChanged="MemberChanged" />
+                    <TextBlock Grid.Row="3" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
+                               TextWrapping="Wrap" Margin="4,20" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Grid Grid.Row="4" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="SelectionHint" VerticalAlignment="Center" Margin="4,0" TextWrapping="Wrap"
+                                   MaxLines="2" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
+                                Content="切换节点" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+        <InfoBar Grid.Row="2" x:Name="SelectionError" Severity="Error" Title="未能确认节点切换" IsOpen="False" />
+    </Grid>
+</Page>

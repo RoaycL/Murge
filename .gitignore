@@ -34,3 +34,9 @@ native/tun-service/*.exe
 # Rust/Tauri build artifacts
 src-tauri/target/
 /src-tauri/gen/
+
+# Native Windows preview
+/native/winui-core/target/
+/winui/**/bin/
+/winui/**/obj/
+/winui/.vs/

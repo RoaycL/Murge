@@ -1,0 +1,92 @@
+<Page
+    x:Class="Client.Views.OverviewPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Page.Resources>
+        <Style x:Key="PanelStyle" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="20,16" />
+        </Style>
+        <Style x:Key="ValueStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="TextAlignment" Value="Right" />
+            <Setter Property="IsTextSelectionEnabled" Value="True" />
+        </Style>
+    </Page.Resources>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="20" Padding="0,0,12,20">
+            <StackPanel Spacing="8">
+                <TextBlock Text="流量与连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <Border Style="{StaticResource PanelStyle}">
+                    <Grid ColumnSpacing="20" RowSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="4">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE898;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                <TextBlock Text="累计上传" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <TextBlock x:Name="UploadValue" Text="—" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE74A;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                <TextBlock Text="累计下载" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <TextBlock x:Name="DownloadValue" Text="—" Style="{ThemeResource TitleTextBlockStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border Grid.Row="1" Grid.ColumnSpan="2" Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <StackPanel Grid.Row="2" Spacing="4">
+                            <TextBlock Text="活动连接" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="ConnectionsValue" Text="—" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                            <TextBlock Text="内存占用" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="MemoryValue" Text="—" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </StackPanel>
+            <StackPanel Spacing="8">
+                <TextBlock Text="内核运行设置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <Border Style="{StaticResource PanelStyle}">
+                    <Grid ColumnSpacing="16" RowSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="内核版本" />
+                        <TextBlock Grid.Column="1" x:Name="VersionValue" Style="{StaticResource ValueStyle}" Text="—" />
+                        <TextBlock Grid.Row="1" Text="出站模式" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" x:Name="ModeValue" Style="{StaticResource ValueStyle}" Text="—" />
+                        <TextBlock Grid.Row="2" Text="TUN 模式" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" x:Name="TunValue" Style="{StaticResource ValueStyle}" Text="—" />
+                        <TextBlock Grid.Row="3" Text="混合端口（HTTP / SOCKS5）" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" x:Name="MixedValue" Style="{StaticResource ValueStyle}" Text="—" />
+                        <TextBlock Grid.Row="4" Text="控制器端口" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ControllerValue" Style="{StaticResource ValueStyle}" Text="—" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

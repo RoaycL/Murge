@@ -1,0 +1,8 @@
+{
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIxM0MxOEYyN0U1QUREMUEKUldRYTNWcCs4aGc4c1VvUmNaR2VUSlNjUU9CNWdFVk9uTTlTVXk5a2ZjMjdRQm5VNVVLYVJ1aVMK",
+  "endpoints": [],
+  "requireSignedVersion": true,
+  "windows": {
+    "installMode": "passive"
+  }
+}

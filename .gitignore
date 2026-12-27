@@ -31,6 +31,10 @@ resources/tun-service/*/state/
 # runs (the real packaging path writes resources/tun-service/<arch>/).
 native/tun-service/*.exe
 
-# Rust/Tauri build artifacts
-src-tauri/target/
-/src-tauri/gen/
+# Rust build artifacts
+desktop-core/target/
+
+# Native Windows app
+/winui/**/bin/
+/winui/**/obj/
+/winui/.vs/

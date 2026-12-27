@@ -3,7 +3,7 @@
 // `gate` (first job of the CI workflows) prints `run=true|false`:
 //
 // - A change that only touches the version (package.json, package-lock.json,
-//   src-tauri/Cargo.toml, src-tauri/Cargo.lock) and/or docs is not tested
+//   desktop-core/Cargo.toml, desktop-core/Cargo.lock) and/or docs is not tested
 //   again when the commit it builds on already passed this workflow. That is
 //   the release bump PR and its merge into main.
 // - A push to main whose tree is exactly the tree of the merged pull request's
@@ -15,7 +15,7 @@
 // stays sound: a run is only skipped when the code it would test already
 // passed.
 //
-// `release` (version job of tauri-release.yml) prints `verified=true|false`:
+// `release` (version job of release.yml) prints `verified=true|false`:
 // true when CI and the Windows build passed on the tagged commit, so the
 // release build need not repeat typecheck and the unit tests. It fails when
 // they finished without passing, and prints false (the release then runs the
@@ -28,10 +28,10 @@ import { resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
-export const VERSION_FILES = ['package.json', 'package-lock.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']
+export const VERSION_FILES = ['package.json', 'package-lock.json', 'desktop-core/Cargo.toml', 'desktop-core/Cargo.lock']
 
 /** Release gating: the workflows whose checks the release build would repeat. */
-export const RELEASE_REQUIRED_WORKFLOWS = ['ci.yml', 'tauri-build.yml']
+export const RELEASE_REQUIRED_WORKFLOWS = ['ci.yml', 'winui-build.yml']
 
 /** Docs never reach the build or the tests (brand:check ignores .md files). */
 export function isDocsPath(path) {
@@ -89,8 +89,8 @@ function withoutCargoLockVersion(lock, crate) {
 export function onlyVersionChanged(path, before, after, crate) {
   try {
     if (path.endsWith('.json')) return isDeepStrictEqual(withoutJsonVersion(path, before), withoutJsonVersion(path, after))
-    if (path === 'src-tauri/Cargo.toml') return withoutCargoTomlVersion(before) === withoutCargoTomlVersion(after)
-    if (path === 'src-tauri/Cargo.lock') {
+    if (path === 'desktop-core/Cargo.toml') return withoutCargoTomlVersion(before) === withoutCargoTomlVersion(after)
+    if (path === 'desktop-core/Cargo.lock') {
       if (!crate) return false
       return withoutCargoLockVersion(before, crate) === withoutCargoLockVersion(after, crate)
     }
@@ -180,7 +180,7 @@ async function gate() {
   // pull_request: GITHUB_SHA is the test merge; its first parent is the base tip.
   const base = event === 'pull_request' ? git('rev-parse', `${head}^1`).trim() : payload.before
   if (base && !ZERO_SHA.test(base)) {
-    const crate = cargoPackageName(git('show', `${head}:src-tauri/Cargo.toml`))
+    const crate = cargoPackageName(git('show', `${head}:desktop-core/Cargo.toml`))
     const { versionOnly, reason } = classifyChanges(diffChanges(base, head), crate)
     console.log(`diff ${base.slice(0, 7)}..${head.slice(0, 7)}: ${reason}`)
     if (versionOnly) {

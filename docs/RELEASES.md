@@ -1,26 +1,48 @@
-# 发布
+# Windows 发布
 
-Murge 正式版是 Tauri 版本，发布都在 `main` 分支上打标签。旧的 Electron 版本在 `electron-legacy` 分支，已停止发布（最后一个版本是 v0.9.38）。
+当前源码只构建 WinUI 3 应用。开发分支的构建产物用于验证，已发布的安装包请在 [Releases](https://github.com/RoaycL/Murge/releases) 核对版本和说明。
 
-## 正式版与 Beta
+## 工作流
 
-在 `main` 上打标签，由 `tauri-release.yml` 构建、签名并发布：
+| 入口 | 用途 |
+| --- | --- |
+| `.github/workflows/ci.yml` | 仓库检查及自动化测试 |
+| `.github/workflows/winui-build.yml` | Windows x64 和 ARM64 构建、NSIS 打包及 Windows 验证 |
+| `.github/workflows/release.yml` | 从版本标签生成安装包、签名和发布材料 |
+
+应用版本在 `package.json` 与 `desktop-core/Cargo.toml` 中保持一致，同时更新 `package-lock.json` 和 `desktop-core/Cargo.lock` 中的应用版本。在 `docs/CHANGELOG.md` 写入对应版本的发布说明，从 `main` 的目标提交创建带 `v` 前缀的版本标签。发布前请在目标提交核对 CI 和 Windows 构建结果，另行记录[Windows 实机验收](WINDOWS_ACCEPTANCE.md)中实际完成的项目。
+
+提交到 `main` 的拉取请求使用临时密钥验证签名流程。手动触发 `release.yml` 会调用正式签名流程，但不会创建 Release 或移动更新源。推送版本标签才会执行发布步骤。
+
+## 生成和检查安装包
+
+按 [WinUI 构建说明](../winui/README.md)分别编译和打包 x64、ARM64。每个架构在 `out/winui-setup/<架构>` 下生成 `<产品名>_<版本>_<架构>-setup.exe` 和 `.sha256`。本地打包只生成安装器和校验值。正式更新还要求发布签名。
+
+独立 Rust 命令行工具 `tools/release-signer` 负责安装包签名。`scripts/release-assets.mjs` 调用它，核验两种架构的安装器并生成 `.sig`、`latest.json` 与 `SHA256SUMS.txt`。在仓库根目录可以用临时密钥演练这一步。请先构建两个架构，再将两个安装器复制到同一个全新目录。
+
+```powershell
+$version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+$stage = New-Item -ItemType Directory -Path "out/signing-test-$version"
+Copy-Item out/winui-setup/x64/*-setup.exe,out/winui-setup/arm64/*-setup.exe -Destination $stage
+cargo build --locked --release --manifest-path tools/release-signer/Cargo.toml
+node scripts/release-assets.mjs --version $version --tag "v$version" --dir $stage.FullName --dry-run
+```
+
+演练使用一次性密钥，不读取正式签名密钥。演练文件仅用于核对流程，不能发布到正式或 Beta 更新源。发布工作流使用与 `desktop-core/updater.json` 中公钥匹配的发布密钥。应用更新签名与 Windows Authenticode 是不同的机制。
+
+## 更新渠道
 
 | 标签 | GitHub Release | 更新源 |
 | --- | --- | --- |
-| `vX.Y.Z`（正式版） | 普通 Release，标为 latest | `update-stable`；`update-beta`（除非那里已有更新的 Beta）；`channel-experimental`（给 0.9.37 及更早的 Tauri 版本） |
-| `vX.Y.Z-beta.N`（Beta） | 预发布 | 只更新 `update-beta` |
+| `vX.Y.Z` | 正式版 | `update-stable`，以及尚无更高版本的 `update-beta` |
+| `vX.Y.Z-beta.N` | 预发布 | `update-beta` |
 
-- 应用里“包括 Beta 版本”关闭时只看 `update-stable`，打开时看 `update-beta`。只会升级到更高版本：从 Beta 关掉开关后，要等下一个更高的正式版。
-- `package.json` 与 `src-tauri/Cargo.toml` 的版本必须一致，且只能是 `X.Y.Z` 或 `X.Y.Z-beta.N`。
-- 更新源是固定的预发布（`update-stable` / `update-beta`），里面只有签名的 `latest.json`，不要从那里下载。哪些更新源会移动由 `scripts/release-feeds.mjs` 决定。
-- `channel-stable` 是已退役的 Electron 更新源，停在最后一个 Electron 过渡版 v0.9.38，过渡版再把用户升级到 `update-stable` 上的 Tauri 正式版。
-- 第一次发布前先手动运行一次 `tauri-release.yml`（workflow_dispatch）做干跑；第一次发 Beta 前同样干跑一次，确认安装包名带 `-beta.N`。
+`desktop-core/src/updates.rs` 和 `desktop-core/src/updates/native.rs` 实现 Rust 原生更新。安装版在「更多 → 关于」中选择是否包括 Beta 版本。客户端检查版本顺序、安装包签名以及签名绑定的版本与文件名。关闭 Beta 后，只有高于当前版本的正式版才会触发升级。
 
-## CI 不重复跑
+`scripts/release-feeds.mjs` 决定哪些固定更新源需要更新，包括旧客户端兼容渠道。下载应用时请选择明确版本的 Release。固定更新源中的 `latest.json` 供客户端读取。
 
-`scripts/ci-gate.mjs` 让 CI 不把同一份代码测两遍：
+## 历史版本与回退
 
-- 只改了版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 里的应用版本）和/或文档的改动，如果它所基于的提交已经通过，就跳过 CI。版本号 PR 和它合并进 `main` 时都不再重跑。
-- PR 合并进 `main` 后，如果合并结果和 PR 最后测过的代码完全一样（分支已包含最新 `main`），就不再重跑。
-- 打标签发布时，如果 `CI` 和 `Tauri Windows build` 已在这个提交上通过，发布构建不再重复跑 typecheck 和单元测试（Windows 单元测试已移到 `Tauri Windows build` 的 x64 任务里）；它们失败过则拒绝发布；没跑完（最多等 10 分钟）就由发布构建自己测。
+旧版界面源码保存在 [tauri-legacy](https://github.com/RoaycL/Murge/tree/tauri-legacy)（`04c6b86`）。更早的 Electron 代码保存在 [electron-legacy](https://github.com/RoaycL/Murge/tree/electron-legacy)，最后一个版本为 v0.9.38。各版本记录见[更新日志](CHANGELOG.md)。
+
+切换前先[导出并保留升级前的备份](CONFIG_BACKUP.md)。需要回到旧版时，从托盘退出应用，**完整卸载新版后安装 [v1.2.1](https://github.com/RoaycL/Murge/releases/tag/v1.2.1)**。不要覆盖降级。

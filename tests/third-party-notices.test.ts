@@ -9,13 +9,8 @@ const licensesDir = join(root, 'resources', 'licenses')
 
 // Every package the notices promise to retain, with the bundled license file.
 const EXPECTED_LICENSES = [
-  'vue.txt',
-  'vue-router.txt',
-  'pinia.txt',
-  'zod.txt',
-  'yaml.txt',
-  'lucide-vue-next.txt',
-  'tauri-apps-api.txt',
+  'windows-app-sdk.txt',
+  'windows-app-sdk-notice.txt',
   'rust-crates.txt',
   'go-winio.txt',
   'go-x-sys.txt',

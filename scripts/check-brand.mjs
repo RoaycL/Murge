@@ -93,18 +93,16 @@ if (violations.length) {
 }
 
 const forbidden = [brand.productName, brand.shortName]
-// tauri.conf.json is static JSON the Tauri bundler reads directly, so it must
-// spell the product name and window title out; keep it in step with brand.config.json.
-const allowed = new Set(['brand.config.json', 'README.md', 'BRANDING.md', 'tauri.conf.json'])
+const allowed = new Set(['brand.config.json', 'README.md', 'BRANDING.md'])
 const scanViolations = []
 
 async function walk(directory) {
   for (const entry of await readdir(directory)) {
-    if (['node_modules', '.git', 'dist', 'out'].includes(entry)) continue
+    if (['node_modules', '.git', 'dist', 'out', 'target', 'obj', 'gen'].includes(entry)) continue
     const path = join(directory, entry)
     const info = await stat(path)
     if (info.isDirectory()) await walk(path)
-    else if (!allowed.has(entry) && /\.(ts|vue|css|json|mjs|yaml|yml)$/.test(entry)) {
+    else if (!allowed.has(entry) && /\.(ts|json|mjs|yaml|yml)$/.test(entry)) {
       const content = await readFile(path, 'utf8')
       for (const value of forbidden) {
         if (value && content.includes(value)) scanViolations.push(`${path}: contains ${value}`)

@@ -1,0 +1,199 @@
+#Requires -Version 7.4
+param([string] $EvidenceDirectory, [switch] $HostOnly, [string] $DesktopPath)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$root = Split-Path -Parent $PSScriptRoot
+$brand = Get-Content -LiteralPath (Join-Path $root 'brand.config.json') -Raw | ConvertFrom-Json
+$desktop = if ($DesktopPath) { $DesktopPath } else { Join-Path $root "out/winui/x64/$($brand.executableName).exe" }
+
+function Stop-SmokeProcess([Diagnostics.Process]$Process) {
+    try {
+        if (-not $Process.HasExited) {
+            $Process.Kill($true)
+            if (-not $Process.WaitForExit(5000)) { throw "Could not stop test PID $($Process.Id)" }
+        }
+    } finally {
+        $Process.Dispose()
+    }
+}
+
+function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
+    Write-Host "Running $($brand.executableName).exe $Mode"
+    $resultFile = Join-Path $DataDir 'smoke-result.txt'
+    $app = Start-Process -FilePath $desktop -WorkingDirectory (Split-Path -Parent $desktop) -ArgumentList $Mode -PassThru -Environment @{
+        APPDATA = $DataDir
+        DESKTOP_SMOKE_RESULT = $resultFile
+    }
+    try {
+        if (-not $app.WaitForExit(150000)) {
+            $lastStep = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'before startup' }
+            throw "$Mode timed out during $($lastStep -replace '[a-f0-9]{64}', '[redacted]')"
+        }
+        $result = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'Missing smoke result' }
+        if ($app.ExitCode -ne 0 -or $result -cne 'ok') {
+            $reason = $result -replace '[a-f0-9]{64}', '[redacted]'
+            Write-Host $reason
+            if ($env:GITHUB_ACTIONS -eq 'true') {
+                Get-ChildItem (Split-Path -Parent $desktop) -Recurse -Include *.pri, *.xbf, Microsoft.UI.Xaml.dll |
+                    ForEach-Object { Write-Host $_.FullName $_.Length }
+                Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=$app.StartTime; Level=2 } -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Message -like "*$($brand.executableName).exe*" } |
+                    ForEach-Object { Write-Host ($_.Message -replace '[a-f0-9]{64}', '[redacted]') }
+            }
+            throw ("{0} failed (exit 0x{1:X8})" -f $Mode, $app.ExitCode)
+        }
+    } finally {
+        Stop-SmokeProcess $app
+    }
+}
+
+function Get-PinnedCore([string]$Directory) {
+    $manifest = Get-Content -LiteralPath (Join-Path $root 'resources/mihomo-assets.json') -Raw | ConvertFrom-Json
+    $assets = @($manifest.assets | Where-Object { $_.platform -eq 'win32' -and $_.arch -eq 'x64' -and $_.kind -eq 'zip' })
+    if ($assets.Count -ne 1) { throw 'Expected one pinned Windows x64 mihomo ZIP' }
+    $asset = $assets[0]
+    $archive = Join-Path $Directory 'core.zip'
+    $exe = Join-Path $Directory 'mihomo.exe'
+    Write-Host "Fetching pinned $($asset.filename)"
+    try {
+        Invoke-WebRequest -Uri "$($manifest.releaseBase)/$($asset.filename)" -OutFile $archive -TimeoutSec 120 -MaximumRetryCount 2 -RetryIntervalSec 2
+    } catch {
+        throw "Pinned mihomo archive unavailable ($($asset.filename)): $($_.Exception.Message)"
+    }
+    if ((Get-Item -LiteralPath $archive).Length -ne $asset.size -or
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $asset.sha256) {
+        throw "Pinned mihomo archive failed size or SHA-256 verification: $($asset.filename)"
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $entry = $zip.GetEntry($asset.innerName)
+        if (-not $entry) { throw "Missing pinned executable: $($asset.innerName)" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $exe)
+    } finally {
+        $zip.Dispose()
+    }
+    return $exe
+}
+
+function Wait-Controller([Diagnostics.Process]$Core, [int]$Port, [string]$Secret) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($Core.HasExited) { throw "mihomo exited during startup with code $($Core.ExitCode)" }
+        try {
+            $version = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/version" -Headers @{ Authorization = "Bearer $Secret" } `
+                -NoProxy -MaximumRedirection 0 -ConnectionTimeoutSeconds 1 -OperationTimeoutSeconds 2
+            if ($version.version) { return }
+        } catch {
+            # The controller may still be binding. Keep request details out of the log.
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'The authenticated loopback controller did not become ready'
+}
+
+$work = [IO.Directory]::CreateTempSubdirectory('winui smoke ')
+$core = $null
+try {
+    if ($HostOnly) {
+        if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Installed-service smoke requires a disposable GitHub-hosted Windows runner'
+        }
+        $data = $work.CreateSubdirectory('host')
+        Invoke-DesktopSmoke '--smoke-host' $data.FullName
+        $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom)$' })
+        if ($pages.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
+        foreach ($theme in @('', '-dark')) {
+            foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom",
+                "policies${theme}-drawer", "policies-compact${theme}-drawer")) {
+                if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
+            }
+        }
+        if ($EvidenceDirectory) {
+            [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
+            $shots | Copy-Item -Destination $EvidenceDirectory
+        }
+        return
+    }
+    Invoke-DesktopSmoke '--smoke-test' ($work.CreateSubdirectory('empty').FullName)
+
+    $exe = Get-PinnedCore $work.FullName
+    $data = $work.CreateSubdirectory('live')
+    $brand = Get-Content -LiteralPath (Join-Path $root 'brand.config.json') -Raw | ConvertFrom-Json
+    $settingsDir = $data.CreateSubdirectory($brand.appId)
+    $secret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+
+    # Reserve both ephemeral ports together so they cannot be the same.
+    $controller = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $mixed = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try {
+        $controller.Start()
+        $mixed.Start()
+        $port = $controller.LocalEndpoint.Port
+        $mixedPort = $mixed.LocalEndpoint.Port
+        @{ controllerPort = $port; controllerSecret = $secret } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $settingsDir.FullName 'core-settings.json') -Encoding utf8NoBOM
+        @"
+external-controller: 127.0.0.1:$port
+secret: "$secret"
+mixed-port: $mixedPort
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: silent
+geo-auto-update: false
+tun: { enable: false }
+dns: { enable: false }
+proxy-groups:
+  - name: Smoke
+    type: select
+    proxies: [DIRECT, REJECT]
+rules:
+  - DOMAIN,example.test,Smoke
+  - IP-CIDR,127.0.0.1/32,Smoke,no-resolve
+  - MATCH,REJECT
+"@ | Set-Content -LiteralPath (Join-Path $work.FullName 'config.yaml') -Encoding utf8NoBOM
+    } finally {
+        $controller.Stop()
+        $mixed.Stop()
+    }
+
+    $core = Start-Process -FilePath $exe -WorkingDirectory $work.FullName -ArgumentList '-d . -f config.yaml' `
+        -Environment @{ APPDATA = $data.FullName } -PassThru
+    Wait-Controller $core $port $secret
+    # Keep an actual CONNECT tunnel alive while the UI reads the controller.
+    # Both ends and the proxy are on loopback. No external traffic is needed.
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $client = [Net.Sockets.TcpClient]::new()
+    $peer = $null
+    try {
+        $listener.Start()
+        $target = "127.0.0.1:$($listener.LocalEndpoint.Port)"
+        $accepted = $listener.AcceptTcpClientAsync()
+        $client.Connect([Net.IPAddress]::Loopback, $mixedPort)
+        $request = [Text.Encoding]::ASCII.GetBytes("CONNECT $target HTTP/1.1`r`nHost: $target`r`n`r`nprobe")
+        $client.GetStream().Write($request, 0, $request.Length)
+        if (-not $accepted.Wait(8000)) { throw 'Loopback tunnel was not established' }
+        $peer = $accepted.Result
+        Invoke-DesktopSmoke '--smoke-live' $data.FullName
+    } finally {
+        if ($peer) { $peer.Dispose() }
+        $client.Dispose()
+        $listener.Stop()
+    }
+    if ($core.HasExited) { throw "mihomo exited during the smoke test with code $($core.ExitCode)" }
+    if ($EvidenceDirectory) {
+        [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
+        foreach ($page in 'overview', 'connections', 'policies', 'rules') {
+            Copy-Item -LiteralPath (Join-Path $data.FullName "$page.png") -Destination $EvidenceDirectory
+        }
+    }
+} finally {
+    try {
+        if ($core) { Stop-SmokeProcess $core }
+    } finally {
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force
+    }
+}

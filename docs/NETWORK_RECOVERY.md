@@ -25,19 +25,22 @@ Murge 会改动两处系统网络状态：**系统代理**（当前用户的 Int
 Murge 崩溃后，核心服务里的 mihomo 可能仍在运行，所有流量继续经过 TUN。先按上面的方法重新打开 Murge 并关闭 TUN。如果 Murge 打不开，可以在**管理员** PowerShell 中停止核心服务，服务停止时会结束它启动的 mihomo 并关闭 IPv4 转发：
 
 ```powershell
-Get-Service ProxyDesktopTun_* | Stop-Service
+$template = Get-Content -Raw "$env:ProgramFiles\Murge\resources\tun-service\service-template.json" | ConvertFrom-Json
+$service = $template.serviceName
+if ($service -cnotmatch '^ProxyDesktopTun_[0-9a-f]{16}$') { throw '无法确认核心服务名称' }
+Stop-Service -Name $service
 ```
 
-核心服务下次开机时会自动启动。想立即再用 TUN，在管理员 PowerShell 中运行 `Get-Service ProxyDesktopTun_* | Start-Service`。
+如果安装目录不同，请替换模板路径。读不到模板或无法确认服务名时请停止操作。需要重新启用服务时，在同一管理员 PowerShell 会话中运行 `Start-Service -Name $service`。
 
 ## 卸载之后网络异常
 
-卸载程序会先还原 Murge 接管的系统代理，再移除核心服务。如果卸载后仍有残留代理设置，请不要猜测或清除由公司或组织下发的代理 / PAC 配置：重新安装同一版本，运行上面的还原命令，再正常卸载。只要卸载时没有勾选删除应用数据，配置与代理备份目录都会保留，还原依然可行。
+卸载程序会先还原 Murge 接管的系统代理，再移除核心服务。如果卸载后仍有残留代理设置，请不要猜测或清除由公司或组织下发的代理 / PAC 配置：重新安装同一版本，运行上面的还原命令，再正常卸载。排查期间请保留用户配置目录和代理备份。
 
 ## 反馈问题时请附上
 
 - Murge 版本号，以及问题发生时开启的是系统代理、TUN 还是两者都开。
-- 「更多 → 日志 → 运行诊断」导出的诊断报告。它不包含配置、订阅地址、控制器密钥或访问记录。
-- 手动修改前，`HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 下 `ProxyEnable`、`ProxyServer`、`ProxyOverride` 三个值。
+- 「更多 → 日志 → 问题排查 → 导出诊断」导出的诊断报告。它不包含配置、订阅地址、控制器密钥或访问记录。
+- 手动修改前，在本机核对系统代理是否启用、是否指向本机端口。反馈时只描述结果，不要提交代理地址和例外列表原文。
 
 请不要公开配置文件 YAML、订阅地址、控制器密钥或原始日志。

@@ -1,0 +1,228 @@
+name: Release
+
+# Tag main to publish a signed release:
+#
+# - `vX.Y.Z` is a 正式版: a normal GitHub release (the repository's
+#   latest), announced on the `update-stable` feed, on `update-beta` unless a
+#   newer Beta is there, and on the retired `channel-experimental` feed that
+#   Tauri builds up to 0.9.37 still follow.
+# - `vX.Y.Z-beta.N` is a Beta: a GitHub pre-release announced on
+#   `update-beta` only ("包括 Beta 版本" in the app).
+#
+# Each feed is a fixed pre-release holding the signed manifest `latest.json`
+# (scripts/release-feeds.mjs decides which feeds move). The retired Electron
+# build lives on the `electron-legacy` branch; its last release (v0.9.38)
+# holds `channel-stable` and moves its users to `update-stable`.
+#
+# workflow_dispatch builds, signs and verifies everything with the real key
+# without publishing (a dry run before tagging).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'push' && 'publish' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signing-dry-run:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release --manifest-path tools/release-signer/Cargo.toml
+      - name: Sign both platforms and reject an untrusted key
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/signing"
+          mkdir -p "$work"
+          product=$(node -p "require('./brand.config.json').productName")
+          version=$(node -p "require('./package.json').version")
+          for arch in x64 arm64; do
+            { printf MZ; head -c 4096 /dev/urandom; } > "$work/${product}_${version}_${arch}-setup.exe"
+          done
+          node scripts/release-assets.mjs --version "$version" --tag "v$version" --dir "$work" --dry-run
+          if node scripts/updater-manifest.mjs --version "$version" --x64 "$work/${product}_${version}_x64-setup.exe" --arm64 "$work/${product}_${version}_arm64-setup.exe" --out "$work/pinned.json"; then
+            echo "Unexpectedly accepted a throwaway key"; exit 1
+          fi
+
+  version:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      product: ${{ steps.check.outputs.product }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag, package.json and Cargo versions must agree
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop-core/Cargo.toml | head -n 1)
+          if [ "$cargo_version" != "$version" ]; then
+            echo "desktop-core/Cargo.toml version $cargo_version != package.json $version"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match v$version"; exit 1
+          fi
+          # 正式版 x.y.z or Beta x.y.z-beta.N; anything else is refused.
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$'; then
+            echo "version $version is neither x.y.z nor x.y.z-beta.N"; exit 1
+          fi
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "product=$(node -p "require('./brand.config.json').productName")" >> "$GITHUB_OUTPUT"
+      - name: Check previous CI results for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-gate.mjs release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --include=dev
+      - run: npm run license:check
+      - run: npm run brand:check
+      - run: npm test
+
+  build:
+    needs: version
+    uses: ./.github/workflows/winui-build.yml
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --include=dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release --manifest-path tools/release-signer/Cargo.toml
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: winui-setup-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      # The same notes go into the release and into latest.json, where the
+      # update dialog shows them. Dry runs (no tag yet) carry none.
+      - name: Generate release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # This version's section of docs/CHANGELOG.md.
+            node scripts/generate-release-notes.mjs
+            cp dist/RELEASE_NOTES.md "$RUNNER_TEMP/notes.md"
+          else
+            : > "$RUNNER_TEMP/notes.md"
+          fi
+      - name: Sign installers and write latest.json + SHA256SUMS.txt
+        env:
+          MURGE_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MURGE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          node scripts/release-assets.mjs
+          --version "${{ needs.version.outputs.version }}"
+          --tag "${{ needs.version.outputs.tag }}"
+          --dir "$RUNNER_TEMP/release"
+          --notes-file "$RUNNER_TEMP/notes.md"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winui-release-signed-${{ needs.version.outputs.version }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish the GitHub release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRODUCT: ${{ needs.version.outputs.product }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Refusing to overwrite the existing release $TAG"; exit 1
+          fi
+          if [ "$PRERELEASE" = true ]; then
+            kind=(--prerelease --latest=false --title "$PRODUCT $VERSION Beta")
+          else
+            kind=(--latest --title "$PRODUCT $VERSION")
+          fi
+          cd "$RUNNER_TEMP/release"
+          gh release create "$TAG" \
+            "${PRODUCT}_${VERSION}_x64-setup.exe" "${PRODUCT}_${VERSION}_x64-setup.exe.sig" \
+            "${PRODUCT}_${VERSION}_arm64-setup.exe" "${PRODUCT}_${VERSION}_arm64-setup.exe.sig" \
+            latest.json SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Point the update feeds at this release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ensure_feed() {
+            if ! gh release view "$1" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              gh release create "$1" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --prerelease --latest=false --title "Update feed: $1" \
+                --notes 'Maintained by the release workflow: latest.json here is the signed manifest the in-app updater follows. Do not download from this release.'
+            fi
+          }
+          read_feed() {
+            local feed="$1" dest="$RUNNER_TEMP/$1"
+            mkdir -p "$dest"
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$feed" > "$dest/release.json" 2>"$dest/error"; then
+              gh release download "$feed" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir "$dest" --clobber
+            elif ! grep -q 'HTTP 404' "$dest/error"; then
+              cat "$dest/error" >&2; return 1
+            fi
+          }
+          read_feed update-beta
+          beta_version=''
+          if test -f "$RUNNER_TEMP/update-beta/latest.json"; then
+            beta_version=$(node -p "require('$RUNNER_TEMP/update-beta/latest.json').version")
+          fi
+          feeds=$(node scripts/release-feeds.mjs --version "$VERSION" --beta-feed-version "$beta_version")
+          for feed in $feeds; do
+            if test "$feed" != update-beta; then read_feed "$feed"; fi
+            if test -f "$RUNNER_TEMP/$feed/latest.json"; then
+              node scripts/updater-manifest.mjs --check-feed "$RUNNER_TEMP/$feed/latest.json" --version "$VERSION"
+            fi
+          done
+          for feed in $feeds; do
+            ensure_feed "$feed"
+            gh release upload "$feed" "$RUNNER_TEMP/release/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
+            echo "moved $feed to $VERSION"
+          done

@@ -88,7 +88,7 @@
 ## 4. 根证书（CA）
 
 - 生成：首次在「解密」页点「生成证书」。
-- 存储：证书（公开）存 `app-data/mitm/ca.crt`；私钥存 Windows 凭据管理器（`keyring`，现有依赖）。凭据管理器不可用时退回 `app-data/mitm/ca.key`（仅当前用户可读）。私钥永不发往渲染进程。
+- 存储：证书（公开）存 `app-data/mitm/ca.crt`；私钥存 Windows 凭据管理器（`keyring`，现有依赖）。凭据管理器不可用时退回 `app-data/mitm/ca.key`（仅当前用户可读）。私钥由后端保管，不传入 WinUI 页面。
 - 信任：默认装到**当前用户**的「受信任的根证书颁发机构」（`certutil -user -addstore Root`），不需要 UAC，Windows 会弹出一次确认框，用户必须点「是」。不装到本机（LocalMachine）存储，避免影响其它用户、也不需要提权。Firefox 需开启 `security.enterprise_roots.enabled`（页面提示）。
 - 状态：通过证书指纹在当前用户 Root 存储中查询（`certutil -user -verifystore Root <thumbprint>`）。
 - 移除：「移除信任」从存储中删除；「重新生成」先删旧信任再换新证书；「删除证书」同时删私钥。

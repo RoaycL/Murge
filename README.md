@@ -9,7 +9,9 @@
 
 </div>
 
-Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，专注于提供简洁、高效的代理管理体验。
+Murge 是一款 Windows 桌面客户端，用于管理 Mihomo 配置、代理策略和网络连接。当前源码只构建 WinUI 3 原生界面，已发布安装包的界面和功能请以对应版本的发布说明为准。
+
+[下载与版本切换](#下载与版本切换) · [配置备份](docs/CONFIG_BACKUP.md) · [网络恢复](docs/NETWORK_RECOVERY.md) · [Windows 构建与验证](winui/README.md)
 
 ## 项目近况与反馈
 
@@ -19,9 +21,9 @@ Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，
 
 欢迎加入 [Telegram 交流群](https://t.me/murgeapp)，分享使用体验、交流配置和讨论新功能。Bug 与功能请求建议同时提交 Issues，方便跟踪处理进度。
 
-## 宣传视频
+## 旧版演示
 
-点击下图观看约 40 秒的功能演示。
+以下视频和截图来自旧版 Tauri 界面，供了解功能流程。WinUI 的页面布局、菜单和外观设置已有调整。点击下图观看约 40 秒的演示。
 
 <a href="docs/media/murge-promo.mp4">
 <picture>
@@ -30,7 +32,7 @@ Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，
 </picture>
 </a>
 
-## 界面预览
+## 旧版界面截图
 
 ### 活动
 
@@ -91,7 +93,7 @@ Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，
 ### 代理与网络
 
 - **系统代理** — 一键接管 / 还原 Windows 系统代理，记住接管前的设置，可选代理守护防止被其他软件改掉
-- **TUN 模式** — 由独立的 Windows 核心服务创建虚拟网卡，不认系统代理的程序也能走代理；可选自动屏蔽 QUIC
+- **TUN 模式** — 由独立的 Windows 核心服务创建虚拟网卡，让不使用系统代理的程序也能走代理
 - **网关模式** — 开启后自动打开 IPv4 转发，把局域网设备的网关指向本机即可接管；「设备」页查看这些设备和它们的流量
 - **局域网代理** — 向局域网提供 HTTP / SOCKS5 代理端口
 - **DNS 与嗅探覆写** — 在不改订阅的前提下覆盖 DNS 和域名嗅探设置
@@ -105,14 +107,14 @@ Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，
 ### 配置与订阅
 
 - **订阅管理** — 多订阅配置，自动更新与切换
-- **覆写** — 在订阅之上叠加规则和设置，保存前预览，可撤销；可从活动进程或连接目标直接生成分流规则
+- **覆写** — 在订阅之上叠加规则和设置，保存前预览，可撤销；可从活动进程直接生成分流规则
 - **外部资源** — 统一查看并更新代理集合、规则集合、模块、脚本与地理数据库
 - **Sub-Store** — 内置 Sub-Store，管理与转换订阅
 - **配置备份** — 密码加密导出配置、订阅和 Sub-Store 数据，可上传到 HTTPS WebDAV；恢复前预览并检查版本兼容性
 
 ### 观察与诊断
 
-- **活动与连接** — 延迟、实时速率、活动 / 已关闭连接、命中规则与策略链，已解密的连接会单独标出
+- **活动与连接** — 延迟、实时速率、活动 / 已关闭连接、命中规则与策略链，可从连接详情直接添加本地规则
 - **进程与流量历史** — 按应用查看连接数和流量，按小时记录应用流量排行
 - **策略组** — 可视化节点管理，延迟测试，手动选择、自动测速、故障转移
 - **日志与诊断报告** — 筛选并导出脱敏日志；诊断报告包含启动耗时、服务状态和端口归属，不含配置与订阅密钥
@@ -121,46 +123,43 @@ Murge 是一款基于 Tauri + Vue 3 构建的现代化 Mihomo 图形客户端，
 
 - **签名自动更新** — 更新包必须带有发布密钥的签名，GitHub 镜像只负责传输；可选「包括 Beta 版本」提前体验新功能
 - **开机自启与静默启动**，关闭窗口后可留在托盘
-- **外观** — 浅色 / 深色 / 跟随系统，毛玻璃窗口
+- **外观** — 浅色、深色、跟随系统，支持磨砂背景、强调色、字号与侧边栏布局
+- **界面语言** — 在「更多 → 通用 → 语言」选择跟随系统、简体中文或 English，保存偏好设置后切换
 
-## 下载
+## 下载与版本切换
 
-前往 [Releases](https://github.com/RoaycL/Murge/releases) 页面下载最新版本（正式版标为 Latest，Beta 为预发布版本）。
+前往 [Releases](https://github.com/RoaycL/Murge/releases) 选择版本，再按 Windows 系统架构下载 x64 或 ARM64 安装包。正式版标为 Latest，Beta 标为预发布版本。WinUI 构建要求 Windows 10 版本 2004（内部版本 19041）或更高版本，包括 Windows 11。安装包自带运行库，主窗口不需要 WebView2。
 
-目前支持 Windows 10 / 11 的 x64 与 arm64。安装包会在需要时自动安装 Microsoft Edge WebView2 运行时。
+**切换版本前先[导出加密备份](docs/CONFIG_BACKUP.md)，保留升级前的备份和口令。** 两版共用程序目录、核心服务和用户配置。切换前请从托盘退出应用。旧版自定义 CSS 会保留，WinUI 使用[原生外观设置](docs/CUSTOM_STYLE.md)。
 
-> **macOS 用户**：Murge 不提供 macOS 版本。如需 macOS 客户端，请使用 [Surge](https://nssurge.com) 
+新版沿用原来的配置、规则、字号、强调色和窗口大小。原来存放在网页本地存储中的主题、侧栏顺序和活动页布局，需要在新版首次使用时重新设置。
 
-网络异常时的恢复方法见 [网络恢复](docs/NETWORK_RECOVERY.md)。
+如需回到旧版，请先从 Windows「已安装的应用」完整卸载新版，再安装 [v1.2.1](https://github.com/RoaycL/Murge/releases/tag/v1.2.1)。不要直接覆盖降级。若旧版无法读取新版导出的备份，请使用升级前保留的备份。旧界面源码保存在 [tauri-legacy](https://github.com/RoaycL/Murge/tree/tauri-legacy)。
+
+目前不提供 macOS 版本。如需 macOS 客户端，可使用 [Surge](https://nssurge.com)。
 
 ## 技术栈
 
-- **界面**：Vue 3 + TypeScript + Vite
-- **桌面端**：Tauri 2（Rust），HTTPS 解密与重写引擎同样由 Rust 实现
-- **核心服务**：Go 编写的 Windows 服务，负责以系统权限运行内核和 TUN
-- **内核**：[Mihomo](https://github.com/MetaCubeX/mihomo)（Clash Meta）
+- **界面** 使用 WinUI 3、C# 和 .NET 10，源码位于 `winui/Desktop`。
+- **桌面后端** 由 Rust 实现，主程序在同一进程加载 `desktop_core.dll`。配置、托盘和应用更新由 `desktop-core` 管理。
+- **核心服务** 位于 `native/tun-service`，由 Go 编写，负责以系统权限运行 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 TUN。
 
 ## 开发
 
-需要 Node.js（20.19+ 或 22.12+）、Rust 稳定版和 Go 1.25。
+在 Windows 上准备 PowerShell 7.4+、Node.js 22.12 或更高版本、Go 1.25、Rust stable（MSVC 目标）、.NET 10 SDK、Visual Studio C++ 桌面构建工具和 Windows SDK。打包还需独立安装 NSIS。以下命令在仓库根目录运行。
 
-```bash
-# 安装依赖
-npm install
-
-# 启动开发版
-npm run tauri:dev
-
-# 运行测试
-npm test                      # 界面与脚本
-(cd src-tauri && cargo test)  # Rust
-npm run tun-service:test      # 核心服务
-
-# 打包 Windows 安装包（x64 + arm64）
-npm run package:tauri
+```powershell
+npm ci
+npm run kernel:prepare
+npm run tun-service:build
+npm test
+./winui/build.ps1 -Architecture x64
+node winui/package.mjs x64
 ```
 
-发布流程见 [docs/RELEASES.md](docs/RELEASES.md)，HTTPS 解密与重写的设计见 [docs/MITM_REWRITE.md](docs/MITM_REWRITE.md)。
+安装器和校验文件位于 `out/winui-setup/x64`。ARM64 构建请将最后两条命令的架构都改为 `arm64`。具体工具链、Rust 测试和隔离验证步骤见 [Windows 构建说明](winui/README.md)。
+
+另见 [发布流程](docs/RELEASES.md)、[多语言维护](docs/I18N.md)、[Windows 验收](docs/WINDOWS_ACCEPTANCE.md) 和 [HTTPS 解密与重写设计](docs/MITM_REWRITE.md)。
 
 ## 许可证
 

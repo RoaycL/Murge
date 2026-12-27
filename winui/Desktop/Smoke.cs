@@ -1,0 +1,749 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+using Origin = Client.Views.LocalRulesPage.Origin;
+using RuntimeSources = Client.Views.LocalRulesPage.RuntimeSources;
+
+namespace Client;
+
+public sealed partial class MainWindow
+{
+    private static void CheckSavedWindow()
+    {
+        var root = Directory.CreateTempSubdirectory("window-state-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "window-state.json");
+            File.WriteAllText(path, """{"width":1024,"height":704,"maximized":true}""");
+            var saved = SavedWindow.Read(root.FullName);
+            var restored = saved.Capture(new(1536, 1056), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Restored);
+            var maximized = restored.Capture(new(3840, 2160), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Maximized);
+            var minimized = maximized.Capture(new(0, 0), 144, Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
+            if (saved != new SavedWindow(1024, 704, true) || restored != new SavedWindow(1024, 704) ||
+                maximized != saved || minimized != saved)
+                throw new InvalidOperationException("DPI scaling or minimize/maximize lost the previous restored size.");
+            restored.Write(root.FullName);
+            if (SavedWindow.Read(root.FullName) != restored)
+                throw new InvalidOperationException("Restored window size was not persisted.");
+            File.WriteAllText(path, """{"width":-1,"height":2147483647}""");
+            if (SavedWindow.Read(root.FullName) != new SavedWindow())
+                throw new InvalidOperationException("An invalid window size should fall back to the default.");
+        }
+        finally { root.Delete(true); }
+    }
+
+    private async Task SmokeTestAsync(bool live)
+    {
+        try
+        {
+            if (!live) CheckSavedWindow();
+            Smoke.Record("Reading product name");
+            Title = Core.ProductName();
+            foreach (var id in new[] { "overview", "connections", "policies", "rules" })
+            {
+                Smoke.Record($"Loading {id}");
+                var page = ShowPage(id);
+                try
+                {
+                    await page.RefreshAsync(CancellationToken.None);
+                    if (!live) throw new InvalidOperationException("An empty profile must report missing settings.");
+                }
+                catch (CoreException error) when (!live && error.Code == "NOT_FOUND")
+                {
+                    Report(error);
+                }
+                if (live) CheckFixture((Page)page);
+                await Task.Yield();
+                Surface.UpdateLayout();
+                if (live)
+                {
+                    Smoke.Record($"Rendering {id}");
+                    await CaptureAsync(Smoke.ScreenshotPath(id));
+                }
+            }
+            Smoke.Record("ok");
+        }
+        catch (Exception error)
+        {
+            Environment.ExitCode = 1;
+            Smoke.Record(error.ToString());
+        }
+        finally
+        {
+            Close();
+        }
+    }
+
+    private async Task HostTestAsync()
+    {
+        string stage = "kernel startup";
+        try
+        {
+            Reload.IsEnabled = true;
+            Progress.IsActive = false;
+            Smoke.Record(stage);
+            var status = await Ui.Call("kernel:get-status");
+            for (int i = 0; i < 80 && status.Str("phase") != "running"; ++i)
+            {
+                await Task.Delay(500);
+                status = await Ui.Call("kernel:get-status");
+                if (i == 30 && status.Str("phase") is "stopped" or "failed")
+                    status = await Ui.Call("kernel:start");
+            }
+            if (status.Str("phase") != "running")
+                throw new InvalidOperationException($"Kernel {status.Str("phase")}: {status.Str("lastError")}");
+            stage = "import and activate a local configuration";
+            Smoke.Record(stage);
+            await Ui.Call("profiles:import", new
+            {
+                name = "WinUI",
+                source = new { type = "manual" }, activate = true,
+                document = """
+                    mode: rule
+                    hosts:
+                      app.example.test: 127.0.0.1
+                      other.example.test: 127.0.0.1
+                    proxy-groups:
+                      - name: Smoke
+                        type: select
+                        proxies: [DIRECT, REJECT]
+                    rules:
+                      - DOMAIN-SUFFIX,example.test,DIRECT
+                      - MATCH,REJECT
+                    """
+            });
+            stage = "apply a global override before the suffix and after MATCH";
+            Smoke.Record(stage);
+            const string overrideName = "全局分流";
+            const string localLine = "DOMAIN,app.example.test,Smoke";
+            const string prependedLine = "DOMAIN,app.example.test,REJECT";
+            const string appendedLine = "DOMAIN,other.example.test,REJECT";
+            var created = await Ui.Call("overrides:create", new
+            {
+                name = overrideName, scope = "global", kind = "yaml",
+                content = $"""
+                    +rules:
+                      - {prependedLine}
+                    rules+:
+                      - {appendedLine}
+                    """
+            });
+            if (created.Str("reloadError") is { Length: > 0 } error)
+                throw new InvalidOperationException($"Global override was saved but not applied: {error}");
+            stage = "verify local, prepended, subscription, MATCH and appended rule order";
+            Smoke.Record(stage);
+            var warning = await Views.LocalRulesPage.SaveLine(default, localLine);
+            if (warning != "") throw new InvalidOperationException(warning);
+            var rules = await Core.RulesAsync(default);
+            int exact = Array.FindIndex(rules, r => r.Payload == "app.example.test" && r.Proxy == "Smoke");
+            int prepended = Array.FindIndex(rules, r => r.Payload == "app.example.test" && r.Proxy == "REJECT");
+            int suffix = Array.FindIndex(rules, r => r.Payload == "example.test" && r.Proxy == "DIRECT");
+            int fallback = Array.FindIndex(rules, r => r.Type.Equals("Match", StringComparison.OrdinalIgnoreCase) && r.Proxy == "REJECT");
+            int appended = Array.FindIndex(rules, r => r.Payload == "other.example.test" && r.Proxy == "REJECT");
+            if (exact < 0 || prepended <= exact || suffix <= prepended || fallback <= suffix || appended <= fallback)
+                throw new InvalidOperationException("Rule priority mismatch: " + string.Join(", ",
+                    rules.Select(r => $"{r.Index} {r.Type} {r.Payload} → {r.Proxy}")));
+            // The panel omits subscription rows but must retain their positions in the live order.
+            (string Line, bool IsOverride, string SourceName, int? Position, bool Enabled)[] expectedPanel =
+            [
+                (localLine, false, "本地", rules[exact].Index, true),
+                (prependedLine, true, overrideName, rules[prepended].Index, true),
+                (appendedLine, true, overrideName, rules[appended].Index, true)
+            ];
+            stage = "select and confirm a policy";
+            Smoke.Record(stage);
+            await Core.SelectAsync("Smoke", "REJECT", default);
+            await Core.SelectAsync("Smoke", "DIRECT", default);
+            stage = "verify both domain routes with live loopback connections";
+            Smoke.Record(stage);
+            await Ui.Call("mihomo:patch-config", new { mode = "rule" });
+            var overview = await Core.OverviewAsync(default);
+            if (!overview.Mode.Equals("rule", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Unexpected mode: {overview.Mode}");
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var exactClient = new TcpClient();
+            using var exactPeer = await ConnectAsync(listener, exactClient, overview.MixedPort, "app.example.test");
+            using var suffixClient = new TcpClient();
+            using var suffixPeer = await ConnectAsync(listener, suffixClient, overview.MixedPort, "other.example.test");
+            var rows = await Core.ConnectionsAsync(default);
+            for (int i = 0; i < 20 && rows.Count(r => r.Host.EndsWith(".example.test")) < 2; ++i)
+            {
+                await Task.Delay(100);
+                rows = await Core.ConnectionsAsync(default);
+            }
+            if (!rows.Any(r => r.Host == "app.example.test" && r.Rule == "Domain app.example.test" && r.Chain == "Smoke → DIRECT")
+                || !rows.Any(r => r.Host == "other.example.test" && r.Rule == "DomainSuffix example.test" && r.Chain == "DIRECT"))
+                throw new InvalidOperationException("Unexpected live routes: " + string.Join(", ", rows
+                    .Where(r => r.Host.EndsWith(".example.test")).Select(r => $"{r.Host} / {r.Rule} / {r.Chain}")));
+            stage = "verify rule badges and inline edit targets";
+            Smoke.Record(stage);
+            CheckRuleSources();
+            stage = "verify native appearance preferences and opaque fallback";
+            Smoke.Record(stage);
+            CheckAppearance();
+            foreach (var compact in new[] { false, true })
+            {
+                if (compact)
+                {
+                    stage = "minimum window, large text, long errors and dialog dismissal";
+                    Smoke.Record(stage);
+                    AppWindow.Resize(new Windows.Graphics.SizeInt32(720, 540));
+                    ApplyStyle(await Ui.Call("ui-style:set", new { fontScale = "larger" }));
+                    for (int i = 0; i < 40 && Surface.ActualWidth >= 832; i++) await Task.Delay(50);
+                    await CheckCompactLayoutAsync();
+                }
+                foreach (var theme in new[] { "light", "dark" })
+                {
+                    SetAppearance(Appearance with { Theme = theme });
+                    var suffixName = (compact ? "-compact" : "") + (theme == "dark" ? "-dark" : "");
+                    foreach (var route in Route.All)
+                    {
+                        stage = $"render {route.Id} ({theme}, {Surface.ActualWidth} × {Surface.ActualHeight})";
+                        Smoke.Record(stage);
+                        _history.Clear();
+                        if (!_items.ContainsKey(route.Id)) _history.Push(route.Id == "sidebar" ? "appearance" : "more");
+                        var page = ShowPage(route.Id);
+                        await page.RefreshAsync(default);
+                        if (page is Views.ActivityPage)
+                        {
+                            // Rates require two real counter readings.
+                            await Task.Delay(300);
+                            await page.RefreshAsync(default);
+                        }
+                        ShowLastUpdate();
+                        if (page is Views.ConnectionsPage connections)
+                        {
+                            var list = (ListView)connections.FindName("ConnectionList");
+                            list.SelectedItem = list.Items.OfType<Views.ConnectionItem>().Single(r => r.Host == "app.example.test");
+                            for (int i = 0; i < 50 && connections.SaveRuleButton is not { IsLoaded: true }; i++)
+                                await Task.Delay(100);
+                        }
+                        await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
+                        Surface.UpdateLayout();
+                        if (page is Views.EditorPage { HasUnsavedChanges: true })
+                            throw new InvalidOperationException($"{route.Id} reports unsaved changes before editing.");
+                        if (page is Views.ConnectionsPage detail)
+                        {
+                            if (!detail.ConnectionDrawer.IsPaneOpen || detail.ConnectionDrawer.Pane is not
+                                Border { DataContext: Views.ConnectionItem { Host: "app.example.test" } })
+                                throw new InvalidOperationException("The native connection drawer is missing or bound to the wrong destination.");
+                            if (detail.SaveRuleButton is not { IsLoaded: true, ActualHeight: > 0 } save)
+                                throw new InvalidOperationException("Save Rule was not rendered.");
+                            if (compact)
+                            {
+                                save.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                                await Task.Delay(250);
+                            }
+                            var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
+                            if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
+                                throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
+                            if (compact)
+                            {
+                                await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                                detail.ConnectionDrawer.IsPaneOpen = false;
+                                for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
+                                if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
+                                    throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
+                            }
+                        }
+                        else if (page is Views.PoliciesPage policies)
+                        {
+                            if (policies.MemberDrawer.IsPaneOpen || Overlays.Children.Count != 1 ||
+                                Overlays.Children[0] != policies.MemberDrawer)
+                                throw new InvalidOperationException("The policy shelf must start with only its own drawer, closed.");
+                        }
+                        else if (Overlays.Children.Count != 0)
+                            throw new InvalidOperationException("A previous page left its drawer attached.");
+                        if (page is Views.OverviewPage overviewPage)
+                        {
+                            var switches = Descendants<ToggleSwitch>(overviewPage).ToArray();
+                            if (switches.Length != 6 || switches.Any(t => t.ActualWidth < 40 || t.ActualHeight < 40))
+                                throw new InvalidOperationException("An overview switch is missing or clipped by its layout.");
+                        }
+                        if (page is Views.LogsPage logs)
+                        {
+                            var list = logs.LogList;
+                            if (list.Items.Count == 0 || list.Items[0] is not Views.LogEntry entry ||
+                                string.IsNullOrWhiteSpace(entry.Message) ||
+                                list.ContainerFromIndex(0) is not ListViewItem first ||
+                                !Descendants<TextBlock>(first).Any(t => t.Text == entry.Message &&
+                                    t.IsLoaded && t.ActualWidth > 0 && t.ActualHeight > 0))
+                                throw new InvalidOperationException($"Log list has {list.Items.Count} items but no visible first message.");
+                        }
+                        if (page is Views.RulesPage rulesPage)
+                        {
+                            var list = (ListView)rulesPage.FindName("LocalList");
+                            var panel = list.Items.Cast<Views.InlineRule>()
+                                .Select(r => (r.Line, r.IsOverride, r.SourceName, r.Position, r.Enabled)).ToArray();
+                            if (!list.IsLoaded || list.ActualHeight <= 0 || !panel.SequenceEqual(expectedPanel))
+                                throw new InvalidOperationException($"Rule panel height {list.ActualHeight}, " +
+                                    $"expected {string.Join(" / ", expectedPanel)}, found {string.Join(" / ", panel)}.");
+                            if (list.Items[0] is not Views.InlineRule { CoveredBy: null, AfterMatch: false } ||
+                                list.Items[1] is not Views.InlineRule { CoveredBy: { } winner, AfterMatch: false } ||
+                                !Views.LocalRulesPage.SameRule(winner, rules[exact]) ||
+                                list.Items[2] is not Views.InlineRule { AfterMatch: true, CoveredBy: null })
+                                throw new InvalidOperationException("Rule coverage disagrees with the live Smoke route or MATCH boundary.");
+                            if (HeaderAccessory.Child is not TextBox { IsLoaded: true, ActualWidth: >= 160 } filter ||
+                                filter.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y >=
+                                Host.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
+                                throw new InvalidOperationException("Rules search is missing from the page header.");
+                        }
+                        else if (page is Views.ProcessesPage or Views.DevicesPage)
+                        {
+                            if (HeaderAccessory.Child is not Panel { IsLoaded: true, ActualWidth: > 0 } tools ||
+                                !tools.Children.OfType<ComboBox>().Any())
+                                throw new InvalidOperationException("The sort controls are missing from the header.");
+                        }
+                        else if (page is not Views.ProfilesPage && HeaderAccessory.Child != null)
+                            throw new InvalidOperationException("Header action remained after navigation.");
+                        if (page is Views.MitmStatusPage)
+                        {
+                            if (TitleSwitch.Child is not ToggleSwitch { IsLoaded: true, ActualWidth: > 0 })
+                                throw new InvalidOperationException("The page switch is missing from its title.");
+                        }
+                        else if (TitleSwitch.Child != null)
+                            throw new InvalidOperationException("A previous page left its switch in the title.");
+                        if (Surface.ActualTheme.ToString().ToLowerInvariant() != theme || Heading.Text != route.PageTitle)
+                            throw new InvalidOperationException("The current theme or page header was not applied.");
+                        var expectedBack = _items.ContainsKey(route.Id) ? Visibility.Collapsed : Visibility.Visible;
+                        if (Back.Visibility != expectedBack)
+                            throw new InvalidOperationException("Back control does not match page history.");
+                        if (expectedBack == Visibility.Visible &&
+                            Back.TransformToVisual(Surface).TransformPoint(new(0, Back.ActualHeight)).Y >
+                            Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
+                            throw new InvalidOperationException("The back button overlaps the title.");
+                        await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (!compact && theme == "light" && page is Views.RulesPage testedRules)
+                        {
+                            stage = "filter and restore local and override rows without mutating settings";
+                            Smoke.Record(stage);
+                            var list = (ListView)testedRules.FindName("LocalList");
+                            var live = (ListView)testedRules.FindName("RuleList");
+                            if (HeaderAccessory.Child is not TextBox search)
+                                throw new InvalidOperationException("Rules search disappeared before the filter test.");
+                            async Task Search(string text, int expected)
+                            {
+                                search.Text = text;
+                                for (int i = 0; i < 20 && list.Items.Count != expected; i++) await Task.Delay(50);
+                                Surface.UpdateLayout();
+                            }
+                            var before = (await Ui.Call("local:get-state")).Get("settings").Get("rules");
+                            await Search(overrideName, 2);
+                            if (list.Items.Count != 2 || live.Items.Count != 2 ||
+                                list.Items.Cast<Views.InlineRule>().Any(r => !r.IsOverride))
+                                throw new InvalidOperationException("The override name must filter both rule lists.");
+                            await Search("OTHER.EXAMPLE.TEST", 1);
+                            if (list.Items.Count != 1 || list.Items[0] is not Views.InlineRule
+                                { IsOverride: true, Line: appendedLine, AfterMatch: true } result ||
+                                result.Position != rules[appended].Index ||
+                                live.Items.Count != 1 || live.Items[0] is not RuleRow found ||
+                                !Views.LocalRulesPage.SameRule(found, rules[appended]))
+                                throw new InvalidOperationException("Filtering renumbered the appended override or exposed an unrelated rule.");
+                            await Search("", expectedPanel.Length);
+                            var after = (await Ui.Call("local:get-state")).Get("settings").Get("rules");
+                            if (!JsonElement.DeepEquals(before, after) || live.Items.Count != rules.Length ||
+                                !list.Items.Cast<Views.InlineRule>().Select(r => (r.Line, r.IsOverride, r.SourceName, r.Position, r.Enabled))
+                                    .SequenceEqual(expectedPanel))
+                                throw new InvalidOperationException("Clearing rule search changed the saved rules or failed to restore their order.");
+                        }
+                        if (page is Views.PoliciesPage policy)
+                        {
+                            policy.OpenMembers("Smoke");
+                            await Task.Delay(400);
+                            if (!policy.MemberDrawer.IsPaneOpen ||
+                                policy.MemberDrawer.Pane is not Border { IsLoaded: true, ActualWidth: > 0 } ||
+                                policy.SelectedMember != "DIRECT")
+                                throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            policy.MemberDrawer.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && policy.MemberDrawer.Visibility != Visibility.Collapsed; i++)
+                                await Task.Delay(50);
+                            if (policy.MemberDrawer.Visibility != Visibility.Collapsed)
+                                throw new InvalidOperationException("The policy drawer did not dismiss.");
+                        }
+                        if (compact && page is NativePage { Content: ScrollViewer { ScrollableHeight: > 1 } scroll })
+                        {
+                            scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+                            await Task.Delay(100);
+                            for (int i = 0; i < 20 && scroll.VerticalOffset < scroll.ScrollableHeight - 1; i++)
+                                await Task.Delay(50);
+                            if (scroll.VerticalOffset < scroll.ScrollableHeight - 1)
+                                throw new InvalidOperationException($"Cannot reach the bottom of {route.Id} at {scroll.VerticalOffset}/{scroll.ScrollableHeight}.");
+                            Surface.UpdateLayout();
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-bottom"));
+                        }
+                    }
+                }
+            }
+            stage = "cancel a manual refresh with unsaved DNS edits";
+            Smoke.Record(stage);
+            await CheckUnsavedEditsAsync();
+            stage = "switch the running window to English and back without translating user content";
+            Smoke.Record(stage);
+            if (ResolveLanguage("system", 0x0404) != "zh-CN" || ResolveLanguage("system", 0x0407) != "en-US" ||
+                ResolveLanguage("en", 0x0804) != "en-US" || ResolveLanguage("zh-CN", 0x0409) != "zh-CN")
+                throw new InvalidOperationException("System language resolution failed.");
+            // Exercise the same navigation path as saving preferences, without changing the host's settings.
+            await NavigateAsync("general");
+            await ChangeLanguageAsync("en");
+            Surface.UpdateLayout();
+            if (Problem.IsOpen || Heading.Text != "General" || _items["rules"].Content is not "Rules" ||
+                !Descendants<TextBlock>(Host).Any(t => t.Text == "Interface, tray and notification language"))
+                throw new InvalidOperationException("General settings or navigation did not switch to English.");
+            await NavigateAsync("rules");
+            Surface.UpdateLayout();
+            if (Problem.IsOpen || Heading.Text != "Rules" || _page is not Views.RulesPage english ||
+                english.FindName("LocalAdd") is not Button { Content: "Add rule" } ||
+                english.FindName("LocalList") is not ListView englishList ||
+                !englishList.Items.OfType<Views.InlineRule>().Any(r => r.Line == prependedLine &&
+                    r.Caption.Contains($"Override · {overrideName}", StringComparison.Ordinal)))
+                throw new InvalidOperationException("English XAML, dynamic rule caption or original override name was lost.");
+            await ChangeLanguageAsync("zh-CN");
+            _timer.Stop();
+            if (Problem.IsOpen || Heading.Text != "规则" || _items["rules"].Content is not "规则" ||
+                _page is not Views.RulesPage chinese || chinese.FindName("LocalAdd") is not Button { Content: "添加规则" })
+                throw new InvalidOperationException("The current page did not switch back to Chinese.");
+            Smoke.Record("ok");
+        }
+        catch (Exception error)
+        {
+            Smoke.Record($"{stage}: {error}");
+        }
+        finally
+        {
+            // Use normal shutdown to exercise service teardown and network restoration.
+            await Ui.Call("winui:quit");
+        }
+    }
+
+    private async Task CheckUnsavedEditsAsync()
+    {
+        await NavigateAsync("dns-sniffer");
+        Surface.UpdateLayout();
+        var field = Descendants<TextBox>(Host).First(box => box.AcceptsReturn && !box.IsReadOnly);
+        var original = field.Text;
+        field.Text = "unsaved.example.test";
+        var refresh = RefreshAsync(manual: true);
+        if (_discardPrompt is not { } dialog)
+            throw new InvalidOperationException("A manual refresh skipped the unsaved changes prompt.");
+        for (int i = 0; i < 50 && !dialog.IsLoaded; ++i) await Task.Delay(50);
+        dialog.Hide();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!field.IsLoaded || field.Text != "unsaved.example.test" || !HasEdits)
+            throw new InvalidOperationException("Canceling refresh lost a pending DNS edit.");
+        field.Text = original;
+        if (HasEdits) throw new InvalidOperationException("Reverting a DNS field left the page marked as changed.");
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; ++i)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) yield return match;
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
+        }
+    }
+
+    private async Task CheckCompactLayoutAsync()
+    {
+        if (Surface.ActualWidth >= 832 || !Navigation.IsPaneToggleButtonVisible)
+            throw new InvalidOperationException("Compact navigation is missing its pane toggle.");
+        var detail = string.Join("\n", Enumerable.Repeat("这是一条用于检查长错误信息的测试消息。", 24));
+        Report(new InvalidOperationException(detail), "测试操作失败");
+        Surface.UpdateLayout();
+        await Task.Delay(150);
+        if (Messages.ActualHeight <= 0 || Messages.ActualHeight > 141 || Host.ActualHeight < 120)
+            throw new InvalidOperationException($"Error panel {Messages.ActualHeight} obscured page {Host.ActualHeight}.");
+        ActionProblem.IsOpen = false;
+
+        var input = Views.LocalForms.Field("保留编辑内容", detail, 12);
+        var dialog = Ui.Dialog("检查多行编辑器", ScrollContent(input), "保存");
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Opened += (_, _) => opened.TrySetResult();
+        var operation = dialog.ShowAsync();
+        try
+        {
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!input.IsLoaded || input.ActualWidth <= 0 || input.ActualHeight <= 0)
+                throw new InvalidOperationException("The editor is not accessible in the compact dialog.");
+        }
+        finally { dialog.Hide(); }
+        if (await operation == ContentDialogResult.Primary)
+            throw new InvalidOperationException("Dismissing the editor must not commit its content.");
+    }
+
+    private static void CheckRuleSources()
+    {
+        const string domain = "DOMAIN,EXAMPLE.test,DIRECT";
+        const string ip = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve";
+        var state = JsonSerializer.SerializeToElement(new
+        {
+            ruleCount = 8, runtimeRulePrefix = 1,
+            skippedRules = new[] { "skipped" },
+            settings = new
+            {
+                rules = new[]
+                {
+                    new { id = "disabled", enabled = false, rule = domain },
+                    new { id = "ip", enabled = true, rule = ip },
+                    new { id = "a", enabled = true, rule = domain },
+                    new { id = "skipped", enabled = true, rule = "DOMAIN,other.test,Missing" }
+                }
+            },
+            ruleSources = new[]
+            {
+                new { position = 1, kind = "local", id = "ip", name = "", rule = ip },
+                new { position = 2, kind = "local", id = "a", name = "", rule = domain },
+                new { position = 3, kind = "override", id = "x", name = "前置", rule = domain },
+                new { position = 5, kind = "edited", id = "B", name = "", rule = "RULE-SET,demo,DIRECT" },
+                new { position = 6, kind = "override", id = "stale", name = "旧版", rule = "RULE-SET,Demo,DIRECT" },
+                new { position = 8, kind = "override", id = "y", name = "追加", rule = "DOMAIN,end.test,REJECT" }
+            }
+        });
+        RuleRow[] rows = [
+            new(1, "DomainSuffix", "ts.net", "Smoke", 0),
+            new(2, "IPCIDR", "2001:db8::/32", "DIRECT", 0),
+            new(3, "Domain", "example.test", "DIRECT", 0),
+            new(4, "Domain", "example.test", "DIRECT", 0),
+            new(5, "Domain", "example.test", "DIRECT", 0),
+            new(6, "RuleSet", "demo", "DIRECT", 0),
+            new(7, "RuleSet", "demo", "DIRECT", 0),
+            new(8, "Match", "", "DIRECT", 0),
+            new(9, "Domain", "end.test", "REJECT", 0)
+        ];
+        var sources = new RuntimeSources(state, rows);
+        if (sources.Find(rows[0], out _) != Origin.Managed ||
+            sources.Find(rows[5], out var edit) != Origin.Edited || edit.Str("id") != "B" ||
+            sources.Find(rows[1], out var ipRule) != Origin.Local || ipRule.Str("id") != "ip" ||
+            sources.Find(rows[2], out var local) != Origin.Local || local.Str("id") != "a" ||
+            sources.Find(rows[3], out var item) != Origin.Override || item.Str("id") != "x" ||
+            sources.Find(rows[4], out _) != Origin.Unconfirmed || sources.Find(rows[6], out _) != Origin.Unconfirmed ||
+            !sources.Inline.Select(r => r.Position).SequenceEqual(new int?[] { 2, 3, 4, 9, null, null, null }) ||
+            !sources.Inline[3].AfterMatch || sources.Inline[3].CoveredBy != null ||
+            sources.Inline[4].Enabled || !sources.Inline[5].Skipped ||
+            new RuntimeSources(state, []).Inline.Any(r => r.Position.HasValue))
+            throw new InvalidOperationException("Rule source, runtime position or inactive status is incorrect.");
+        rows[6] = rows[6] with { Payload = "Demo" };
+        sources = new RuntimeSources(state, rows);
+        if (sources.Find(rows[4], out _) != Origin.Subscription || sources.Find(rows[6], out _) != Origin.Override)
+            throw new InvalidOperationException("A synchronized subscription duplicate or case-sensitive rule set has the wrong owner.");
+        CheckRuleCoverage();
+        CheckStaleRules();
+        CheckRuleActions();
+    }
+
+    private static void CheckRuleActions()
+    {
+        var settings = JsonSerializer.SerializeToElement(new[]
+        {
+            new { id = "first", rule = "DOMAIN,first.test,DIRECT", enabled = true },
+            new { id = "off", rule = "DOMAIN,off.test,DIRECT", enabled = false },
+            new { id = "hidden", rule = "DOMAIN,hidden.org,DIRECT", enabled = true },
+            new { id = "last", rule = "DOMAIN,last.test,REJECT", enabled = true }
+        });
+        var all = settings.EnumerateArray().Select((r, i) => new Views.InlineRule(r, r.Bool("enabled") ? i + 1 : null)).ToArray();
+        var filtered = Views.RulesPage.VisibleRules(all, ".test");
+        if (filtered.Length != 3 || filtered[0].DownId != "last" || filtered[2].UpId != "first" ||
+            filtered[1].CanMoveDown || filtered[1].CanMoveUp)
+            throw new InvalidOperationException("A filtered rule would move through a hidden or disabled neighbour.");
+        var rules = System.Text.Json.Nodes.JsonNode.Parse(settings.GetRawText())!.AsArray();
+        Views.LocalRulesPage.SwapRules(rules, 0, 3);
+        if (!rules.Select(r => r!["id"]!.ToString()).SequenceEqual(new[] { "last", "off", "hidden", "first" }))
+            throw new InvalidOperationException("Moving a rule changed the hidden entries.");
+
+        var item = JsonSerializer.SerializeToElement(new { enabled = true, scope = "profile", profileId = "a" });
+        var a = JsonSerializer.SerializeToElement(new { active = true, id = "a" });
+        var b = JsonSerializer.SerializeToElement(new { active = true, id = "b" });
+        if (!Views.OverridesPage.AppliesTo(item, [a], "a") || Views.OverridesPage.AppliesTo(item, [b], "a") ||
+            Views.OverridesPage.AppliesTo(item, [b], "b"))
+            throw new InvalidOperationException("An override could be edited from the wrong profile.");
+    }
+
+    private static void CheckRuleCoverage()
+    {
+        RuleRow[] rows = [
+            new(1, "Match", "", "REJECT", 0, Disabled: true),
+            new(2, "DomainSuffix", "example.test", "DIRECT", 0, Disabled: true),
+            new(3, "Domain", "example.test", "DIRECT", 0),
+            new(4, "DomainSuffix", "child.example.test", "DIRECT", 0),
+            new(5, "DomainSuffix", "EXAMPLE.test", "REJECT", 0),
+            new(6, "Domain", "badexample.test", "DIRECT", 0),
+            new(7, "DomainSuffix", "badexample.test", "REJECT", 0),
+            new(8, "Domain", "app.Example.TEST", "DIRECT", 0),
+            new(9, "DomainSuffix", "branch.example.test", "DIRECT", 0),
+            new(10, "Domain", "APP.EXAMPLE.TEST", "REJECT", 0),
+            new(11, "Domain", "BadExample.TEST", "REJECT", 0)
+        ];
+        var snapshot = JsonSerializer.SerializeToElement(new
+        {
+            runtimeRulePrefix = 0, ruleCount = rows.Length,
+            ruleSources = rows.Skip(4).Select(r => new
+            {
+                position = r.Index, kind = "override", id = "domains", name = "域名",
+                rule = $"{(r.Type == "Domain" ? "DOMAIN" : "DOMAIN-SUFFIX")},{r.Payload},{r.Proxy}"
+            })
+        });
+        // Exact hosts and narrower suffixes cannot cover an entire parent suffix.
+        // For overlapping candidates the first active match wins, not the most specific one.
+        var panel = new RuntimeSources(snapshot, rows).Inline;
+        int?[] expected = [null, null, null, 5, 5, 5, 6];
+        if (panel.Length != expected.Length) throw new InvalidOperationException("A domain override is missing.");
+        for (int i = 0; i < panel.Length; i++)
+            if (panel[i].Position != i + 5 || panel[i].AfterMatch || panel[i].CoveredBy?.Index != expected[i])
+                throw new InvalidOperationException($"Rule #{i + 5}: expected earlier match {expected[i] ?? 0}, " +
+                    $"got {panel[i].CoveredBy?.Index ?? 0}; after MATCH = {panel[i].AfterMatch}.");
+    }
+
+    private static void CheckStaleRules()
+    {
+        const string line = "DOMAIN,app.test,DIRECT";
+        var source = new { position = 1, kind = "override", id = "x", name = "前置", rule = line };
+        RuleRow[] rows = [new(1, "Domain", "app.test", "DIRECT", 0), new(2, "Domain", "app.test", "DIRECT", 0)];
+        void Check(string scenario, object snapshot)
+        {
+            var state = JsonSerializer.SerializeToElement(snapshot);
+            var sources = new RuntimeSources(state, rows);
+            if (sources.Inline.Length != state.Get("ruleSources").Rows().Count() ||
+                sources.Inline.Any(r => r.Position.HasValue) || rows.Any(r => sources.Find(r, out _) != Origin.Unconfirmed))
+                throw new InvalidOperationException($"{scenario}: an unverified row received a position or an editable owner.");
+        }
+        Check("Reload failed despite identical rules", new
+        {
+            runtimeRulePrefix = 0, ruleCount = 2, ruleSources = new[] { source }, reloadError = "reload failed"
+        });
+        Check("Override removed but still loaded", new { runtimeRulePrefix = 0, ruleCount = 1 });
+        rows[0] = rows[0] with { Proxy = "REJECT" };
+        Check("Old first row cannot be inferred as a managed prefix", new
+        {
+            runtimeRulePrefix = 0, ruleCount = 1, ruleSources = new[] { source }
+        });
+        var unknown = new RuntimeSources(JsonSerializer.SerializeToElement(new
+        {
+            runtimeRulePrefix = 0, ruleCount = 2,
+            ruleSources = new[] { new { position = 2, kind = "unconfirmed", rule = line } }
+        }), rows);
+        if (unknown.Find(rows[1], out _) != Origin.Unconfirmed)
+            throw new InvalidOperationException("An explicitly unconfirmed source was editable.");
+    }
+
+    private void CheckAppearance()
+    {
+        if (ParseAccent("#abc") != ParseAccent("#aabbcc") || ParseAccent("#aabbcc77") != null ||
+            AccentInk(Microsoft.UI.Colors.Red) != Microsoft.UI.Colors.Black ||
+            AccentInk(Microsoft.UI.Colors.MidnightBlue) != Microsoft.UI.Colors.White)
+            throw new InvalidOperationException("Accent input or foreground contrast changed.");
+        var original = Appearance;
+        var reduced = new DesktopAppearance("dark", HighContrast: true, ReduceMotion: true);
+        reduced.Save();
+        SetAppearance(DesktopAppearance.Read());
+        var popup = (AcrylicBrush)Microsoft.UI.Xaml.Application.Current.Resources["DesktopPopoverBrush"];
+        if (Appearance != reduced || MotionEnabled || SystemBackdrop != null || !popup.AlwaysUseFallback ||
+            Surface.Background is not SolidColorBrush { Color.A: 255 })
+            throw new InvalidOperationException("High contrast must keep content opaque and reduced motion must disable transitions.");
+        SetAppearance(original with { Translucent = false });
+        if (SystemBackdrop != null || !popup.AlwaysUseFallback)
+            throw new InvalidOperationException("Disabling transparency left a window or popup material active.");
+        original.Save();
+        SetAppearance(DesktopAppearance.Read());
+        if (Appearance != original) throw new InvalidOperationException("Failed to restore original appearance.");
+    }
+
+    private static async Task<TcpClient> ConnectAsync(TcpListener listener, TcpClient client, int port, string host)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        string target = $"{host}:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await client.ConnectAsync(IPAddress.Loopback, port, limit.Token);
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+            $"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\nprobe"), limit.Token);
+        return await listener.AcceptTcpClientAsync(limit.Token);
+    }
+
+    private static void CheckFixture(Page page)
+    {
+        // Verify what actually reached the controls, including selector and detail binding.
+        switch (page)
+        {
+            case Views.OverviewPage:
+                if (((TextBlock)page.FindName("ConnectionsValue")).Text != "1")
+                    throw new InvalidOperationException("Expected one active loopback connection.");
+                break;
+            case Views.ConnectionsPage connections:
+                var list = (ListView)page.FindName("ConnectionList");
+                list.SelectedIndex = 0;
+                if (list.SelectedItem is not Views.ConnectionItem row ||
+                    ((Border)connections.ConnectionDrawer.Pane).DataContext != row)
+                    throw new InvalidOperationException("Selecting the test connection did not open its details.");
+                if (row.Host != "127.0.0.1" || !row.Rule.Contains("127.0.0.1") || row.Chain != "Smoke → DIRECT")
+                    throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");
+                break;
+            case Views.PoliciesPage policy:
+                var groups = (ListView)page.FindName("GroupList");
+                groups.SelectedItem = "Smoke";
+                if (groups.SelectedItem as string != "Smoke" ||
+                    policy.SelectedMember != "DIRECT")
+                    throw new InvalidOperationException("Missing live selector or current member.");
+                break;
+            case Views.RulesPage:
+                var rules = (ListView)page.FindName("RuleList");
+                if (rules.Items.Count != 3 || rules.Items[0] is not RuleRow { Payload: "example.test", Proxy: "Smoke" })
+                    throw new InvalidOperationException("Expected the domain rule first.");
+                break;
+        }
+    }
+
+    private async Task CaptureAsync(string path)
+    {
+        var bitmap = new RenderTargetBitmap();
+        await bitmap.RenderAsync(Surface);
+        if (bitmap.PixelWidth < 1 || bitmap.PixelHeight < 1)
+            throw new InvalidOperationException("Empty WinUI render.");
+        var buffer = await bitmap.GetPixelsAsync();
+        using var reader = DataReader.FromBuffer(buffer);
+        var pixels = new byte[buffer.Length];
+        reader.ReadBytes(pixels);
+        using var file = File.Create(path);
+        using var stream = file.AsRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
+        await encoder.FlushAsync();
+    }
+}
+
+internal static class Smoke
+{
+    public static readonly string? Command = Environment.GetCommandLineArgs().ElementAtOrDefault(1);
+    private static readonly string? Result = GetResultFile();
+    public static bool Enabled => Result != null;
+
+    private static string? GetResultFile()
+    {
+        if (Command is not ("--smoke-test" or "--smoke-live" or "--smoke-host")) return null;
+        if (Command == "--smoke-host" && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")) return null;
+        var data = Environment.GetEnvironmentVariable("APPDATA");
+        var path = Environment.GetEnvironmentVariable("DESKTOP_SMOKE_RESULT");
+        if (Command == "--smoke-host" && (data == null || !Directory.Exists(data) ||
+            Directory.EnumerateFileSystemEntries(data).Any() ||
+            !Path.GetFullPath(data).StartsWith(Path.Combine(Path.GetTempPath(), "winui smoke "), StringComparison.OrdinalIgnoreCase))) return null;
+        return data != null && Path.IsPathFullyQualified(data) && path == Path.Combine(data, "smoke-result.txt")
+            ? path : null;
+    }
+
+    public static string ScreenshotPath(string page) =>
+        Path.Combine(Path.GetDirectoryName(Result!)!, $"{page}.png");
+
+    public static void Record(string text)
+    {
+        if (Result != null) File.WriteAllText(Result, text);
+    }
+}

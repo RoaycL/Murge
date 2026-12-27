@@ -16,7 +16,7 @@ function lockPackages(lock: string): string[] {
 
 describe('Rust crate notices', () => {
   it('lists exactly the registry crates of Cargo.lock (run npm run notices:rust after a lock change)', async () => {
-    const [lock, notices] = await Promise.all([read('src-tauri/Cargo.lock'), read('resources/licenses/rust-crates.txt')])
+    const [lock, notices] = await Promise.all([read('desktop-core/Cargo.lock'), read('resources/licenses/rust-crates.txt')])
     const listed = notices
       .replace(/\r\n?/g, '\n')
       .split('== Crates (name version | license | repository) ==')[1]
@@ -30,7 +30,7 @@ describe('Rust crate notices', () => {
 
   it('carries a license text for the core runtime crates', async () => {
     const notices = await read('resources/licenses/rust-crates.txt')
-    for (const crate of ['tauri ', 'tokio ', 'serde ', 'rquickjs ']) {
+    for (const crate of ['minisign-verify ', 'tokio ', 'serde ', 'boa_engine ']) {
       expect(notices).toMatch(new RegExp(`Applies to: [^\\n]*\\b${crate}`))
     }
     expect(notices).toContain('Apache License')

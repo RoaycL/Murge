@@ -1,0 +1,81 @@
+<Window
+    x:Class="Client.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Surface">
+        <NavigationView x:Name="Navigation" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+                        PaneDisplayMode="Auto" ExpandedModeThresholdWidth="832" OpenPaneLength="191"
+                        IsTitleBarAutoPaddingEnabled="False" Background="Transparent"
+                        IsPaneOpen="True" IsPaneToggleButtonVisible="False" AlwaysShowHeader="False">
+            <NavigationView.Resources>
+                <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="NavigationViewExpandedPaneBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
+                <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+                <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
+                <Thickness x:Key="NavigationViewPaneContentGridMargin">-1,0,-1,10</Thickness>
+                <Thickness x:Key="NavigationViewItemInnerHeaderMargin">11,0</Thickness>
+                <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">18</x:Double>
+                <Thickness x:Key="NavigationViewItemButtonMargin">4,1</Thickness>
+                <x:Double x:Key="NavigationViewItemOnLeftMinHeight">36</x:Double>
+            </NavigationView.Resources>
+            <NavigationView.PaneHeader>
+                <Grid x:Name="PaneSpace" Height="52" />
+            </NavigationView.PaneHeader>
+            <Grid>
+                <Border x:Name="ContentPanel" Margin="0,8,8,8" BorderThickness="1" CornerRadius="12"
+                        Background="{ThemeResource ContentPanelBrush}" BorderBrush="{ThemeResource ContentEdgeBrush}" />
+                <Button x:Name="Back" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" Click="BackClicked"
+                    Height="32" Width="32" CornerRadius="16" Padding="0" Background="{ThemeResource DesktopPopoverBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Left" Modifiers="Menu" />
+                    </Button.KeyboardAccelerators>
+                    <BitmapIcon UriSource="ms-appx:///Assets/Icons/ChevronLeft.png" Width="18" Height="18"/>
+                </Button>
+                <Grid x:Name="PageLayout" Padding="24,50,20,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid x:Name="PageHeader" ColumnSpacing="10" Margin="0,0,12,18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="Heading" Style="{ThemeResource TitleTextBlockStyle}"
+                                       TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
+                                       FontSize="28" FontWeight="Bold" CharacterSpacing="-22" VerticalAlignment="Center"/>
+                            <Border x:Name="TitleSwitch" Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed" />
+                        </Grid>
+                        <Border x:Name="HeaderAccessory" Grid.Column="2" VerticalAlignment="Center" />
+                        <ProgressRing Grid.Column="1" Width="18" Height="18" x:Name="Progress" IsActive="False"/>
+                        <Button x:Name="Reload" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Click="ReloadClicked">
+                            <BitmapIcon UriSource="ms-appx:///Assets/Icons/RotateCw.png" Width="16" Height="16"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer x:Name="Messages" Grid.Row="1" MaxHeight="140" HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto" IsTabStop="False" Visibility="Collapsed">
+                        <StackPanel Margin="0,0,12,12" Spacing="6">
+                            <InfoBar x:Name="ActionProblem" IsOpen="False" Severity="Error" AutomationProperties.LiveSetting="Assertive" />
+                            <InfoBar x:Name="Problem" IsOpen="False" IsClosable="False" Severity="Warning" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <Grid Grid.Row="2" x:Name="Host" />
+                </Grid>
+            </Grid>
+        </NavigationView>
+        <Grid x:Name="OverlayLayer" />
+        <!-- The shell owns hit testing for the drag strip and caption buttons. -->
+        <Grid x:Name="DragRegion" Height="40" VerticalAlignment="Top" Background="Transparent" />
+    </Grid>
+</Window>

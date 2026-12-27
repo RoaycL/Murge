@@ -1,0 +1,239 @@
+use super::*;
+use mihomo::mock_controller::MockServer;
+use std::ffi::CStr;
+use std::sync::mpsc;
+
+fn settings(server: &MockServer) -> Settings {
+    Settings {
+        controller_port: server.port.try_into().unwrap(),
+        controller_secret: "fixture".into(),
+    }
+}
+
+#[tokio::test]
+async fn select_requires_a_visible_selector_and_confirmed_member() {
+    for (kind, hidden, after, expected) in [
+        ("Selector", false, "B", None),
+        ("Selector", false, "A", Some(code::INTERNAL)),
+        ("Selector", true, "B", Some(code::INVALID_ARGUMENT)),
+        ("URLTest", false, "B", Some(code::INVALID_ARGUMENT)),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let server = MockServer::start("fixture", move |method, path, body| {
+            tx.send(format!("{method} {path} {body}").trim_end().to_owned())
+                .unwrap();
+            match (method, path) {
+                ("GET", "/proxies") => (
+                    200,
+                    json!({"proxies":{"Route":{
+                        "name":"Route", "type":kind, "hidden":hidden, "all":["A","B"], "now":"A"
+                    }}})
+                    .to_string(),
+                ),
+                ("PUT", "/proxies/Route") => (204, String::new()),
+                ("GET", "/proxies/Route") => (200, json!({"now":after}).to_string()),
+                _ => (404, String::new()),
+            }
+        });
+        let request = Request::Select {
+            group: "Route".into(),
+            member: "B".into(),
+        };
+        let result = execute(request, settings(&server)).await;
+        let mut calls = vec!["GET /proxies"];
+        if expected != Some(code::INVALID_ARGUMENT) {
+            calls.extend([r#"PUT /proxies/Route {"name":"B"}"#, "GET /proxies/Route"]);
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), calls);
+        match expected {
+            Some(code) => assert_eq!(result.unwrap_err().parts().0, code),
+            None => assert_eq!(result.unwrap(), Value::Bool(true)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn pin_confirms_the_fixed_member_even_when_now_differs() {
+    for (kind, now, fixed, expected) in [
+        ("URLTest", "A", "B", None),
+        ("Fallback", "B", "B", None),
+        ("Fallback", "B", "A", Some(code::INTERNAL)),
+        ("URLTest", "B", "", Some(code::INTERNAL)),
+        ("Selector", "B", "B", Some(code::INVALID_ARGUMENT)),
+        ("LoadBalance", "A", "B", Some(code::INVALID_ARGUMENT)),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let applied = std::sync::atomic::AtomicBool::new(false);
+        let server = MockServer::start("fixture", move |method, path, body| {
+            use std::sync::atomic::Ordering;
+            tx.send(format!("{method} {path} {body}").trim_end().to_owned())
+                .unwrap();
+            match (method, path) {
+                ("GET", "/proxies") => {
+                    let changed = applied.load(Ordering::Relaxed);
+                    (
+                        200,
+                        json!({"proxies":{"Route":{
+                            "name":"Route", "type":kind, "all":["A","B"],
+                            "now":if changed { now } else { "A" },
+                            "fixed":if changed { fixed } else { "" }
+                        }}})
+                        .to_string(),
+                    )
+                }
+                ("PUT", "/proxies/Route") => {
+                    applied.store(true, Ordering::Relaxed);
+                    (204, String::new())
+                }
+                _ => (404, String::new()),
+            }
+        });
+        let request = Request::Pin {
+            group: "Route".into(),
+            member: "B".into(),
+        };
+        let result = execute(request, settings(&server)).await;
+        let mut calls = vec!["GET /proxies"];
+        if expected != Some(code::INVALID_ARGUMENT) {
+            calls.extend([r#"PUT /proxies/Route {"name":"B"}"#, "GET /proxies"]);
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), calls);
+        match expected {
+            Some(error) => assert_eq!(result.unwrap_err().parts().0, error),
+            None => assert_eq!(
+                result.unwrap(),
+                json!({
+                    "name":"Route", "type":kind, "members":["A","B"],
+                    "current":now, "fixed":"B", "icon":""
+                })
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn close_requires_the_target_to_disappear_not_just_a_204() {
+    const ID: &str = "0ff85d64-fde7-42c9-b020-bbe06565f0c6";
+    for (status, still_open) in [(200, false), (200, true), (503, false)] {
+        let (tx, rx) = mpsc::channel();
+        let server = MockServer::start("fixture", move |method, path, _| {
+            tx.send(format!("{method} {path}")).unwrap();
+            match (method, path) {
+                ("DELETE", _) => (204, String::new()),
+                ("GET", "/connections") => {
+                    let id = if still_open { ID } else { "another-connection" };
+                    (status, json!({
+                        "downloadTotal":0, "uploadTotal":0, "memory":0, "connections":[{"id":id}]
+                    }).to_string())
+                }
+                _ => (404, String::new()),
+            }
+        });
+        let result = execute(Request::Close { id: ID.into() }, settings(&server)).await;
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                format!("DELETE /connections/{ID}"),
+                "GET /connections".into()
+            ]
+        );
+        if still_open || status != 200 {
+            assert_eq!(result.unwrap_err().parts().0, code::INTERNAL);
+        } else {
+            assert_eq!(result.unwrap(), Value::Bool(true));
+        }
+    }
+}
+
+#[tokio::test]
+async fn rule_order_is_the_match_order_and_unknown_hits_are_not_zero() {
+    let rules = json!({"rules":[
+        {"index":9,"type":"Domain","payload":"example.org","proxy":"Route","size":1,"extra":{"hitCount":0,"disabled":true}},
+        {"index":2,"type":"Match","payload":"","proxy":"DIRECT","size":1}
+    ]});
+    let server = MockServer::start("fixture", move |_, path, _| match path {
+        "/rules" => (200, rules.to_string()),
+        _ => (404, String::new()),
+    });
+    let rules = execute(Request::Rules {}, settings(&server)).await.unwrap();
+    assert_eq!(
+        rules,
+        json!([
+            {"index":1,"type":"Domain","payload":"example.org","proxy":"Route","hits":0,"disabled":true},
+            {"index":2,"type":"Match","payload":"","proxy":"DIRECT","hits":null,"disabled":false}
+        ])
+    );
+}
+
+#[test]
+fn invalid_settings_never_echo_controller_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("core-settings.json");
+    let secret = "deadbeef".repeat(8);
+    for port in [json!(0), json!(65536), json!(secret)] {
+        let config = json!({"controllerPort":port,"controllerSecret":secret});
+        std::fs::write(&path, config.to_string()).unwrap();
+        let Err(error) = read_settings(&path) else {
+            panic!("invalid port accepted")
+        };
+        assert_eq!(error.parts().0, code::INTERNAL);
+        assert!(!error.0.contains(&secret));
+    }
+}
+
+#[test]
+fn abi_rejects_bad_buffers_and_unrecognized_requests_before_loading_settings() {
+    let oversized = vec![0; MAX_REQUEST + 1];
+    unsafe {
+        assert!(desktop_call_v1(std::ptr::null(), 0).is_null());
+        assert!(desktop_call_v1(oversized.as_ptr(), oversized.len()).is_null());
+    }
+    for input in [
+        &b"\xff"[..],
+        br#"{"op":"bogus"}"#,
+        br#"{"op":"brand","unknown":true}"#,
+        br#"{"op":"select","group":"Route"}"#,
+    ] {
+        // Copy the response before returning ownership to the DLL.
+        let bytes = unsafe {
+            let p = desktop_call_v1(input.as_ptr(), input.len());
+            assert!(!p.is_null());
+            let bytes = CStr::from_ptr(p).to_bytes().to_vec();
+            desktop_free_v1(p);
+            bytes
+        };
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(response["error"]["code"], code::INVALID_ARGUMENT);
+        assert!(response.get("data").is_none());
+    }
+}
+
+#[test]
+fn closed_connections_ignore_incomplete_snapshots_and_keep_last_totals() {
+    let mut history = ConnectionHistory::default();
+    for bytes in [10, 99] {
+        history.observe(
+            &json!({"connections":[{"id":"a","upload":bytes,"download":0,
+            "metadata":{"host":"example.test"},"chains":["DIRECT","Test"]}]}),
+        );
+    }
+    history.observe(&json!({"connections":[{}]}));
+    history.observe(&json!({}));
+    assert!(history.closed.is_empty());
+    history.observe(&json!({"connections":[]}));
+    history.observe(&json!({"connections":[]}));
+    assert_eq!(history.closed.len(), 1);
+    assert_eq!(history.closed[0]["upload"], 99);
+    assert_eq!(history.closed[0]["chain"], "Test → DIRECT");
+}
+
+#[test]
+fn node_import_rejects_partial_lists() {
+    for input in [
+        "proxies:\n  - name: Test\n    type: direct",
+        r#"{"name":"Test","type":"direct"}"#,
+    ] {
+        assert_eq!(parse_nodes(&[json!(input)]).unwrap()[0]["name"], "Test");
+    }
+    assert!(parse_nodes(&[json!("[{name: A, type: direct}, {name: B}]")]).is_err());
+}

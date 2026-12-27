@@ -2,34 +2,39 @@
 
 适用于一次性 Windows VM 的正式构建。**没有实机结果时只报告“未验收”。** `tools/windows-acceptance/check.mjs` 只读仓库或指定的本地 JSON，不启动应用、不查注册表、不修改网络。自测只写临时文件，测试用 PE 只有头部，不是可执行程序。不要把安装器、服务或 `scripts/tun-runtime-evidence.ps1` 放在日常使用的机器上跑。
 
-## 先确认构建的确是这份代码
+## 核对源码与构建
 
-- 第一轮基线：`982942e6b3cbe873134106323c938288794ea7b6`。若从**第一轮单独补丁**还原，在 LF 干净检出上先 `git apply --check` 再 `git apply --index`，`git diff --cached --check` 应无输出，`git write-tree` 应是 `504c437d42576332c7af2a7e1e9c14825acc7c66`（59 个文件）。后续或合并补丁的树不同；不要叠加两次。记录待测提交、工作树差异和包 SHA-256，不能仅看版本号。
-- 在含本工具的候选树根目录执行：
+记录待测提交、工作树差异、Windows 版本与架构，以及安装器 SHA-256。仅凭版本号无法确定候选构建。以下命令在仓库根目录执行。
 
-```sh
+```powershell
 node tools/windows-acceptance/check.mjs source
 node --test tools/windows-acceptance/check.test.mjs
 ```
 
-`source` 只核对 Node 版本、直接依赖锁、应用标识、版本、安装方式和桥接入口。它不会安装依赖，也不代表能编译。`npm run tauri:bridge` 本轮已改为跑运行时契约测试；`npm run build` 只检查品牌、类型并构建网页，**不是安装包**。
+`source` 静态核对 Node 版本、直接依赖锁、应用标识、应用版本、整机安装方式和桌面桥接文件。编译与运行结果需单独记录。旧版首轮补丁的基线 `982942e6b3cbe873134106323c938288794ea7b6` 及还原说明保留在 [tauri-legacy 的验收文档](https://github.com/RoaycL/Murge/blob/04c6b86/docs/WINDOWS_ACCEPTANCE.md)。
 
-### 一次性构建机，非宿主
+### 一次性 Windows 构建机
 
-1. 对照 `.github/workflows/tauri-build.yml` 配置 Node 22.12+、Go 1.25.x、稳定 Rust、所需 Windows MSVC 目标、对应架构的 C++ 工具链与 SDK。在还没产生 Rust 输出的干净目录运行 `npm ci --include=dev`、`npm run tauri:bridge`、`npm test`、`npm run build`；逐步检查退出码。完整 Rust 验证另按 `tauri-rust.yml` 准备绝对路径测试替身和资源，在 `src-tauri` 运行 `node ../scripts/ci-tauri-tests.mjs`，不要把只编译、跳过 ignored 或交叉编译算作执行通过。
-2. **两版必须使用同一内核和地理库。** `npm run kernel:prepare` 通过 `releases/latest` 动态解析，不是固定使用仓库里的版本。只在受控构建机准备一次，核验并保留 `resources/` 下的 `mihomo-resolved.json`、`SOURCE_CODE.resolved.md`、`bin/<arch>/` 和 `geodata/`（含 `resolved-assets.json`），两版从同份资源构建。在各自源码下运行 `npm run tun-service:build`。不要再运行会重新准备内核的 `npm run package:tauri`。
-3. 对每个架构分别执行以下命令；旧版可将检查工具单独复制到相同相对目录，只作核验。比较同架构两版的 `kernel` 和 `geodata` 指纹；`service` 也要留档，变更须可解释。检查器复用打包资源映射，核对 ZIP、服务模板、地理库完整性和服务 PE 架构，不验证上游签名、完整 PE 可执行性或构建来源。
+1. 对照 [Windows 构建说明](../winui/README.md)和 `.github/workflows/winui-build.yml` 准备 Node.js 22.12+、Go 1.25、.NET 10 SDK、Rust stable、对应架构的 MSVC 和 Windows SDK 以及独立 NSIS。使用干净检出，运行 `npm ci`、`npm test` 和 `npm run tun-service:test`。Rust 测试需要独立准备测试资源，参照 `ci.yml` 和 `winui-build.yml` 核对实际执行的平台和测试范围。
+2. **对比同一架构的候选构建时，统一内核和地理库。** 先运行 `npm run kernel:prepare`。它会解析上游版本。保留 `resources/` 下本次生成的 `mihomo-resolved.json`、`SOURCE_CODE.resolved.md`、`bin/<架构>/` 和 `geodata/`（含 `resolved-assets.json`）。从同份资源构建待比较的候选版本，各自在源码根目录运行 `npm run tun-service:build`。
+3. 按架构分别构建并核对资源。`payload` 复用 `scripts/windows-resources.mjs` 的映射，检查归档、服务模板、地理库和服务 PE 架构。将内核、地理库和服务的指纹存档。打包完成后另行核对安装器与 `.sha256` 文件。
 
-```sh
+```powershell
 node tools/windows-acceptance/check.mjs payload x64
-node scripts/tauri-package.mjs x64
+./winui/build.ps1 -Architecture x64
+node winui/package.mjs x64
+Get-FileHash -Algorithm SHA256 out/winui-setup/x64/*-setup.exe
 ```
 
-ARM64 改用 `arm64`。按 `ci-tauri-artifact.mjs` 在已配置 `RUNNER_TEMP` 的构建机复核主程序 PE 和 NSIS 校验和；目标分别是 `x86_64-pc-windows-msvc` 和 `aarch64-pc-windows-msvc`。打包不等于已签名或已验证更新。x64 运行结果不能替代 ARM64 真机或原生架构 VM。
+ARM64 将上面四处 `x64` 改为 `arm64`。交叉编译、资源静态核验、应用更新签名和原生架构运行分别记录，不能互相替代。
+
+### 安装与回退范围
+
+Windows 工作流的 x64 任务在一次性 GitHub 托管环境中运行 `winui/verify-install.ps1`，核对新装、服务、界面、退出与卸载。`-Upgrade` 模式额外核对已发布 v1.2.1 安装器的固定摘要、受控配置文件、原地升级前后的服务状态、系统代理及回退。旧版回退顺序为先完整卸载候选版，再重装 v1.2.1。此测试只使用隔离样本，不能替代真实用户升级前的[配置备份](CONFIG_BACKUP.md)。
 
 ## 一次性运行环境与证据
 
-**软隔离不够。** `tauri dev` 使用临时存储和模拟代理；GUI smoke 将两个意图置为关。改 `APPDATA` 不会隔离当前用户代理、SYSTEM 服务、网卡或转发。使用具有本地控制台、与宿主和生产网隔离的 VM；不通过待测网络远程控制 VM。预置 WebView2、受控测试端点和无凭据假订阅，停用共享凭据、宿主目录和业务 VPN。先做干净快照 S0，安装后使用一次性普通账户与全新配置；保留第二份可回到“两个开关都关、已保存、内核运行”的快照 S1。每个用例从独立克隆开始。
+**修改 `APPDATA` 无法隔离当前用户代理、SYSTEM 服务、网卡或转发。** 系统网络测试请使用具有本地控制台、与宿主和生产网隔离的 VM。避免通过待测网络远程控制 VM。预置受控测试端点和无凭据假订阅，停用共享凭据、宿主目录和业务 VPN。先做干净快照 S0，安装后使用一次性普通账户与全新配置。保留第二份可回到“两个开关都关、已保存、内核运行”的快照 S1。每个用例从独立克隆开始。
 
 1. 在 VM 内记下操作时刻、入口、预期模式、包哈希、设备架构、切换前后结果；用本地只读系统工具对比三个代理值 `ProxyEnable/ProxyServer/ProxyOverride` 的存在性、类型、内容，另核对服务子进程、端口归属、相关网卡、路由、DNS、转发和测试流量。敏感值只在 VM 内比对，不附原文。
 2. UI 稳定后，从「关于」或「日志」导出诊断，复制同一时刻 `%APPDATA%\<brand.appId>\app-settings.json` 到隔离证据目录，期间不操作开关。用同一会话再取一对样本确认不反跳；不要混用不同时间或版本的数据。只交付固定分类的结果和证据编号，不上传完整设置、诊断、URL、代理值、密钥、原始日志。

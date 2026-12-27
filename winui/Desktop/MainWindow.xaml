@@ -2,9 +2,6 @@
     x:Class="Client.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
     <NavigationView x:Name="Navigation" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                     PaneDisplayMode="Auto" ExpandedModeThresholdWidth="870" OpenPaneLength="198"
                     IsPaneOpen="True" IsPaneToggleButtonVisible="True" AlwaysShowHeader="False">

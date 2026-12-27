@@ -19,7 +19,7 @@ function Stop-SmokeProcess([Diagnostics.Process]$Process) {
 function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
     Write-Host "Running Desktop.exe $Mode"
     $resultFile = Join-Path $DataDir 'smoke-result.txt'
-    $app = Start-Process -FilePath $desktop -ArgumentList $Mode -PassThru -Environment @{
+    $app = Start-Process -FilePath $desktop -WorkingDirectory (Split-Path -Parent $desktop) -ArgumentList $Mode -PassThru -Environment @{
         APPDATA = $DataDir
         DESKTOP_SMOKE_RESULT = $resultFile
     }
@@ -28,7 +28,15 @@ function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
         $result = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'Missing smoke result' }
         if ($app.ExitCode -ne 0 -or $result -cne 'ok') {
             $reason = $result -replace '[a-f0-9]{64}', '[redacted]'
-            throw "$Mode failed (exit $($app.ExitCode)): $reason"
+            Write-Host $reason
+            if ($env:GITHUB_ACTIONS -eq 'true') {
+                Get-ChildItem (Split-Path -Parent $desktop) -Recurse -Include *.pri, *.xbf, Microsoft.UI.Xaml.dll |
+                    ForEach-Object { Write-Host $_.FullName $_.Length }
+                Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=$app.StartTime; Level=2 } -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Message -match 'Desktop\.exe' } |
+                    ForEach-Object { Write-Host ($_.Message -replace '[a-f0-9]{64}', '[redacted]') }
+            }
+            throw ("{0} failed (exit 0x{1:X8})" -f $Mode, $app.ExitCode)
         }
     } finally {
         Stop-SmokeProcess $app

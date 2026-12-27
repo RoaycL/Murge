@@ -49,7 +49,7 @@ jobs:
     steps:
       - name: Preserve repository LF line endings on Windows
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'

@@ -18,7 +18,11 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        Smoke.Record("Loading MainWindow.xaml");
         InitializeComponent();
+        Smoke.Record("Configuring window");
+        if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
+            SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1040, 744));
         Navigation.Loaded += Start;
         Closed += (_, _) =>
@@ -32,10 +36,9 @@ public sealed partial class MainWindow : Window
     private async void Start(object sender, RoutedEventArgs args)
     {
         Navigation.Loaded -= Start;
-        var command = Environment.GetCommandLineArgs().ElementAtOrDefault(1);
-        if (command is "--smoke-test" or "--smoke-live")
+        if (Smoke.Enabled)
         {
-            await SmokeTestAsync(command == "--smoke-live");
+            await SmokeTestAsync(Smoke.Command == "--smoke-live");
             return;
         }
 
@@ -141,15 +144,13 @@ public sealed partial class MainWindow : Window
 
     private async Task SmokeTestAsync(bool live)
     {
-        var result = Environment.GetEnvironmentVariable("DESKTOP_SMOKE_RESULT");
         try
         {
-            if (string.IsNullOrWhiteSpace(result) ||
-                result != Path.Combine(Environment.GetEnvironmentVariable("APPDATA")!, "smoke-result.txt"))
-                throw new InvalidOperationException("Expected an isolated smoke test directory.");
-            Title = Core.ProductName();
+            Smoke.Record("Reading product name");
+            Title = Navigation.PaneTitle = Core.ProductName();
             foreach (NavigationViewItem item in Navigation.MenuItems)
             {
+                Smoke.Record($"Loading {item.Tag}");
                 Navigation.SelectedItem = item;
                 var page = ShowPage(item);
                 try
@@ -167,14 +168,12 @@ public sealed partial class MainWindow : Window
             if (live && (!(await Core.PoliciesAsync(default)).Any(p => p.Name == "Smoke" && p.Type == "Selector")
                 || !(await Core.RulesAsync(default)).Any(r => r.Payload == "example.test")))
                 throw new InvalidOperationException("Missing live policy or rule.");
-            File.WriteAllText(result, "ok");
+            Smoke.Record("ok");
         }
         catch (Exception error)
         {
             Environment.ExitCode = 1;
-            if (!string.IsNullOrWhiteSpace(result) &&
-                result == Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? "", "smoke-result.txt"))
-                File.WriteAllText(result, error.ToString());
+            Smoke.Record(error.ToString());
         }
         finally
         {

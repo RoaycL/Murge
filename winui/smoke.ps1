@@ -103,7 +103,13 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        if ($shots.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($shots.Count) images" }
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom)$' })
+        if ($pages.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
+        foreach ($theme in @('', '-dark')) {
+            foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom")) {
+                if ($shot -notin $shots.BaseName) { throw "Missing compact view: $shot" }
+            }
+        }
         if ($EvidenceDirectory) {
             [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
             $shots | Copy-Item -Destination $EvidenceDirectory

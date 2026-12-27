@@ -180,7 +180,7 @@ internal sealed partial class ProvidersPage : NativePage
             if (tools.Count > 0) stack.Children.Add(Row(tools.ToArray()));
             return stack;
         }
-        var update = ActionButton("更新此分类", () => Update(Filtered()));
+        var update = ActionButton("更新远程资源", () => Update(Filtered()));
         var scope = Label("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。", true);
         void Render()
         {
@@ -188,7 +188,7 @@ internal sealed partial class ProvidersPage : NativePage
             filters.Type = filter.SelectedIndex;
             filters.Pending = pending.IsChecked == true;
             int count = rows.Count(e => e.Remote);
-            update.Content = $"更新此分类（{count}）";
+            update.Content = $"更新远程资源（{count}）";
             update.IsEnabled = count > 0;
             scope.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Content = Browse(rows, "搜索资源",

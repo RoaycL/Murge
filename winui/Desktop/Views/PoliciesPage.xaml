@@ -14,127 +14,127 @@
     </Page.Resources>
     <ScrollViewer x:Name="Viewport" SizeChanged="ResizeGroups" VerticalScrollBarVisibility="Auto"
                   HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-    <Grid x:Name="Sections" RowSpacing="10" Padding="0,0,12,12">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <StackPanel x:Name="PolicyTools" Spacing="8" />
-        <Grid Grid.Row="1" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="1.2*" MaxWidth="270" />
-            </Grid.ColumnDefinitions>
-            <TextBlock x:Name="GroupHeading" Text="策略组" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" />
-            <TextBox Grid.Column="1" x:Name="GroupSearch" PlaceholderText="搜索策略组"
-                     AutomationProperties.Name="搜索策略组" TextChanged="SearchChanged" />
-        </Grid>
-        <Grid Grid.Row="2" MinHeight="58">
-            <ListView x:Name="GroupList" MaxHeight="206" ItemContainerStyle="{StaticResource TileContainer}"
-                      AutomationProperties.Name="策略组" SelectionMode="Single" SelectionChanged="GroupChanged"
-                      SizeChanged="ResizeTiles" ScrollViewer.HorizontalScrollMode="Disabled">
-                <ListView.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ItemsWrapGrid Orientation="Horizontal" ItemHeight="102" ItemWidth="180" />
-                    </ItemsPanelTemplate>
-                </ListView.ItemsPanel>
-                <ListView.ItemTemplate>
-                    <DataTemplate>
-                        <Border Style="{StaticResource PanelCard}" Padding="14,10" Margin="4"
-                                Loaded="TileLoaded" Unloaded="TileUnloaded" DataContextChanged="TileChanged">
-                            <Grid RowSpacing="3">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <TextBlock x:Name="Kind" Style="{StaticResource ColumnLabel}" Margin="0,0,18,0" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Row="1" Text="{Binding}" ToolTipService.ToolTip="{Binding}"
-                                           Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Row="2" x:Name="Using" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
-                                <FontIcon Glyph="&#xE76C;" FontSize="11" HorizontalAlignment="Right"
-                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </Grid>
-                        </Border>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
-            <TextBlock x:Name="EmptyGroups" Visibility="Collapsed" VerticalAlignment="Center" TextAlignment="Center"
-                       TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        </Grid>
-        <Grid Grid.Row="3" ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="1.2*" MaxWidth="270" />
-            </Grid.ColumnDefinitions>
-            <Image x:Name="GroupIcon" Visibility="Collapsed" Width="22" Height="22" />
-            <TextBlock Grid.Column="1" x:Name="MemberHeading" Text="节点" VerticalAlignment="Center"
-                       TextTrimming="CharacterEllipsis" MaxLines="1" Style="{StaticResource SectionHeading}" />
-            <TextBox Grid.Column="2" x:Name="MemberSearch" PlaceholderText="搜索节点"
-                     AutomationProperties.Name="搜索节点" TextChanged="SearchChanged" />
-        </Grid>
-        <Border Grid.Row="4" Style="{StaticResource PanelCard}" Padding="14,10">
-            <Grid RowSpacing="8">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="4,0">
-                        <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
-                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                        <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis"
-                                   Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
-                    </StackPanel>
-                    <TextBlock Grid.Column="1" x:Name="GroupType" Style="{StaticResource ColumnLabel}" />
-                </Grid>
-                <ListView Grid.Row="1" x:Name="MemberList" AutomationProperties.Name="可用节点"
-                          MinHeight="54" MaxHeight="324" VerticalAlignment="Top"
-                          SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
-                          ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled">
+        <Grid x:Name="Sections" RowSpacing="10" Padding="0,0,12,12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <StackPanel x:Name="PolicyTools" Spacing="8" />
+            <Grid Grid.Row="1" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="1.2*" MaxWidth="270" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="GroupHeading" Text="策略组" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="GroupSearch" PlaceholderText="搜索策略组"
+                         AutomationProperties.Name="搜索策略组" TextChanged="SearchChanged" />
+            </Grid>
+            <Grid Grid.Row="2" MinHeight="58">
+                <ListView x:Name="GroupList" MaxHeight="206" ItemContainerStyle="{StaticResource TileContainer}"
+                          AutomationProperties.Name="策略组" SelectionMode="Single" SelectionChanged="GroupChanged"
+                          SizeChanged="ResizeTiles" ScrollViewer.HorizontalScrollMode="Disabled">
                     <ListView.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <ItemsWrapGrid Orientation="Horizontal" ItemHeight="54" ItemWidth="216" />
+                            <ItemsWrapGrid Orientation="Horizontal" ItemHeight="102" ItemWidth="180" />
                         </ItemsPanelTemplate>
                     </ListView.ItemsPanel>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Border BorderThickness="1" CornerRadius="10" Margin="4" Padding="12,2"
-                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
-                                <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}" VerticalAlignment="Center"
-                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                            <Border Style="{StaticResource PanelCard}" Padding="14,10" Margin="4"
+                                    Loaded="TileLoaded" Unloaded="TileUnloaded" DataContextChanged="TileChanged">
+                                <Grid RowSpacing="3">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock x:Name="Kind" Style="{StaticResource ColumnLabel}" Margin="0,0,18,0" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Row="1" Text="{Binding}" ToolTipService.ToolTip="{Binding}"
+                                               Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Row="2" x:Name="Using" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
+                                    <FontIcon Glyph="&#xE76C;" FontSize="11" HorizontalAlignment="Right"
+                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
                             </Border>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <TextBlock Grid.Row="1" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
-                           VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBlock Grid.Row="2" x:Name="SelectionHint" Margin="4,0"
-                           TextTrimming="CharacterEllipsis" Style="{StaticResource ColumnLabel}" />
-                <Grid Grid.Row="3" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel x:Name="MemberTools" />
-                    <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
-                            Content="切换节点" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
-                </Grid>
+                <TextBlock x:Name="EmptyGroups" Visibility="Collapsed" VerticalAlignment="Center" TextAlignment="Center"
+                           TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
-        </Border>
-        <InfoBar Grid.Row="5" x:Name="SelectionError" Severity="Error" Title="未能确认节点切换" IsOpen="False" />
-    </Grid>
+            <Grid Grid.Row="3" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="1.2*" MaxWidth="270" />
+                </Grid.ColumnDefinitions>
+                <Image x:Name="GroupIcon" Visibility="Collapsed" Width="22" Height="22" />
+                <TextBlock Grid.Column="1" x:Name="MemberHeading" Text="节点" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" MaxLines="1" Style="{StaticResource SectionHeading}" />
+                <TextBox Grid.Column="2" x:Name="MemberSearch" PlaceholderText="搜索节点"
+                         AutomationProperties.Name="搜索节点" TextChanged="SearchChanged" />
+            </Grid>
+            <Border Grid.Row="4" Style="{StaticResource PanelCard}" Padding="14,10">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="4,0">
+                            <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
+                                       Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis"
+                                       Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="GroupType" Style="{StaticResource ColumnLabel}" />
+                    </Grid>
+                    <ListView Grid.Row="1" x:Name="MemberList" AutomationProperties.Name="可用节点"
+                              MinHeight="54" MaxHeight="324" VerticalAlignment="Top"
+                              SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
+                              ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled">
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsWrapGrid Orientation="Horizontal" ItemHeight="54" ItemWidth="216" />
+                            </ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderThickness="1" CornerRadius="10" Margin="4" Padding="12,2"
+                                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                                    <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}" VerticalAlignment="Center"
+                                               TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock Grid.Row="1" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
+                               VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Grid.Row="2" x:Name="SelectionHint" Margin="4,0"
+                               TextTrimming="CharacterEllipsis" Style="{StaticResource ColumnLabel}" />
+                    <Grid Grid.Row="3" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel x:Name="MemberTools" />
+                        <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
+                                Content="切换节点" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
+                    </Grid>
+                </Grid>
+            </Border>
+            <InfoBar Grid.Row="5" x:Name="SelectionError" Severity="Error" Title="未能确认节点切换" IsOpen="False" />
+        </Grid>
     </ScrollViewer>
 </Page>

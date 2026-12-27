@@ -78,6 +78,7 @@ public sealed partial class MainWindow
         {
             bool compact = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded;
             Navigation.IsPaneToggleButtonVisible = compact;
+            UpdateNavigationMargins();
             PaneSpace.Height = compact ? 0 : _customTitle ? 52 : 26;
             PageLayout.Padding = compact
                 ? new Thickness(16, _customTitle ? 42 : 16, 12, 8)

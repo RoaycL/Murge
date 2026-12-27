@@ -174,7 +174,9 @@ internal sealed partial class AppearancePage : NativePage
         size.SelectionChanged += (_, _) => Preview();
         font.TextChanged += (_, _) => Preview();
         Preview();
-        var apply = ActionButton("应用样式", async () =>
+        var apply = new ContentControl
+        {
+            Content = ActionButton("应用样式", async () =>
             {
                 var color = accent.Text.Trim().ToLowerInvariant();
                 if (size.SelectedIndex < 0) throw new ArgumentException("请选择字号。");
@@ -186,7 +188,8 @@ internal sealed partial class AppearancePage : NativePage
                 if (requestedFont.Length > 0 && saved.Str("fontFamily").Length == 0)
                     throw new ArgumentException("无法识别字体名称，已恢复系统字体。");
                 await Notice("样式已保存", "部分控件会在重新打开页面后采用新样式。");
-            }, true);
+            }, true)
+        };
         void ValidateAccent()
         {
             bool invalid = accent.Text.Trim().Length > 0 && ParseAccent(accent.Text) == null;

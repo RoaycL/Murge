@@ -16,7 +16,10 @@ internal sealed partial class LogsPage : NativePage
     private readonly CheckBox pause = new() { Content = "暂停刷新" };
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
-    private readonly ListView list = new() { MaxHeight = 240 };
+    private readonly ListView list = new()
+    {
+        MaxHeight = 240, ItemTemplate = (DataTemplate)Application.Current.Resources["LogRow"]
+    };
     private readonly List<(string Level, string Module, string Text)> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
     private readonly Button source;
@@ -140,7 +143,7 @@ internal sealed partial class LogsPage : NativePage
             && (module == null || module == l.Module)
             && l.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(l => l.Text).Reverse().ToArray();
         var summary = lines.Count == 0 ? "暂无日志" : visible.Length == 0 ? "没有匹配的日志，请调整筛选条件" :
-            $"{visible.Length} / {lines.Count} 条   ·   最新在前";
+            $"{visible.Length} / {lines.Count} 条   ·   最新在前   ·   选中查看全文";
         count.Text = $"{(app ? "应用日志" : "内核日志")}   ·   {summary}";
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;

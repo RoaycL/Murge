@@ -178,6 +178,7 @@ public sealed partial class MainWindow
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
                             if (compact)
                             {
+                                await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                                 detail.ConnectionDrawer.IsPaneOpen = false;
                                 for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
                                 if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
@@ -196,6 +197,17 @@ public sealed partial class MainWindow
                         if (Back.Visibility != expectedBack)
                             throw new InvalidOperationException("Back control does not match page history.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (compact && page is NativePage { Content: ScrollViewer { ScrollableHeight: > 1 } scroll })
+                        {
+                            scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+                            await Task.Delay(100);
+                            for (int i = 0; i < 20 && scroll.VerticalOffset < scroll.ScrollableHeight - 1; i++)
+                                await Task.Delay(50);
+                            if (scroll.VerticalOffset < scroll.ScrollableHeight - 1)
+                                throw new InvalidOperationException($"Cannot reach the bottom of {route.Id} at {scroll.VerticalOffset}/{scroll.ScrollableHeight}.");
+                            Surface.UpdateLayout();
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-bottom"));
+                        }
                     }
                 }
             }

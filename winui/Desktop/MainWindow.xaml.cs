@@ -166,7 +166,16 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         Navigation.FooterMenuItems.Add(new NavigationViewItemSeparator());
         Navigation.FooterMenuItems.Add(Make("more"));
+        UpdateNavigationMargins();
         Navigation.SelectedItem = _items.GetValueOrDefault(_current ?? "overview") ?? _items["more"];
+    }
+
+    private void UpdateNavigationMargins()
+    {
+        // The compact rail already uses the full width of a native navigation item.
+        var margin = Navigation.DisplayMode == NavigationViewDisplayMode.Expanded ? new Thickness(6, 0, 6, 0) : default;
+        foreach (var item in Navigation.MenuItems.Concat(Navigation.FooterMenuItems).OfType<FrameworkElement>())
+            item.Margin = margin;
     }
 
     internal void Receive(string message)

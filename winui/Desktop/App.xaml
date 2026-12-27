@@ -77,6 +77,10 @@
                 <Setter Property="TextTrimming" Value="CharacterEllipsis" />
                 <Setter Property="VerticalAlignment" Value="Center" />
             </Style>
+            <DataTemplate x:Key="LogRow">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
+                           Margin="0,6" VerticalAlignment="Center" />
+            </DataTemplate>
             <Style x:Key="SecondaryLabel" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>

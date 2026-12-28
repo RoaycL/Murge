@@ -216,6 +216,7 @@ public sealed partial class MainWindow
         Paint("ProfileGreen", contrast ? ink : Argb(0xFF31C95A));
         Paint("SwitchTrackOff", contrast ? ink : Tone(0xFFD6D9DE, 0xFF474952));
         Paint("SwitchKnobBrush", contrast ? paper : Colors.White);
+        Paint("FormPanelBrush", contrast ? paper : Argb(0x0D7F7F7F));
         Paint("ButtonBackground", contrast ? paper : Argb(0x207F7F7F));
         Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
         Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));

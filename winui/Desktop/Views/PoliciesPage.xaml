@@ -56,7 +56,7 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <ContentControl x:Name="GroupList" IsTabStop="False" HorizontalContentAlignment="Stretch"
                                 AutomationProperties.Name="{lang:Local Text='策略组'}" />
-                <StackPanel x:Name="LocalPanel" Visibility="Collapsed" Spacing="12" Margin="0,54,0,0">
+                <StackPanel x:Name="LocalPanel" Visibility="Collapsed" Spacing="12" Margin="0,76,0,0">
                     <TextBlock Text="{lang:Local Text='本地节点'}" Style="{StaticResource SectionHeading}" FontWeight="Normal" />
                     <ContentControl x:Name="NodeTiles" IsTabStop="False" HorizontalContentAlignment="Stretch" />
                     <TextBlock Text="{lang:Local Text='本地节点保存在订阅之外。更新或切换订阅时仍会保留，可将节点加入已有策略组。'}"

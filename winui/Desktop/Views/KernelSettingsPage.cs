@@ -37,7 +37,7 @@ internal static class SettingsLayout
             Padding = new Thickness(12, 10 + halfLine, 12, 12),
             CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
             BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["TextControlBackground"],
+            Background = (Brush)Application.Current.Resources["FormPanelBrush"],
             Child = panel
         };
         var legend = new Border

@@ -190,7 +190,7 @@ internal sealed partial class ProfilesPage : NativePage
         }
         if (!active) actions.Add(Option(L("使用此配置"), Activate));
         actions.Add(Option(L("配置详情"), ShowDetails));
-        if (source.Str("type") == "url") actions.Add(Option(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
+        actions.Add(Option(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
         if (active) actions.Add(Option(L("模式与端口"), () => EditScalars(id, name)));
         actions.Add(Option(L("重命名"), async () =>
         {
@@ -251,11 +251,11 @@ internal sealed partial class ProfilesPage : NativePage
         var remote = source.Str("type") == "url";
         var primary = remote
             ? Dashboard.Quiet(L("更新订阅"), () => Mutate("profiles:update-from-source", id))
-            : Dashboard.Quiet(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id)));
+            : Dashboard.Quiet(active ? L("重新应用") : L("使用此配置"), Activate);
         var help = (string)primary.Content;
         AutomationProperties.SetName(primary, help);
         ToolTipService.SetToolTip(primary, help);
-        primary.Content = AppIcons.Create(remote ? "RotateCw" : "Pencil", 15);
+        primary.Content = AppIcons.Create("RotateCw", 15);
         foreach (var button in new[] { primary, more })
         {
             button.Width = button.Height = button.MinWidth = button.MinHeight = 26;

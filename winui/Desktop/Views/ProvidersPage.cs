@@ -297,7 +297,7 @@ internal sealed partial class ProvidersPage : NativePage
                         await View(owner, $"{entry.Name} · {result.Str("format")}", result.Str("content"));
                     }, entry.Name));
                 if (entry.Remote)
-                    tools.Children.Add(IconButton(L("更新"), "\uE72C", () => Update([entry]), entry.Name));
+                    tools.Children.Add(IconButton(L("更新"), "\uE72C", () => Update(new[] { entry }), entry.Name));
                 var status = Cell(entry.State, true);
                 var color = entry.Error.Length > 0 ? "SystemFillColorCriticalBrush" :
                     entry.Ready ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush";

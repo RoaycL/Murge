@@ -31,6 +31,7 @@
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#C21587F8" />
             <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="White" />
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#1164B9" />
+            <SolidColorBrush x:Key="FormPanelBrush" Color="#0D7F7F7F" />
             <SolidColorBrush x:Key="ButtonBackground" Color="#207F7F7F" />
             <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TextControlBackground" Color="#3DFFFFFF" />

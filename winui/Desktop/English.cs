@@ -1220,6 +1220,7 @@ internal static partial class Locale
         ["已用 {0} / {1}"] = "Used {0} / {1}",
         ["已用 {0}，总量未知"] = "Used {0}, total unknown",
         ["到期时间 {0}"] = "Expires {0}",
+        ["重新应用"] = "Reapply",
         ["使用此配置"] = "Use this profile",
         ["配置模式"] = "Profile mode",
         ["保持原值"] = "Keep original",

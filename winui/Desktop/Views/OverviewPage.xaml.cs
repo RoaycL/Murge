@@ -225,7 +225,7 @@ internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? h
         else group.Children.Add(heading);
         Elevate(left);
         Elevate(right);
-        group.Children.Add(TileGrid([left, right], 280));
+        group.Children.Add(TileGrid(new FrameworkElement[] { left, right }, 280));
         return group;
     }
 

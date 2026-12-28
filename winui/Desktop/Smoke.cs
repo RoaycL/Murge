@@ -1,5 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Net;
@@ -46,7 +49,7 @@ public sealed partial class MainWindow
         var local = RowAt("2026-11-01T17:59:59+08:00");
         var missing = RowAt("");
         if (!new[] { missing, local, whole, newer }.OrderByDescending(Views.ConnectionsPage.StartedAt)
-                .SequenceEqual([newer, whole, local, missing]))
+                .SequenceEqual(new[] { newer, whole, local, missing }))
             throw new InvalidOperationException("Connection order must use instants, with unknown times last.");
     }
 
@@ -361,6 +364,28 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.ProfilesPage library)
+                        {
+                            var buttons = Descendants<Button>(library).Where(b => b.IsLoaded && b.ActualWidth > 0).ToArray();
+                            if (buttons.Count(b => AutomationProperties.GetName(b) == L("重新应用")) != 1 ||
+                                buttons.Any(b => b.Content as string == L("使用此配置")))
+                                throw new InvalidOperationException("Expected one reapply icon and no inline activation button.");
+                            // Opening an inactive tile must only show details. It must not switch the active profile.
+                            var home = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Home · ", StringComparison.Ordinal) == true);
+                            var peer = new ButtonAutomationPeer(home);
+                            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                            for (int i = 0; i < 25 && !library.Details.IsPaneOpen; i++) await Task.Delay(50);
+                            await Task.Delay(300);
+                            if (!library.Details.IsPaneOpen ||
+                                !Descendants<Button>(library.Details.Pane).Any(b => b.IsLoaded && b.Content as string == L("使用此配置")) ||
+                                !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
+                                throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            library.Details.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
+                            if (library.Details.Visibility != Visibility.Collapsed)
+                                throw new InvalidOperationException("The profile drawer did not dismiss.");
+                        }
                         if (!compact && theme == "light" && page is Views.RulesPage testedRules)
                         {
                             stage = "filter and restore local and override rows without mutating settings";

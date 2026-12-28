@@ -306,6 +306,75 @@ pub(crate) fn notify(message: &str) {
     }
 }
 
+/// The existing /traffic stream runs independently of navigation. Keep its
+/// last minute in memory, not a second set of counters derived by the page.
+#[derive(serde::Serialize)]
+struct Rate {
+    timestamp: i64,
+    up: f64,
+    down: f64,
+    #[serde(skip)]
+    totals: (u64, u64),
+}
+
+#[derive(Default)]
+pub(crate) struct ActivityRates(VecDeque<Rate>);
+
+impl ActivityRates {
+    fn expire(&mut self, now: i64) {
+        // A disconnected transport, sleep or clock rollback must not draw a
+        // line between unrelated readings or keep reporting stale speeds.
+        if self
+            .0
+            .back()
+            .is_some_and(|last| !(0..5_000).contains(&now.saturating_sub(last.timestamp)))
+        {
+            self.0.clear();
+        }
+        while self
+            .0
+            .front()
+            .is_some_and(|row| now.saturating_sub(row.timestamp) >= 60_000)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    fn observe(&mut self, frame: &Value) {
+        let (Some(timestamp), Some(up), Some(down), Some(up_total), Some(down_total)) = (
+            frame["timestamp"].as_i64(),
+            frame["up"].as_f64(),
+            frame["down"].as_f64(),
+            frame["upTotal"].as_u64(),
+            frame["downTotal"].as_u64(),
+        ) else {
+            return;
+        };
+        self.expire(timestamp);
+        if self
+            .0
+            .back()
+            .is_some_and(|last| up_total < last.totals.0 || down_total < last.totals.1)
+        {
+            self.0.clear();
+        }
+        if self.0.len() == 60 {
+            self.0.pop_front();
+        }
+        self.0.push_back(Rate {
+            timestamp,
+            up,
+            down,
+            totals: (up_total, down_total),
+        });
+    }
+
+    fn snapshot(&mut self, now: i64) -> Value {
+        self.expire(now);
+        json!(self.0)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ConnectionHistory {
     active: HashMap<String, Value>,
@@ -363,6 +432,27 @@ fn parse_nodes(payload: &[Value]) -> Result<Value, IpcError> {
 }
 
 pub(crate) fn ready(app: &crate::desktop::AppHandle) {
+    let rates = Arc::new(Mutex::new(ActivityRates::default()));
+    app.manage(rates.clone());
+    let samples = rates.clone();
+    app.state::<crate::events::MihomoStreams>().subscribe(
+        crate::events::StreamKind::Traffic,
+        Arc::new(move |frame| {
+            if let Ok(mut rates) = samples.lock() {
+                rates.observe(frame);
+            }
+        }),
+    );
+    app.state::<Arc<crate::kernel::KernelServices>>()
+        .status_listeners()
+        .subscribe(Arc::new(move |status| {
+            if status["phase"] != "running" {
+                if let Ok(mut rates) = rates.lock() {
+                    rates.0.clear();
+                }
+                notify("route-changed");
+            }
+        }));
     let history = Arc::new(Mutex::new(ConnectionHistory::default()));
     app.manage(history.clone());
     app.state::<crate::events::MihomoStreams>().subscribe(
@@ -422,6 +512,26 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
             Ok(Value::Null)
         }
         "winui:parse-nodes" => parse_nodes(&payload),
+        "winui:activity" => {
+            let profile = app
+                .state::<Arc<crate::profile_service::ProfilesService>>()
+                .get_active()?;
+            let meta = &profile["meta"];
+            let mut summary = crate::kernel::build_runtime_summary(meta["name"].as_str());
+            summary["profileId"] = meta["id"].clone();
+            summary["profileUpdatedAt"] = meta["updatedAt"].clone();
+            summary["proxyPhase"] = json!(
+                app.state::<Arc<crate::system_proxy::SystemProxyService>>()
+                    .get_status()
+                    .phase
+            );
+            summary["rates"] = app
+                .state::<Arc<Mutex<ActivityRates>>>()
+                .lock()
+                .map_err(|_| IpcError::internal("无法读取实时速率。"))?
+                .snapshot(crate::usage::epoch_millis_now());
+            Ok(summary)
+        }
         "winui:closed" => {
             let history = app.state::<Arc<Mutex<ConnectionHistory>>>();
             let guard = history

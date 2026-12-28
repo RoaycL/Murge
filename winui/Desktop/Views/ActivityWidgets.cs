@@ -10,7 +10,7 @@ internal sealed partial class ActivityPage
     private readonly TextBlock downMbps = Dashboard.Heading("↓ —"), upMbps = Dashboard.Heading("↑ —");
     private readonly TextBlock gatewayIp = Caption("—"), localIp = Caption("—"), geography = Caption("");
     private readonly TextBlock dnsAverage = Dashboard.Heading("—"), dnsPeak = Caption("—");
-    private readonly Queue<double> dnsSamples = new();
+    private Queue<double> dnsSamples => Ui.Window.Activity.DnsSamples;
     private readonly Grid dnsGraph = new() { Height = 30, ColumnSpacing = 1 };
     private readonly TextBlock widgetDown = Dashboard.Heading("—"), widgetUp = Dashboard.Heading("—");
     private readonly Grid mirror = new() { Height = 120, ColumnSpacing = 2, RowSpacing = 2 };
@@ -76,14 +76,7 @@ internal sealed partial class ActivityPage
         showIp.HorizontalAlignment = HorizontalAlignment.Left;
         AutomationProperties.SetName(showIp, L("外部 IP"));
         AddCard("externalIp", L("外部 IP"), Row(Small(L("网络信息"), ShowNetwork, "\uE76C"),
-            Small(L("查询出口 IP"), async () =>
-            {
-                ClearIp();
-                var current = ipRequest;
-                var result = await Call("network-metadata:resolve", true);
-                if (current != ipRequest || !IsLoaded) return;
-                RememberIp(result);
-            }, "\uE72C")), showIp, geography);
+            Small(L("查询出口 IP"), () => FetchIp(false), "\uE72C")), showIp, geography);
 
         AddCard("usage", L("流量用量"), Small(L("查看历史"), ShowUsage), usageWidget);
         var by = Segments([L("域名"), L("策略")], i => { widgetRank = i + 1; ShowRanking(); });
@@ -113,24 +106,11 @@ internal sealed partial class ActivityPage
             : string.Join("\n", visible.Take(8).Select(row => $"{row.Delay} ms    {row.Name}"));
     }
 
-    private void RememberIp(JsonElement result)
-    {
-        ClearIp();
-        if (result.Str("phase") == "error") throw new InvalidOperationException(result.Str("error", L("查询失败")));
-        var metadata = result.Get("metadata");
-        if (metadata.Str("ip") is not { Length: > 0 } address) return;
-        externalIp = address;
-        external.Text = Mask(address);
-        geography.Text = string.Join("  ", new[] { address.Contains(':') ? "IPv6" : "IPv4", metadata.Str("country"),
-            metadata.Str("city"), metadata.Str("asn") }.Where(value => value.Length > 0));
-    }
-
     private void ResetWidgetSamples()
     {
         policyIcons.Clear();
         nextIconRead = 0;
         networkReset?.Invoke();
-        dnsSamples.Clear();
         DrawDns();
         gatewayIp.Text = localIp.Text = "—";
         downMbps.Text = "↓ —";

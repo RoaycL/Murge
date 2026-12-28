@@ -32,8 +32,7 @@
         <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
                    LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
             <SplitView.Pane>
-                <Border x:Name="Details" Style="{StaticResource PanelCard}" Background="{ThemeResource DesktopPopoverBrush}"
-                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                <Border x:Name="Details" Style="{StaticResource PanelCard}"
                         Padding="20,28,10,20" Margin="0,12,12,12" CornerRadius="19"
                         TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='连接详情'}">
                     <Grid RowSpacing="18">

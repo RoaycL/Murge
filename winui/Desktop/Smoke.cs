@@ -219,6 +219,7 @@ public sealed partial class MainWindow
             stage = "verify native appearance preferences and opaque fallback";
             Smoke.Record(stage);
             CheckAppearance();
+            await Views.ActivitySession.CheckAsync();
             foreach (var compact in new[] { false, true })
             {
                 if (compact)
@@ -244,8 +245,9 @@ public sealed partial class MainWindow
                         await page.RefreshAsync(default);
                         if (page is Views.ActivityPage)
                         {
-                            // Rates require two real counter readings.
-                            await Task.Delay(300);
+                            // Let the live traffic stream deliver a sample even on a cold start.
+                            for (int i = 0; i < 40 && !(await Call("winui:activity")).Get("rates").Rows().Any(); ++i)
+                                await Task.Delay(100);
                             await page.RefreshAsync(default);
                         }
                         ShowLastUpdate();
@@ -275,6 +277,7 @@ public sealed partial class MainWindow
                             var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
                             if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
+                            CheckDrawerBrush(detail.ConnectionDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             detail.ConnectionDrawer.IsPaneOpen = false;
                             for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
@@ -400,6 +403,7 @@ public sealed partial class MainWindow
                                 !Descendants<ToggleSwitch>(library.Details.Pane).Any(t => t.IsLoaded && AutomationProperties.GetName(t) == L("用作机场")) ||
                                 !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
                                 throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
+                            CheckDrawerBrush(library.Details);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             library.Details.IsPaneOpen = false;
                             for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
@@ -448,6 +452,7 @@ public sealed partial class MainWindow
                                 policy.MemberDrawer.Pane is not Border { IsLoaded: true, ActualWidth: > 0 } ||
                                 policy.SelectedMember != "DIRECT")
                                 throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
+                            CheckDrawerBrush(policy.MemberDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             await CheckPolicyLatencyAsync(policy, suffixName);
                             policy.MemberDrawer.IsPaneOpen = false;
@@ -539,6 +544,7 @@ public sealed partial class MainWindow
 
     private async Task CheckActivityAsync(Views.ActivityPage page, string suffix)
     {
+        await CheckActivityMenusAsync(page);
         var badge = Descendants<Grid>(page).First(g => (g.Tag is "rank-process" or "rank-device") && g.ActualWidth > 0);
         static bool HasIcon(Grid badge) => Descendants<BitmapIcon>(badge).Any(i => i.UriSource != null && i.ActualWidth > 0) ||
             Descendants<Image>(badge).Any(i => i.Source != null && i.Visibility == Visibility.Visible && i.ActualWidth > 0);
@@ -574,9 +580,64 @@ public sealed partial class MainWindow
             services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
             (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")
             throw new InvalidOperationException("Opening network details should list all sources and services without starting external checks.");
+        CheckDrawerBrush(drawer);
         await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-drawer"));
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The network information drawer did not detach.");
+        if (suffix.Length == 0) await CheckActivityResumeAsync(page);
+    }
+
+    private void CheckDrawerBrush(SplitView drawer)
+    {
+        if (drawer.Pane is not Border { Background: DrawerBrush brush } ||
+            brush.FallbackColor != PopoverColor || brush.FilterActive != BlurBehindDrawers)
+            throw new InvalidOperationException($"Drawer failed to apply the current theme and effects (blur={BlurBehindDrawers}).");
+    }
+
+    private async Task CheckActivityResumeAsync(Views.ActivityPage original)
+    {
+        Smoke.Record("Verify activity history and IP continuity during navigation");
+        var sample = (await Call("winui:activity")).Get("rates").Rows().LastOrDefault().Int("timestamp");
+        if (sample <= 0) throw new InvalidOperationException("No live samples received from the loopback core.");
+        var lookup = Activity.Exit;
+        var response = new TaskCompletionSource<JsonElement>();
+        var first = lookup.Resolve(() => response.Task);
+        if (lookup.Resolve(() => throw new InvalidOperationException("Duplicate lookup")) != first)
+            throw new InvalidOperationException("An in-flight IP request was not shared.");
+        ShowPage("overview");
+        await WaitForViewAsync(() => !original.IsLoaded, "Activity view was retained after navigation.");
+        var page = (Views.ActivityPage)ShowPage("activity");
+        await page.RefreshAsync(default);
+        await WaitForViewAsync(() => page.IsLoaded, "Cannot return to the activity page.");
+        if (Activity.Exit != lookup || !page.HasRateSample(sample))
+            throw new InvalidOperationException("Navigation discarded the exit lookup or live speed history.");
+        var button = Descendants<Button>(page).Single(b => AutomationProperties.GetAutomationId(b) == "ActivityIp");
+        var address = (TextBlock)button.Content;
+        response.SetResult(JsonSerializer.SerializeToElement(new
+        {
+            phase = "ready", provider = "ipwhois", metadata = new { ip = "203.0.113.42" }
+        }));
+        await first;
+        await WaitForViewAsync(() => address.Text == "203.•••.•••.42", "Returning during lookup lost the masked IP.");
+        InvokeSmokeButton(button);
+        await WaitForViewAsync(() => address.Text == "203.0.113.42", "Failed to reveal a known address.");
+        ShowPage("overview");
+        await WaitForViewAsync(() => !page.IsLoaded, "Leaving activity did not unload the page.");
+        var next = (Views.ActivityPage)ShowPage("activity");
+        await next.RefreshAsync(default);
+        await WaitForViewAsync(() => Descendants<Button>(next).Any(b => AutomationProperties.GetAutomationId(b) == "ActivityIp" &&
+            b.Content is TextBlock { Text: "203.•••.•••.42" }), "Returning leaked or discarded the previous address.");
+        await CaptureAsync(Smoke.ScreenshotPath("activity-resume"));
+        await lookup.Resolve(() => Task.FromException<JsonElement>(new TimeoutException("Offline")));
+        if (lookup.Due || lookup.Error == null || lookup.Current.Get("metadata").Str("ip") != "203.0.113.42")
+            throw new InvalidOperationException("A timeout erased the previous IP or triggered a retry loop.");
+        var late = new TaskCompletionSource<JsonElement>();
+        var stale = lookup.Resolve(() => late.Task);
+        Activity.Reset();
+        late.SetResult(await response.Task);
+        await stale;
+        if (Activity.Exit.Current.ValueKind != JsonValueKind.Undefined)
+            throw new InvalidOperationException("An old network lookup overwrote the next network's state.");
     }
 
     private async Task CheckRenameAsync(Views.ProfilesPage page, string suffix)

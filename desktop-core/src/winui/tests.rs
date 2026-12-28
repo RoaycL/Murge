@@ -237,6 +237,43 @@ fn abi_rejects_bad_buffers_and_unrecognized_requests_before_loading_settings() {
 }
 
 #[test]
+fn activity_rates_survive_readers_but_not_stalled_or_restarted_streams() {
+    let mut rates = ActivityRates::default();
+    let frame = |at: i64, total: u64| {
+        json!({
+            "timestamp": at, "up": total, "down": total * 2,
+            "upTotal": total * 100, "downTotal": total * 200,
+        })
+    };
+    for i in 1..=65 {
+        rates.observe(&frame(i * 500, i as u64));
+    }
+    let first = rates.snapshot(32_500);
+    assert_eq!(first.as_array().unwrap().len(), 60);
+    assert_eq!(first[0], json!({"timestamp":3000, "up":6.0, "down":12.0}));
+    for i in 66..=85 {
+        rates.observe(&frame(i * 500, i as u64));
+    }
+    // Reopening a page reads both the earlier measurements and those
+    // collected while it had no consumer. Reads do not consume frames.
+    let second = rates.snapshot(42_500);
+    assert_eq!(second[39], first[59]);
+    assert_eq!(second[59]["up"], 85.0);
+    assert_eq!(second, rates.snapshot(42_501));
+    rates.observe(&frame(43_000, 1));
+    assert_eq!(rates.0.len(), 1);
+    rates.observe(&frame(100_000, 2));
+    assert_eq!(rates.0.len(), 1);
+    assert_eq!(rates.snapshot(105_000), json!([]));
+
+    for i in 1..=35 {
+        rates.observe(&frame(i * 2_000, i as u64));
+    }
+    assert_eq!(rates.snapshot(70_000).as_array().unwrap().len(), 30);
+    assert_eq!(rates.snapshot(68_000), json!([]));
+}
+
+#[test]
 fn closed_connections_ignore_incomplete_snapshots_and_keep_last_totals() {
     let mut history = ConnectionHistory::default();
     for bytes in [10, 99] {

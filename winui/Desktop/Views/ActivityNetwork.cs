@@ -47,13 +47,13 @@ internal sealed partial class ActivityPage
     {
         int current = ++reportId;
         bool Active() => IsLoaded && reportId == current;
-        // Opening a report reads the local provider catalog and cache only. Queries leave the machine
-        // only after the user chooses Refresh, a single provider, or a service test.
+        // Opening the drawer never starts a request. The provider selection is global,
+        // but only this route's session can supply addresses for the table.
         var providers = (await Call("network-metadata:get-providers")).Rows().ToArray();
         var state = await Call("network-metadata:get-state");
         if (!Active()) return;
         if (providers.Length == 0) throw new InvalidOperationException(L("当前没有可用的网络信息服务。"));
-        var results = new Dictionary<string, JsonElement> { [state.Str("provider")] = state };
+        var session = Ui.Window.Activity;
         var picker = new ComboBox { Header = L("信息服务"), ItemsSource = providers.Select(row => row.Str("label")).ToArray(),
             SelectedIndex = Math.Max(0, Array.FindIndex(providers, p => p.Str("id") == state.Str("provider"))),
             HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -80,6 +80,8 @@ internal sealed partial class ActivityPage
 
         void Render()
         {
+            var lookup = session.Exit;
+            refresh.IsEnabled = choose.IsEnabled = query.IsEnabled = picker.IsEnabled && !lookup.Busy;
             reveal.Content = revealed ? L("隐藏") : L("显示");
             AutomationProperties.SetName(reveal, revealed ? L("隐藏出口 IP") : L("显示完整 IP"));
             bool available = false;
@@ -88,7 +90,7 @@ internal sealed partial class ActivityPage
                 (1.3, NetworkCell(L("地区 · 城市"), true)), (.8, NetworkCell("ASN", true))));
             foreach (var provider in providers)
             {
-                var item = results.GetValueOrDefault(provider.Str("id"));
+                var item = lookup.Results.GetValueOrDefault(provider.Str("id"));
                 bool failed = item.Str("phase") == "error";
                 var meta = failed ? default : item.Get("metadata");
                 var address = meta.Str("ip");
@@ -101,7 +103,7 @@ internal sealed partial class ActivityPage
                 if (meta.Int("fetchedAt") > 0)
                     ToolTipService.SetToolTip(name, $"{name.Text}\n{LocalForms.Time(meta.Int("fetchedAt"))}");
                 string geo = string.Join(" · ", new[] { meta.Str("country"), meta.Str("city") }.Where(x => x.Length != 0));
-                if (failed) geo = item.Str("error", L("查询失败，请重试"));
+                if (failed) geo = L(item.Str("error", "查询失败，请重试"));
                 var location = NetworkCell(geo.Length == 0 ? "—" : geo);
                 if (failed) location.Foreground = Color("SystemFillColorCriticalBrush");
                 table.Children.Add(NetworkRow("network-provider", (1, name), (1.35, ipCell), (1.3, location),
@@ -121,46 +123,39 @@ internal sealed partial class ActivityPage
         {
             if (!picker.IsEnabled || picker.SelectedIndex < 0) return;
             string provider = providers[picker.SelectedIndex].Str("id");
-            ClearIp();
-            int request = ipRequest;
-            bool Current() => Active() && request == ipRequest;
+            var lookup = session.Exit;
+            if (lookup.Busy) return;
+            await HideIp();
             revealed = false;
-            picker.IsEnabled = refresh.IsEnabled = choose.IsEnabled = query.IsEnabled = false;
+            picker.IsEnabled = false;
             refresh.Content = L("检测中…");
-            if (all) results.Clear();
-            else results.Remove(provider);
             Error("");
             Render();
-            try
+            await lookup.Resolve(async () =>
             {
                 if (all)
                 {
                     var snapshot = await Call("network-metadata:resolve-all", true);
-                    if (!Current()) return;
                     foreach (var row in snapshot.Get("results").Rows())
-                        results[row.Str("providerId")] = row.Get("state");
-                    provider = state.Str("provider");
+                        lookup.Results[row.Str("providerId")] = row.Get("state");
+                    return lookup.Results.GetValueOrDefault(state.Str("provider"));
                 }
-                else
-                {
-                    var selected = await Call("network-metadata:select-provider", provider);
-                    if (!Current()) return;
-                    if (selected.Str("provider") != provider) throw new InvalidOperationException(L("信息服务切换未生效。"));
-                    state = selected;
-                    var result = fetch ? await Call("network-metadata:resolve", true) : selected;
-                    if (!Current()) return;
-                    results[provider] = result;
-                }
-                if (results.TryGetValue(provider, out var primary) && primary.Str("phase") == "ready")
-                    RememberIp(primary);
-            }
-            catch (Exception ex) { if (Current()) Error(ex.Message); }
-            finally
+                var selected = await Call("network-metadata:select-provider", provider);
+                if (selected.Str("provider") != provider) throw new InvalidOperationException(L("信息服务切换未生效。"));
+                state = selected;
+                if (fetch && session.Exit == lookup) return await Call("network-metadata:resolve", true);
+                // A provider-only cache hit may predate a route change.
+                return lookup.Results.TryGetValue(provider, out var result) ? result :
+                    JsonSerializer.SerializeToElement(new { provider, phase = "idle" });
+            });
+            picker.IsEnabled = true;
+            refresh.Content = L("刷新");
+            if (lookup == session.Exit && IsLoaded)
             {
-                picker.IsEnabled = refresh.IsEnabled = choose.IsEnabled = query.IsEnabled = true;
-                refresh.Content = L("刷新");
-                if (Active()) Render();
+                PresentExit(lookup);
+                if (Active()) Error(lookup.Error ?? "");
             }
+            if (Active()) Render();
         }
 
         picker.SelectionChanged += (_, _) => Describe();
@@ -197,14 +192,19 @@ internal sealed partial class ActivityPage
         DisplayLatency();
         void Reset()
         {
-            results.Clear();
+            picker.IsEnabled = true;
             revealed = false;
             clearTests();
             Render();
             Error(L("网络状态已变化，请重新查询。"));
         }
         networkReset = Reset;
-        table.Unloaded += (_, _) => { if (networkReset == (Action)Reset) networkReset = null; };
+        refreshIpTable = Render;
+        table.Unloaded += (_, _) =>
+        {
+            if (networkReset == (Action)Reset) networkReset = null;
+            if (refreshIpTable == (Action)Render) refreshIpTable = null;
+        };
         // The expander may not have been realized on the previous opening.
         countersPanel?.Children.Clear();
         countersPanel = Row(directCount, memory, upRate.Total, downRate.Total);
@@ -213,7 +213,16 @@ internal sealed partial class ActivityPage
             Content = Stack(picker, summary, Row(choose, query), Dashboard.Heading(L("网络延迟")), delay, countersPanel) };
         var body = Stack(Dashboard.Line(Caption(L("出口网络信息")), Row(refresh, reveal)), table, error,
             new Border { Height = 1, Background = Color("DividerStrokeColorDefaultBrush") }, tests);
-        OpenReport(L("网络信息"), [Card("", body), Caption(L("仅在手动查询或测试时访问外部服务。")), more], headerAction: measure);
+        var auto = SettingsLayout.Switch(L("自动查询外部 IP"), session.AutoIp);
+        auto.Toggled += async (_, _) =>
+        {
+            if (auto.IsOn == session.AutoIp) return;
+            try { session.SetAutoIp(auto.IsOn); }
+            catch (Exception ex) { auto.IsOn = session.AutoIp; Error(ex.Message); return; }
+            if (session.AutoIp && session.Exit.Due && !Smoke.Enabled) await FetchIp(false);
+        };
+        OpenReport(L("网络信息"), [Card("", body), auto,
+            Caption(L("自动查询只访问当前信息服务。全部数据源和服务解锁测试需手动刷新。")), more], headerAction: measure);
         if (latencyInFlight != null) await WatchLatency();
     }
 

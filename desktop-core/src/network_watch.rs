@@ -89,6 +89,9 @@ pub fn start(app: crate::desktop::AppHandle) {
             }
             let snapshot = read_snapshot().await;
             if tracker.observe(snapshot.as_ref()) && kernel_running(&app) {
+                // Two gateways can have the same display name. Invalidate
+                // latency without exposing the adapter or gateway identity.
+                crate::winui::notify("network-changed");
                 if let Some(client) = controller(&app) {
                     crate::diag!(
                         "[network-watch] network changed; flushing DNS and closing connections"
@@ -117,6 +120,7 @@ pub fn repair_after_resume(app: crate::desktop::AppHandle) {
                 error.extract_message()
             );
         }
+        crate::winui::notify("network-changed");
     });
 }
 

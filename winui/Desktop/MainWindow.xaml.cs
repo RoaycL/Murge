@@ -15,6 +15,7 @@ public interface IRefreshPage
 
 public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 {
+    internal ActivitySession Activity { get; } = new();
     private readonly DispatcherTimer _timer = new();
     private readonly Dictionary<string, NavigationViewItem> _items = [];
     private readonly Stack<string> _history = new();
@@ -63,6 +64,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Closed += (_, _) =>
         {
             _closed = true;
+            Activity.Reset();
             trayPopup?.DisposeWindow();
             _timer.Stop();
             _request?.Cancel();
@@ -270,9 +272,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             OnTrayError(new InvalidOperationException(message["tray-error:".Length..]));
             return;
         }
-        if (message == "tray-mode-changed")
+        if (message is "tray-mode-changed" or "network-changed" or "route-changed")
         {
-            if (AppWindow.IsVisible && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
+            Activity.Reset();
+            if ((message == "tray-mode-changed" || _page is ActivityPage) &&
+                AppWindow.IsVisible && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
                 _ = RefreshAsync();
             return;
         }
@@ -436,6 +440,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         if (_closed || _request != null || _page == null) return;
         if (manual && !await MayDiscardAsync(L("刷新本页将丢失未保存的修改。"))) return;
         if (manual && _page is RulesPage rules) rules.InvalidateSources();
+        if (manual && _page is ActivityPage activity) activity.RequestRetest();
         _timer.Stop();
         using var request = new CancellationTokenSource();
         _request = request;

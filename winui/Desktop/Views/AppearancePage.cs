@@ -489,7 +489,8 @@ internal sealed partial class AppearancePage : EditorPage
             palette.Children.Add(option);
         }
         var pickerHost = new ContentControl();
-        var flyout = new Flyout { Content = ScrollContent(Stack(field, pickerHost), 320) };
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
+            Content = ScrollContent(Stack(field, pickerHost), 320) };
         var pick = new Button { Flyout = flyout, Width = 34, Height = 32, Padding = new Thickness(0),
             Content = AppIcons.Create("Palette", 16) };
         AutomationProperties.SetName(pick, L("自定义强调色"));

@@ -101,7 +101,7 @@
                             AutomationProperties.Name="{lang:Local Text='本地节点与策略组'}" MinWidth="28" MinHeight="28" Padding="5">
                         <BitmapIcon UriSource="ms-appx:///Assets/Icons/Ellipsis.png" Width="16" Height="16" />
                         <Button.Flyout>
-                            <MenuFlyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
                                 <MenuFlyoutItem Text="{lang:Local Text='本地节点与策略组'}" Tag="/local-nodes" Click="Manage" />
                                 <MenuFlyoutItem Text="{lang:Local Text='代理集合'}" Tag="/providers" Click="Manage" />
                             </MenuFlyout>
@@ -123,8 +123,7 @@
         <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
                    LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
             <SplitView.Pane>
-                <Border Background="{ThemeResource DesktopPopoverBrush}" CornerRadius="19" Margin="0,12,12,12"
-                        BorderThickness="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                <Border CornerRadius="19" Margin="0,12,12,12" BorderThickness="1"
                         Padding="20,25,20,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
                     <Grid RowSpacing="10">
                         <Grid.RowDefinitions>

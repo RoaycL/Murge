@@ -7,6 +7,7 @@ namespace Client.Views;
 internal sealed partial class ActivityPage
 {
     private Action? networkReset;
+    private Action? refreshNetworkLatency;
 
     private static TextBlock NetworkCell(string value, bool muted = false)
     {
@@ -163,7 +164,8 @@ internal sealed partial class ActivityPage
         Render();
         var tests = ServiceTable(Active, out var clearTests);
         var delay = Caption("");
-        void DisplayLatency()
+        AutomationProperties.SetAutomationId(delay, "NetworkLatency");
+        void RenderLatency()
         {
             delay.Text = $"{L("路由")} {gateway.Text}   ·   DNS {dnsDelay.Text}\n{node.Text} {proxyDelay.Text}   ·   {L("直连延迟")} {directLatency.Text}";
         }
@@ -179,7 +181,7 @@ internal sealed partial class ActivityPage
             catch (Exception ex) { if (Active()) Error(ex.Message); }
             finally
             {
-                if (Active()) DisplayLatency();
+                if (Active()) RenderLatency();
                 measure.Content = L("重新检测");
                 measure.IsEnabled = true;
             }
@@ -189,9 +191,10 @@ internal sealed partial class ActivityPage
             _ = RefreshLatency();
             await WatchLatency();
         };
-        DisplayLatency();
+        RenderLatency();
         void Reset()
         {
+            delay.Text = "—";
             picker.IsEnabled = true;
             revealed = false;
             clearTests();
@@ -199,10 +202,12 @@ internal sealed partial class ActivityPage
             Error(L("网络状态已变化，请重新查询。"));
         }
         networkReset = Reset;
+        refreshNetworkLatency = RenderLatency;
         refreshIpTable = Render;
         table.Unloaded += (_, _) =>
         {
             if (networkReset == (Action)Reset) networkReset = null;
+            if (refreshNetworkLatency == (Action)RenderLatency) refreshNetworkLatency = null;
             if (refreshIpTable == (Action)Render) refreshIpTable = null;
         };
         // The expander may not have been realized on the previous opening.

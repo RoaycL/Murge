@@ -463,6 +463,7 @@ internal sealed partial class ActivityPage : NativePage
         dnsDelay.Text = Ms("dnsMs");
         gatewayIp.Text = result.Str("gatewayIp", "—");
         DrawDns();
+        refreshNetworkLatency?.Invoke();
     }
 
     private async Task TestBandwidth()

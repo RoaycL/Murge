@@ -3,10 +3,31 @@ namespace Client.Views;
 internal sealed partial class ActivityPage
 {
     internal bool HasRateSample(long timestamp) => samples.Any(row => row.At == timestamp);
+
+    internal async Task CheckHiddenRefreshAsync()
+    {
+        var response = new TaskCompletionSource<JsonElement>();
+        var request = Ui.Window.Activity.Exit.Resolve(() => response.Task);
+        var refresh = FetchIp(false);
+        await ToggleIp();
+        await HideIp();
+        response.SetResult(JsonSerializer.SerializeToElement(new
+        {
+            phase = "ready", provider = "ipwhois", metadata = new { ip = "198.51.100.7" }
+        }));
+        await Task.WhenAll(request, refresh);
+        if (external.Text != "198.•••.•••.7" || ip.Text.Length != 0)
+            throw new InvalidOperationException("Hiding the address lost the new measurement or revealed it.");
+    }
 }
 
 internal sealed partial class ActivitySession
 {
+    internal void SeedLatency() => Latency = JsonSerializer.SerializeToElement(new
+    {
+        gatewayMs = 2, dnsMs = 13, proxyMs = 37, proxyNode = "Smoke", directMs = 29
+    });
+
     // No live probes, DNS requests or waits for a real minute in Windows smoke.
     internal static async Task CheckAsync()
     {

@@ -103,9 +103,11 @@ internal sealed partial class ActivityPage
         await lookup.Resolve(() => Smoke.Enabled
             ? throw new InvalidOperationException("Smoke mode must not query external providers.")
             : Call("network-metadata:resolve", true));
-        if (!IsLoaded || lookup != Ui.Window.Activity.Exit || request != ipRequest) return;
+        if (!IsLoaded || lookup != Ui.Window.Activity.Exit) return;
+        // Hiding the address invalidates permission to reveal it, not the
+        // measurement. The table must also leave its busy state.
         PresentExit(lookup);
-        if (reveal && lookup.Error == null && externalIp != null)
+        if (request == ipRequest && reveal && lookup.Error == null && externalIp != null)
             RevealIp(externalIp, request);
     }
 
@@ -113,8 +115,8 @@ internal sealed partial class ActivityPage
     {
         var metadata = lookup.Current.Get("metadata");
         externalIp = metadata.Str("ip") is { Length: > 0 } address ? address : null;
-        ip.Text = "";
-        external.Text = externalIp != null ? Mask(externalIp)
+        if (ip.Text != externalIp) ip.Text = "";
+        external.Text = ip.Text.Length != 0 ? ip.Text : externalIp != null ? Mask(externalIp)
             : lookup.Busy ? L("正在查询出口 IP…")
             : lookup.Error != null ? L("点击重试") : "—";
         geography.Text = lookup.Error ?? (externalIp == null ? "" : string.Join("  ", new[]

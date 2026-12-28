@@ -606,6 +606,7 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("An in-flight IP request was not shared.");
         ShowPage("overview");
         await WaitForViewAsync(() => !original.IsLoaded, "Activity view was retained after navigation.");
+        Activity.SeedLatency();
         var page = (Views.ActivityPage)ShowPage("activity");
         await page.RefreshAsync(default);
         await WaitForViewAsync(() => page.IsLoaded, "Cannot return to the activity page.");
@@ -631,9 +632,25 @@ public sealed partial class MainWindow
         await lookup.Resolve(() => Task.FromException<JsonElement>(new TimeoutException("Offline")));
         if (lookup.Due || lookup.Error == null || lookup.Current.Get("metadata").Str("ip") != "203.0.113.42")
             throw new InvalidOperationException("A timeout erased the previous IP or triggered a retry loop.");
+        await next.CheckHiddenRefreshAsync();
+        await next.ShowNetwork();
+        var drawer = next.ReportDrawer;
+        await WaitForViewAsync(() => drawer.IsPaneOpen && Descendants<Expander>(drawer.Pane).Any(),
+            "Missing report after returning to activity.");
+        var more = Descendants<Expander>(drawer.Pane).Single();
+        more.IsExpanded = true;
+        TextBlock? Reading() => Descendants<TextBlock>(drawer.Pane).FirstOrDefault(t =>
+            AutomationProperties.GetAutomationId(t) == "NetworkLatency");
+        await WaitForViewAsync(() => Reading()?.Text.Contains("Smoke 37 ms") == true,
+            "The drawer did not inherit the last measured latency.");
         var late = new TaskCompletionSource<JsonElement>();
         var stale = lookup.Resolve(() => late.Task);
         Activity.Reset();
+        await next.RefreshAsync(default);
+        await WaitForViewAsync(() => Reading() is { } reading && reading.Text.Contains("DNS") &&
+            !reading.Text.Contains("Smoke"), "An open drawer still shows the previous route's delay.");
+        drawer.IsPaneOpen = false;
+        await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The resumed report did not detach.");
         late.SetResult(await response.Task);
         await stale;
         if (Activity.Exit.Current.ValueKind != JsonValueKind.Undefined)

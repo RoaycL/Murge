@@ -136,11 +136,14 @@ public sealed partial class MainWindow
             if (!Smoke.Enabled && !changing && AppWindow.IsVisible) timer.Start();
         }
 
-        internal static RectInt32 Place(PointInt32 point, RectInt32 area, double scale, double height)
+        internal static RectInt32 Place(PointInt32 point, RectInt32 area, double scale, double height,
+            int frameWidth = 0, int frameHeight = 0)
         {
             int margin = (int)Math.Round(8 * scale);
-            int width = Math.Clamp((int)Math.Round(TrayPanel.PanelWidth * scale), 1, Math.Max(1, area.Width - margin * 2));
-            int h = Math.Clamp((int)Math.Round(Math.Clamp(height, 30, TrayPanel.PanelMaxHeight) * scale), 1, Math.Max(1, area.Height - margin * 2));
+            int FitSize(double dips, int frame, int available) =>
+                Math.Clamp((int)Math.Round(dips * scale) + frame, 1, Math.Max(1, available - margin * 2));
+            int width = FitSize(TrayPanel.PanelWidth, frameWidth, area.Width);
+            int h = FitSize(Math.Clamp(height, 30, TrayPanel.PanelMaxHeight), frameHeight, area.Height);
             int Fit(int origin, int length, int cursor, int size)
             {
                 int low = origin + margin;
@@ -151,9 +154,14 @@ public sealed partial class MainWindow
 
         private void ResizeMenu(double height)
         {
-            var rect = Place(anchor, work, scale, height);
+            // Even a borderless presenter can retain a non-client frame. Size
+            // the XAML content in DIPs, but fit the entire HWND in the work area.
+            var outer = AppWindow.Size;
+            var client = AppWindow.ClientSize;
+            var rect = Place(anchor, work, scale, height,
+                Math.Max(0, outer.Width - client.Width), Math.Max(0, outer.Height - client.Height));
             if (AppWindow.Position.X != rect.X || AppWindow.Position.Y != rect.Y ||
-                AppWindow.Size.Width != rect.Width || AppWindow.Size.Height != rect.Height)
+                outer.Width != rect.Width || outer.Height != rect.Height)
                 AppWindow.MoveAndResize(rect);
         }
 

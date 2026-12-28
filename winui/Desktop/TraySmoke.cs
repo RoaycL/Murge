@@ -33,7 +33,10 @@ public sealed partial class MainWindow
         var secondary = TrayPopup.Place(new PointInt32(-8, 998), new RectInt32(-1440, 0, 1440, 1000), 1.5, 900);
         if (secondary.X != -444 || secondary.Y != 88 || secondary.Width != 432 || secondary.Height != 900)
             throw new InvalidOperationException($"Tray placement on a secondary display: {secondary}.");
-        var small = TrayPopup.Place(new PointInt32(0, 0), new RectInt32(0, 0, 360, 500), 2, 900);
+        var framed = TrayPopup.Place(new PointInt32(-8, 998), new RectInt32(-1440, 0, 1440, 1000), 1.5, 300, 8, 10);
+        if (framed.X != -452 || framed.Y != 528 || framed.Width != 440 || framed.Height != 460)
+            throw new InvalidOperationException("Tray frame must be measured in physical pixels.");
+        var small = TrayPopup.Place(new PointInt32(0, 0), new RectInt32(0, 0, 360, 500), 2, 900, 12, 12);
         if (small.X != 16 || small.Y != 16 || small.Width != 328 || small.Height != 468)
             throw new InvalidOperationException("Tray must fit the work area at 200% scale.");
 
@@ -47,11 +50,15 @@ public sealed partial class MainWindow
         {
             var model = TraySample(suffix.Length == 0 ? "light" : "dark");
             popup.Toggle(new PointInt32(area.X + area.Width, area.Y + area.Height), model);
-            await Task.Delay(200);
             var menu = popup.Menu;
+            await WaitForViewAsync(() => menu.IsLoaded && menu.ActualWidth > 0 && menu.ActualHeight > 0,
+                "Tray panel did not load.");
+            menu.UpdateLayout();
             if (AppWindow.IsVisible || !popup.AppWindow.IsVisible || popup.AppWindow.IsShownInSwitchers ||
-                Math.Abs(menu.ActualWidth - TrayPanel.PanelWidth) > 2 || menu.ActualHeight < 300)
-                throw new InvalidOperationException($"Bad tray window: {menu.ActualWidth}×{menu.ActualHeight}.");
+                Math.Abs(menu.ActualWidth - TrayPanel.PanelWidth) > 2 || Math.Abs(menu.ActualHeight - 499) > 2)
+                throw new InvalidOperationException($"Bad tray window: panel={menu.ActualWidth}×{menu.ActualHeight}, " +
+                    $"outer={popup.AppWindow.Size}, client={popup.AppWindow.ClientSize}, main={AppWindow.IsVisible}, " +
+                    $"popup={popup.AppWindow.IsVisible}, switchers={popup.AppWindow.IsShownInSwitchers}.");
             Button Find(string id) => Descendants<Button>(menu).First(b => AutomationProperties.GetAutomationId(b) == id);
             async Task Click(string id)
             {

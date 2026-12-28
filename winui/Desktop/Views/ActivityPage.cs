@@ -35,10 +35,11 @@ internal sealed partial class ActivityPage : NativePage
     private readonly TextBlock bandwidth = Label("");
     private readonly TextBlock services = Label("");
     private readonly TextBlock ip = Label("");
+    private static readonly string[] ServiceNames = ["ChatGPT", "Gemini", "Claude", "Grok", "Netflix", "Disney+", "TikTok",
+        "YouTube", "GitHub", "Spotify"];
     private readonly ComboBox service = new()
     {
-        ItemsSource = new[] { L("全部服务"), "ChatGPT", "Gemini", "Claude", "Grok", "Netflix", "Disney+", "TikTok",
-            "YouTube", "GitHub", "Spotify" },
+        ItemsSource = ServiceNames.Prepend(L("全部服务")).ToArray(),
         SelectedIndex = 0, MinWidth = 132
     };
     private int rank;
@@ -322,6 +323,7 @@ internal sealed partial class ActivityPage : NativePage
         if (Unavailable(kernel) is { } message)
         {
             live.Visibility = context.Visibility = Visibility.Collapsed;
+            UpdatePulse();
             offline.Visibility = Visibility.Visible;
             network.Text = message;
             timestamp = 0;
@@ -343,6 +345,7 @@ internal sealed partial class ActivityPage : NativePage
         var snapshot = await Call("mihomo:get-connections");
         if (token.IsCancellationRequested || version != generation) return;
         live.Visibility = Visibility.Visible;
+        UpdatePulse();
         var previous = (networkName.Text, profile.Text, mode);
         mode = config.Str("mode");
         offline.Visibility = Visibility.Collapsed;
@@ -408,13 +411,20 @@ internal sealed partial class ActivityPage : NativePage
 
     private async Task ChangeMode(string requested)
     {
-        if (requested == mode || !await Confirm(L("切换出站模式"), L("只更改当前内核的出站模式。切换时将断开现有连接。")) || !IsLoaded) return;
+        if (switching || requested == mode || !IsLoaded) return;
         switching = true;
         generation++;
         try
         {
-            await Call("mihomo:patch-config", new { mode = requested });
+            // A tray switch can precede the next dashboard refresh. Even a redundant
+            // mode patch would tell the core to close existing connections.
             var config = await Call("mihomo:get-config");
+            if (!IsLoaded) return;
+            if (config.Str("mode") != requested)
+            {
+                await Call("mihomo:patch-config", new { mode = requested });
+                config = await Call("mihomo:get-config");
+            }
             if (config.Str("mode") != requested) throw new InvalidOperationException(L("内核未应用所选模式，请刷新确认。"));
         }
         finally { switching = false; }

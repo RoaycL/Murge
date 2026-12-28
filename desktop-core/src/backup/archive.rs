@@ -17,6 +17,7 @@ pub const MAX_FILES: usize = 500;
 pub const ROOT_FILES: &[&str] = &[
     "app-settings.json",
     "core-settings.json",
+    "outbound-mode.json",
     "dns-enhancement.json",
     "sniffer-enhancement.json",
     "tun-config.json",

@@ -19,6 +19,7 @@ use crate::events::{EventHub, EventListener};
 use native::{signed_fields_match, Offer};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Shown for debug builds or when the release key is unavailable.
 const NOT_SUPPORTED: &str = "当前构建不支持自动更新（仅安装版可用）";
@@ -404,6 +405,56 @@ pub fn feed_base_candidates(direct: &str, last_good: Option<&str>) -> Vec<String
     all
 }
 
+/// A failing mirror must not trigger a new DNS request every poll, download
+/// fallback or rejected-offer retry. Keep direct GitHub eligible at all times.
+#[derive(Default)]
+struct MirrorBackoff {
+    paused: std::collections::HashMap<&'static str, (u64, Instant)>,
+}
+
+impl MirrorBackoff {
+    fn mirror(base: &str) -> Option<&'static str> {
+        GITHUB_PROXIES.into_iter().find(|host| {
+            base.strip_prefix(*host)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    fn candidates(&self, direct: &str, last_good: Option<&str>, now: Instant) -> Vec<String> {
+        let mut bases = feed_base_candidates(direct, last_good);
+        bases.retain(|base| {
+            Self::mirror(base)
+                .and_then(|host| self.paused.get(host))
+                .is_none_or(|(_, deadline)| now >= *deadline)
+        });
+        bases
+    }
+
+    fn record(&mut self, base: &str, success: bool, now: Instant) {
+        let Some(host) = Self::mirror(base) else {
+            return;
+        };
+        if success {
+            self.paused.remove(host);
+            return;
+        }
+        // Back off for 20, 40, 80, then 120 minutes per host, across channels.
+        let previous = self
+            .paused
+            .get(host)
+            .map_or(POLL_INTERVAL_MS, |(ms, _)| *ms);
+        let delay_ms = (previous * 2).min(2 * 60 * 60 * 1000);
+        self.paused.insert(
+            host,
+            (delay_ms, now + std::time::Duration::from_millis(delay_ms)),
+        );
+        crate::diag!(
+            "[updates] pausing {host} for {} minutes after request failure",
+            delay_ms / 60_000
+        );
+    }
+}
+
 /// The download URL routed through the same source the manifest came from:
 /// a mirror base keeps its prefix, a direct base leaves the URL untouched.
 pub fn route_download_url(download_url: &str, feed_base: &str, direct: &str) -> String {
@@ -611,6 +662,7 @@ struct NativeUpdaterInner {
     generation: std::sync::atomic::AtomicU64,
     /// The feed base that worked most recently; tried first next time.
     last_good: Mutex<Option<String>>,
+    mirrors: Mutex<MirrorBackoff>,
     /// The announced update, the feed base it came from, and its build.
     available: Mutex<Option<(Offer, String, &'static str)>>,
     /// Offers whose signature did not hold up, by [`offer_key`]. Manifests
@@ -664,6 +716,7 @@ impl NativeUpdaterDriver {
                 channel: Mutex::new(channel.to_string()),
                 generation: std::sync::atomic::AtomicU64::new(0),
                 last_good: Mutex::new(None),
+                mirrors: Mutex::default(),
                 available: Mutex::new(None),
                 rejected: Mutex::new(std::collections::HashSet::new()),
                 busy: std::sync::atomic::AtomicBool::new(false),
@@ -759,7 +812,7 @@ impl NativeUpdaterInner {
         Ok(Some(product))
     }
 
-    /// Ask every source for the manifest and keep the newest offer not yet
+    /// Ask every eligible source for the manifest and keep the newest offer not yet
     /// rejected. "No update" is only concluded when no source announced one,
     /// so a stale mirror can neither hide nor roll back a release.
     async fn probe_sources(self: &Arc<Self>) -> ProbeOutcome<(Offer, &'static str)> {
@@ -769,12 +822,22 @@ impl NativeUpdaterInner {
             .expect("updater last_good poisoned")
             .clone();
         let direct = self.direct();
-        let bases = feed_base_candidates(&direct, last_good.as_deref());
+        let bases = self
+            .mirrors
+            .lock()
+            .expect("updater mirrors poisoned")
+            .candidates(&direct, last_good.as_deref(), Instant::now());
         let probes = bases.iter().map(|base| {
             let inner = self.clone();
             let base = base.clone();
             async move {
-                let update = native::check(&base).await?;
+                let result = native::check(&base).await;
+                inner
+                    .mirrors
+                    .lock()
+                    .expect("updater mirrors poisoned")
+                    .record(&base, result.is_ok(), Instant::now());
+                let update = result?;
                 let offer = if inner.is_rejected(&update) {
                     None
                 } else {
@@ -915,7 +978,12 @@ impl NativeUpdaterInner {
         let direct = self.direct();
         let mut last_error = String::new();
         let mut signature_error = None;
-        for source in feed_base_candidates(&direct, Some(&base)) {
+        let sources = self
+            .mirrors
+            .lock()
+            .expect("updater mirrors poisoned")
+            .candidates(&direct, Some(&base), Instant::now());
+        for source in sources {
             if self.generation() != generation {
                 return DownloadOutcome::Superseded;
             }
@@ -934,6 +1002,10 @@ impl NativeUpdaterInner {
             if self.generation() != generation {
                 return DownloadOutcome::Superseded;
             }
+            self.mirrors
+                .lock()
+                .expect("updater mirrors poisoned")
+                .record(&source, result.is_ok(), Instant::now());
             let bytes = match result {
                 Ok(bytes) => bytes,
                 Err(message) => {
@@ -1888,6 +1960,43 @@ mod tests {
                 format!("https://gh-proxy.org/{direct}")
             ]
         );
+    }
+
+    #[test]
+    fn mirror_backoff_respects_cooldowns_across_channels_and_resets_on_success() {
+        use std::time::Duration;
+        let direct = "https://github.com/o/r/releases/download/update-stable";
+        let mirror = format!("https://ghfast.top/{direct}");
+        let other = format!("https://gh-proxy.org/{direct}");
+        let mut backoff = MirrorBackoff::default();
+        let mut now = Instant::now();
+        backoff.record(direct, false, now);
+        for minutes in [20, 40, 80, 120, 120] {
+            backoff.record(&mirror, false, now);
+            let eligible = now + Duration::from_secs(minutes * 60);
+            assert_eq!(
+                backoff.candidates(direct, Some(&mirror), eligible - Duration::from_secs(1)),
+                [direct, &other],
+            );
+            assert_eq!(
+                backoff
+                    .candidates(&direct.replace("stable", "beta"), None, now)
+                    .len(),
+                2
+            );
+            now = eligible;
+            assert_eq!(backoff.candidates(direct, Some(&mirror), now)[0], mirror);
+        }
+        backoff.record(&mirror, true, now);
+        backoff.record(&mirror, false, now);
+        assert_eq!(
+            backoff
+                .candidates(direct, None, now + Duration::from_secs(20 * 60))
+                .len(),
+            3
+        );
+        backoff.record(&other, false, now);
+        assert_eq!(backoff.candidates(direct, Some(&other), now), [direct]);
     }
 
     #[test]

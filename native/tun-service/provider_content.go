@@ -138,6 +138,8 @@ func providerErrorCode(err error) string {
 	switch {
 	case errors.As(err, &blocked):
 		return "LISTENER_PORTS_IN_USE"
+	case errors.Is(err, errOwnedProcessExited):
+		return "CHILD_EXITED"
 	case errors.Is(err, errCoreUnavailable):
 		return "CORE_UNAVAILABLE"
 	case errors.Is(err, errOwnershipConflict):

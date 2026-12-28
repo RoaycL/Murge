@@ -77,45 +77,34 @@ internal static class LocalForms
         };
         var scroller = ScrollContent(Stack(problem, warning, editor), 420);
         var dialog = Ui.Dialog(title, scroller, action);
-        dialog.DefaultButton = ContentDialogButton.None;
-        bool pending = false, discarded = false;
+        bool discarded = false;
         discard.Click += (_, _) =>
         {
-            if (pending) return;
             discarded = true;
             dialog.Hide();
         };
-        dialog.Closing += (_, e) =>
+        dialog.CanCancel = () =>
         {
-            if (pending) { e.Cancel = true; return; }
-            if (discarded || e.Result == ContentDialogResult.Primary || !documents.Changed) return;
-            e.Cancel = true;
+            if (discarded || !documents.Changed) return true;
             problem.IsOpen = false;
             warning.IsOpen = true;
             scroller.ChangeView(null, 0, null, true);
+            return false;
         };
-        dialog.PrimaryButtonClick += async (_, e) =>
+        dialog.Apply = async () =>
         {
-            if (pending) { e.Cancel = true; return; }
-            var deferral = e.GetDeferral();
-            pending = true;
             editor.IsEnabled = false;
             problem.IsOpen = false;
             warning.IsOpen = false;
-            try { await apply(); }
+            try { await apply(); return true; }
             catch (Exception error)
             {
-                e.Cancel = true;
                 problem.Content = Label(error.Message);
                 problem.IsOpen = true;
                 scroller.ChangeView(null, 0, null, true);
+                return false;
             }
-            finally
-            {
-                pending = false;
-                editor.IsEnabled = true;
-                deferral.Complete();
-            }
+            finally { editor.IsEnabled = true; }
         };
         ExitReminder = () =>
         {
@@ -123,7 +112,7 @@ internal static class LocalForms
             problem.IsOpen = true;
             scroller.ChangeView(null, 0, null, true);
         };
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowAsync(); }
         finally { ExitReminder = null; }
     }
 

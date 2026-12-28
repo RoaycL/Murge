@@ -64,8 +64,12 @@ impl ProfileAutoUpdater {
     async fn pass(&self, failed: &mut BTreeSet<String>, retry_only: bool) {
         let mut profiles = match (self.list)().await {
             Ok(profiles) => profiles,
-            Err(_) => {
-                crate::diag!("[profiles] automatic update could not list profiles");
+            Err(error) => {
+                crate::diag!(
+                    "[profiles] automatic update could not list profiles code={} err={}",
+                    error.parts().0,
+                    crate::file_log::detail(error.parts().1)
+                );
                 return;
             }
         };
@@ -79,19 +83,26 @@ impl ProfileAutoUpdater {
             if retry_only && !failed.contains(&profile.id) {
                 continue;
             }
-            match (self.update)(profile.id.clone()).await {
+            let started = std::time::Instant::now();
+            match crate::file_log::triggered("subscription:auto", (self.update)(profile.id.clone()))
+                .await
+            {
                 Ok(()) => {
                     failed.remove(&profile.id);
                 }
                 Err(error) => {
-                    if crate::subscription::is_transport_failure(&error) {
+                    let retry = crate::subscription::is_transport_failure(&error);
+                    let first_failure = !failed.contains(&profile.id);
+                    if !retry || first_failure {
+                        let (code, message) = error.parts();
+                        crate::diag!("[profiles] automatic subscription update failed profile_id={} active={} retry={} elapsed_ms={} code={} err={}",
+                           crate::file_log::detail(&profile.id), profile.active, retry, started.elapsed().as_millis(), code, crate::file_log::detail(message));
+                    }
+                    if retry {
                         failed.insert(profile.id);
                     } else {
                         failed.remove(&profile.id);
                     }
-                    // Fixed diagnostics only; source URLs and transport errors
-                    // can contain credentials and never belong in this log.
-                    crate::diag!("[profiles] automatic subscription update failed");
                 }
             }
         }

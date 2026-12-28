@@ -111,7 +111,7 @@ pub fn repair_after_resume(app: crate::desktop::AppHandle) {
         {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        if let Err(error) = repair_tun(&app).await {
+        if let Err(error) = crate::file_log::triggered("network:resume", repair_tun(&app)).await {
             crate::diag!(
                 "[network-watch] resume repair failed: {}",
                 error.extract_message()
@@ -160,13 +160,8 @@ async fn repair_tun(app: &crate::desktop::AppHandle) -> Result<(), crate::error:
                 "lost its TUN adapter"
             }
         );
-        return crate::live_config::restart_kernel_for_active_profile(
-            &kernel,
-            &system_proxy,
-            Some(client),
-            None,
-        )
-        .await;
+        return crate::live_config::restart_kernel_for_active_profile(&kernel, &system_proxy, None)
+            .await;
     }
     let models = app.state::<Arc<crate::enhancements::ModelStores>>();
     let profiles = app.state::<Arc<crate::profile_service::ProfilesService>>();

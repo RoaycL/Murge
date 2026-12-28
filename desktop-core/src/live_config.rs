@@ -20,19 +20,12 @@
 //!   (enable-only change, base document without a live sniffer module);
 //!   the suspended signature survives across dispatcher instances (the TS
 //!   reloader is a singleton), falling back to the payload reload.
-//! - Mode is runtime intent folded into the SAME atomic reload (never a
-//!   second PATCH that could fail after the new DNS/sniffer document was
-//!   already committed).
+//! - The same service builder owns mode, process matching and TUN on
+//!   startup and reload. Only confirmed user choices override profile mode.
 //! - The external-IP probe sends an absolute-form GET through the kernel's
 //!   mixed port so the echo service sees the NODE's exit address; every
 //!   failure degrades to `null` (the `—` fallback in the UI, never an
 //!   error).
-//!
-//! Staged (documented): the TUN payload branches
-//! (`generateMihomoTunConfig` / `generateProxiedTunConfig`) land with the
-//! privileged TUN slice — this build's gated TUN adapter never reports
-//! enabled, so the unreachable branch is rejected loudly instead of
-//! silently writing a document without the TUN block.
 
 use std::sync::Arc;
 
@@ -66,6 +59,104 @@ const DEFAULT_TIMEOUT_MS: u64 = 5000;
 
 fn live_phase(status: &Value) -> bool {
     matches!(status["phase"].as_str(), Some("running") | Some("starting"))
+}
+
+/// Only carry known, observable fields through a partial mutation. In
+/// particular, a disabled core enhancement's UI default ("off") is not an
+/// instruction to disable process matching on the live profile.
+pub(crate) fn protected_patch(current: &Value, patch: &Value) -> Value {
+    let mut resolved = patch.clone();
+    if let Some(object) = resolved.as_object_mut() {
+        if let Some(mode) = enhancements::outbound_mode(&current["mode"]) {
+            object.entry("mode").or_insert(json!(mode));
+        }
+        if let Some(mode) = current["find-process-mode"].as_str() {
+            if let Some(valid) = enhancements::FIND_PROCESS_MODES
+                .iter()
+                .find(|m| m.eq_ignore_ascii_case(mode))
+            {
+                object.entry("find-process-mode").or_insert(json!(valid));
+            }
+        }
+    }
+    resolved
+}
+
+/// A 204 only acknowledges the request. Do not let a silent mismatch count
+/// as success, or persist a choice that the running core did not accept.
+pub(crate) fn verify_modes(expected: &Value, actual: &Value) -> Result<(), IpcError> {
+    for key in ["mode", "find-process-mode"] {
+        if let Some(wanted) = expected[key].as_str() {
+            if !actual[key]
+                .as_str()
+                .is_some_and(|value| value.eq_ignore_ascii_case(wanted))
+            {
+                return Err(IpcError::internal(format!(
+                    "内核未应用 {key}={wanted}，请刷新确认。"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn document_modes(payload: &str) -> Result<Value, IpcError> {
+    let config = override_apply::parse_yaml_to_object(payload)
+        .ok_or_else(|| IpcError::internal("live config payload failed to parse"))?;
+    Ok(protected_patch(&Value::Object(config), &json!({})))
+}
+
+/// The readiness probe reads the expectation captured when the service
+/// document was emitted. Never re-run scripts or mutate a running controller.
+pub(crate) async fn verify_startup(
+    client: &crate::mihomo::MihomoClient,
+    models: &enhancements::ModelStores,
+) -> Result<(), IpcError> {
+    let expected = models.startup_modes.lock().expect("startup modes").clone();
+    if !expected.is_null() {
+        verify_modes(&expected, &client.get_config().await?)?;
+    }
+    Ok(())
+}
+
+/// Used by the tray and IPC under the same runtime mutation guard. The
+/// return value indicates whether old connections need to be closed.
+pub(crate) async fn apply_config_patch(
+    client: &crate::mihomo::MihomoClient,
+    models: &enhancements::ModelStores,
+    patch: &Value,
+) -> Result<bool, IpcError> {
+    let current = client.get_config().await?;
+    let Some(requested) = patch.get("mode") else {
+        client.patch_config_from(&current, patch).await?;
+        return Ok(false);
+    };
+    let mode = enhancements::outbound_mode(requested)
+        .ok_or_else(|| IpcError::invalid_argument("invalid outbound mode"))?;
+    let changed = current["mode"] != mode;
+    if changed || patch.as_object().is_some_and(|object| object.len() > 1) {
+        client.patch_config_from(&current, patch).await?;
+    }
+    // Even an explicit re-selection is intent. Never remember an unsolicited
+    // mode from GET, even if an unrelated PATCH carries it for preservation.
+    if let Err(error) = models.remember_mode(mode) {
+        if changed {
+            if let Some(previous) = enhancements::outbound_mode(&current["mode"]) {
+                if client
+                    .patch_config(&json!({ "mode": previous }))
+                    .await
+                    .is_err()
+                {
+                    return Err(IpcError::internal(format!(
+                        "出站模式保存失败，无法确认是否已恢复：{}",
+                        error.extract_message()
+                    )));
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(changed)
 }
 
 /// The pinned session listener/auth identity (`LiveConfigRuntime`).
@@ -102,12 +193,7 @@ impl LiveConfigRuntime {
                 .as_str()
                 .unwrap_or_default()
                 .to_string(),
-            device: format!(
-                "{} TUN",
-                crate::brand::load_brand()
-                    .map(|brand| brand.short_name)
-                    .unwrap_or_else(|_| "Murge".to_string())
-            ),
+            device: crate::tun_profile::default_device(),
         }
     }
 
@@ -325,12 +411,32 @@ impl<'a> LiveConfigReloader<'a> {
         live_phase(&self.kernel.kernel_status())
     }
 
-    fn resolve_sources(&self) -> Result<(Option<String>, Value, Value, Value), IpcError> {
-        let document = resolve_enhanced_document(self.profiles, self.overrides, self.models)?;
-        let core = enhancements::coerce_core_settings(&self.models.core.get());
-        let geodata = enhancements::coerce_geodata_settings(&self.models.geodata.get());
-        let tun_config = enhancements::coerce_tun_config(&self.models.tun_config.get());
-        Ok((document, core, geodata, tun_config))
+    /// The full payload is authoritative. If a core accepted it but retained
+    /// an old mode, try one bounded correction and check the patched values.
+    async fn verify_reload(&self, expected: &Value) -> Result<(), IpcError> {
+        let result = self.client.get_config().await;
+        let observed = result
+            .as_ref()
+            .map(|config| protected_patch(config, &json!({})))
+            .unwrap_or_default();
+        let record = |outcome: &str| {
+            crate::file_log::kernel_event("reload-verify", &format!(
+            "mode={} find_process_mode={} observed_mode={} observed_find_process_mode={} result={outcome}",
+            expected["mode"], expected["find-process-mode"], observed["mode"], observed["find-process-mode"]
+        ))
+        };
+        let current = result.inspect_err(|_| record("read-failed"))?;
+        if verify_modes(expected, &current).is_ok() {
+            record("confirmed");
+            return Ok(());
+        }
+        let correction = self.client.patch_config_from(&current, expected).await;
+        record(if correction.is_ok() {
+            "corrected"
+        } else {
+            "correction-failed"
+        });
+        correction.map(|_| ())
     }
 
     /// Returns false when no running core exists and the persisted change is
@@ -341,6 +447,7 @@ impl<'a> LiveConfigReloader<'a> {
         }
         let current = self.client.get_config().await?;
         let payload = self.build_payload(&current)?;
+        let expected = document_modes(&payload)?;
         // mihomo answers only once the new config, including every provider
         // that must be downloaded first, is applied. While the controller
         // keeps answering it is still working, so keep waiting rather than
@@ -357,7 +464,11 @@ impl<'a> LiveConfigReloader<'a> {
             )
             .await
             {
-                Ok(result) => return result.map(|_| true),
+                Ok(result) => {
+                    result?;
+                    self.verify_reload(&expected).await?;
+                    return Ok(true);
+                }
                 Err(_) if self.client.is_responsive(3_000).await => {
                     if !reported {
                         reported = true;
@@ -395,7 +506,9 @@ impl<'a> LiveConfigReloader<'a> {
         let payload = self.build_payload(&current)?;
 
         if sections.contains(&"dns") || sections.contains(&"sniffer") {
+            let expected = document_modes(&payload)?;
             self.client.reload_config(&payload).await?;
+            self.verify_reload(&expected).await?;
             *SUSPENDED_SNIFFER_SIGNATURE
                 .lock()
                 .expect("suspended sniffer signature") = None;
@@ -439,7 +552,9 @@ impl<'a> LiveConfigReloader<'a> {
             );
         }
 
-        self.client.patch_config(&Value::Object(patch)).await?;
+        self.client
+            .patch_config_from(&current, &Value::Object(patch))
+            .await?;
         Ok(true)
     }
 
@@ -471,30 +586,16 @@ impl<'a> LiveConfigReloader<'a> {
                 disabling || suspended.as_deref() == Some(signature.as_str())
             };
             if armed {
-                if disabling {
-                    self.client
-                        .patch_config(&json!({ "sniffing": false }))
-                        .await?;
-                    if let Ok(confirmed) = self.client.get_config().await {
-                        if confirmed.get("sniffing") == Some(&json!(false)) {
-                            *SUSPENDED_SNIFFER_SIGNATURE
-                                .lock()
-                                .expect("suspended sniffer signature") = Some(signature);
-                            return Ok(true);
-                        }
-                    }
-                } else {
-                    self.client
-                        .patch_config(&json!({ "sniffing": true }))
-                        .await?;
-                    if let Ok(confirmed) = self.client.get_config().await {
-                        if confirmed.get("sniffing") == Some(&json!(true)) {
-                            *SUSPENDED_SNIFFER_SIGNATURE
-                                .lock()
-                                .expect("suspended sniffer signature") = None;
-                            return Ok(true);
-                        }
-                    }
+                let current = self.client.get_config().await?;
+                let confirmed = self
+                    .client
+                    .patch_config_from(&current, &json!({ "sniffing": !disabling }))
+                    .await?;
+                if confirmed["sniffing"] == !disabling {
+                    *SUSPENDED_SNIFFER_SIGNATURE
+                        .lock()
+                        .expect("suspended sniffer signature") = disabling.then_some(signature);
+                    return Ok(true);
                 }
             }
         }
@@ -518,67 +619,30 @@ impl<'a> LiveConfigReloader<'a> {
             && sniffer.get("enable") == Some(&json!(true))))
     }
 
-    /// `buildPayload` — the document branch goes through the safety builder
-    /// (profile content preserved, host-network keys neutralized, app keys
-    /// forced, core/geodata read-back folded); the no-profile branch is the
-    /// strict direct config. Mode is runtime intent folded into the SAME
-    /// atomic reload.
+    /// Only TUN's on/off state comes from the live snapshot. Mode and
+    /// process matching come from the same trusted sources as cold start.
     fn build_payload(&self, current: &Value) -> Result<String, IpcError> {
-        let tun_enabled = current
-            .get("tun")
-            .and_then(|tun| tun.get("enable"))
-            .and_then(Value::as_bool)
-            == Some(true);
-        let (document, core, geodata, tun_config) = self.resolve_sources()?;
-
-        let payload = match (&document, tun_enabled) {
-            (Some(document), true) => {
-                // The privileged TUN composition: the same safety transform
-                // with the tun block re-added (mihomo owns the adapter).
-                let mut options = self.runtime.builder_options();
-                if let Some(options) = options.as_object_mut() {
-                    options.insert("document".into(), json!(document));
-                    options.insert("tunConfig".into(), tun_config);
-                    options.insert("core".into(), core);
-                    options.insert("geodata".into(), geodata);
-                    options.insert("tunEnabled".into(), json!(true));
-                    options.insert("dnsSettings".into(), self.models.dns.get());
-                }
-                crate::tun_profile::generate_proxied_tun_config(&options)?
-            }
-            (None, true) => {
-                let mut options = self.runtime.builder_options();
-                if let Some(options) = options.as_object_mut() {
-                    options.insert("tunConfig".into(), tun_config);
-                    options.insert("tunEnabled".into(), json!(true));
-                }
-                crate::tun_profile::generate_mihomo_tun_config(&options)?
-            }
-            (Some(document), false) => {
-                let mut options = self.runtime.builder_options();
-                if let Some(options) = options.as_object_mut() {
-                    options.insert("core".into(), core);
-                    options.insert("geodata".into(), geodata);
-                }
-                crate::inspection::build_profile_kernel_config(document, &options)?
-            }
-            (None, false) => {
-                crate::kernel_process::generate_mihomo_config(&self.runtime.builder_options())?
-            }
-        };
-
-        // The safety builder intentionally normalizes profile startup mode to
-        // rule. A live Direct/Global choice is runtime intent, so fold it into
-        // the SAME atomic reload rather than issuing a second PATCH that could
-        // fail after the new DNS/sniffer document was already committed.
-        let current_mode = current.get("mode").and_then(Value::as_str);
-        if document.is_some() && matches!(current_mode, Some("direct") | Some("global")) {
-            let mut data = override_apply::parse_yaml_to_object(&payload)
-                .ok_or_else(|| IpcError::internal("live config payload failed to parse"))?;
-            data.insert("mode".into(), json!(current_mode));
-            return Ok(override_apply::stringify_yaml(Value::Object(data)));
+        let tun_enabled = current["tun"]["enable"] == true;
+        let document = resolve_enhanced_document(self.profiles, self.overrides, self.models)?;
+        // A non-service core without a profile has no privileged TUN block.
+        if document.is_none()
+            && !tun_enabled
+            && self
+                .models
+                .startup_modes
+                .lock()
+                .expect("startup modes")
+                .is_null()
+        {
+            return crate::kernel_process::generate_mihomo_config(&self.runtime.builder_options());
         }
-        Ok(payload)
+        build_tun_profile(
+            document,
+            self.models.runtime_core(),
+            &self.runtime,
+            self.models,
+            tun_enabled,
+        )
     }
 }
 
@@ -622,14 +686,9 @@ pub async fn reload_active_profile_with_rollback(
         // manual start; never spin up a kernel the user did not ask for.
         return Ok(false);
     }
-    restart_kernel_for_active_profile(
-        kernel,
-        system_proxy,
-        Some(reloader.client.clone()),
-        rollback_active,
-    )
-    .await
-    .map(|()| true)
+    restart_kernel_for_active_profile(kernel, system_proxy, rollback_active)
+        .await
+        .map(|()| true)
 }
 
 /// The full stop + start of the shared core (`reloadProfile` in-place +
@@ -641,24 +700,15 @@ pub async fn reload_active_profile_with_rollback(
 pub async fn restart_kernel_for_active_profile(
     kernel: &crate::kernel::KernelServices,
     system_proxy: &crate::system_proxy::SystemProxyService,
-    controller: Option<crate::mihomo::MihomoClient>,
     rollback_active: Option<RollbackActiveFn>,
 ) -> Result<(), IpcError> {
     if !live_phase(&kernel.get_status_value()) {
         return Ok(());
     }
-    // The fresh service profile always starts in rule mode; a live
-    // Direct/Global choice is runtime intent that survives the restart (the
-    // hot-reload path folds it into its payload the same way).
-    let previous_mode = match &controller {
-        Some(client) => client
-            .get_config()
-            .await
-            .ok()
-            .and_then(|config| config["mode"].as_str().map(str::to_string))
-            .filter(|mode| matches!(mode.as_str(), "direct" | "global")),
-        None => None,
-    };
+    let started = std::time::Instant::now();
+    crate::file_log::kernel_event("restart", "reason=refresh-active-profile result=begin");
+    // The startup document already contains the last confirmed choice.
+    // Never restore a previous profile's live mode over the new document.
     let tun = kernel.tun.get().cloned();
     let tun_was_active = tun
         .as_ref()
@@ -697,14 +747,12 @@ pub async fn restart_kernel_for_active_profile(
             }
         }
     }
-    if let (Some(mode), Some(client), true) = (previous_mode, &controller, running) {
-        if let Err(error) = client.patch_config(&json!({ "mode": mode })).await {
-            crate::diag!(
-                "[kernel] mode restore after restart failed: {}",
-                error.extract_message()
-            );
-        }
-    }
+    crate::file_log::kernel_result(
+        "restart",
+        &format!("running={running} tun_was_active={tun_was_active}"),
+        started,
+        &result,
+    );
     result
 }
 
@@ -881,10 +929,12 @@ pub fn build_service_profile(
     models: &enhancements::ModelStores,
 ) -> Result<String, IpcError> {
     let document = resolve_enhanced_document(profiles, overrides, models)?;
-    let core = enhancements::coerce_core_settings(&models.core.get());
+    let core = models.runtime_core();
     let runtime = LiveConfigRuntime::from_core(&core);
+    let payload = build_tun_profile(document, core, &runtime, models, false)?;
+    *models.startup_modes.lock().expect("startup modes") = document_modes(&payload)?;
     record_applied_mixed_port(runtime.mixed_port);
-    build_tun_profile(document, core, &runtime, models, false)
+    Ok(payload)
 }
 
 /// The TUN DNS takeover after a hot switch turned TUN on while the active
@@ -973,25 +1023,9 @@ pub fn build_validation_profile(
     models: &enhancements::ModelStores,
 ) -> Result<String, IpcError> {
     let enhanced = compose_profile_document(document, profile_id, overrides, models)?;
-    let core = enhancements::coerce_core_settings(&models.core.get());
-    let mut options = LiveConfigRuntime::from_core(&core).builder_options();
-    if let Some(map) = options.as_object_mut() {
-        // The TS runtime passes the stock device for validation.
-        map.insert("device".into(), json!("Mihomo"));
-        map.insert("document".into(), json!(enhanced));
-        map.insert("core".into(), core);
-        map.insert(
-            "geodata".into(),
-            enhancements::coerce_geodata_settings(&models.geodata.get()),
-        );
-        map.insert(
-            "tunConfig".into(),
-            enhancements::coerce_tun_config(&models.tun_config.get()),
-        );
-        map.insert("tunEnabled".into(), json!(true));
-        map.insert("dnsSettings".into(), models.dns.get());
-    }
-    crate::tun_profile::generate_proxied_tun_config(&options)
+    let core = models.runtime_core();
+    let runtime = LiveConfigRuntime::from_core(&core);
+    build_tun_profile(Some(enhanced), core, &runtime, models, true)
 }
 
 pub async fn resolve_external_ip(
@@ -1151,6 +1185,238 @@ mod tests {
     // -- payload composition --------------------------------------------------
 
     #[tokio::test]
+    async fn mode_patch_is_verified_and_survives_a_fresh_store_without_clobbering_other_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let models = enhancements::ModelStores::new(Some(temp.path().to_owned()));
+        let patches = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = patches.clone();
+        let server =
+            crate::mihomo::mock_controller::MockServer::start("s3cret", move |method, _, body| {
+                let mut log = seen.lock().unwrap();
+                if method == "PATCH" {
+                    log.push(serde_json::from_str(body).unwrap());
+                    return (204, String::new());
+                }
+                let mode = if log.is_empty() { "global" } else { "direct" };
+                (
+                    200,
+                    json!({"mode":mode, "find-process-mode":"always"}).to_string(),
+                )
+            });
+        let client = crate::mihomo::MihomoClient::new(server.port, "s3cret").unwrap();
+        let patch = json!({"mode":"direct"});
+        assert!(apply_config_patch(&client, &models, &patch).await.unwrap());
+        assert!(!apply_config_patch(&client, &models, &patch).await.unwrap());
+        assert!(
+            !apply_config_patch(&client, &models, &json!({"mode":"direct", "ipv6": true}))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            *patches.lock().unwrap(),
+            [
+                json!({"mode":"direct","find-process-mode":"always"}),
+                json!({"mode":"direct","ipv6":true,"find-process-mode":"always"}),
+            ]
+        );
+        // A successful HTTP response alone cannot change durable intent.
+        assert!(
+            apply_config_patch(&client, &models, &json!({"mode":"rule"}))
+                .await
+                .is_err()
+        );
+        models
+            .core
+            .set(
+                &json!({"runtimeMode":"global"}),
+                enhancements::coerce_core_settings,
+            )
+            .unwrap();
+        let fresh = enhancements::ModelStores::new(Some(temp.path().to_owned()));
+        assert_eq!(fresh.runtime_core()["runtimeMode"], "direct");
+        fresh
+            .core
+            .set(
+                &json!({"controllerSecret":"a".repeat(64)}),
+                enhancements::coerce_core_settings,
+            )
+            .unwrap();
+        let profiles = Arc::new(ProfilesService::for_development(temp.path()));
+        profiles.import(&json!({"name":"p", "document":"mode: rule\nproxies: []\nrules: [MATCH]\n","activate":true})).unwrap();
+        let payload =
+            build_service_profile(&profiles, &OverrideService::new(None), &fresh).unwrap();
+        assert_eq!(document_modes(&payload).unwrap(), json!({"mode":"direct"}));
+        verify_startup(&client, &fresh).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_validation_and_reload_share_modes_even_when_tun_is_off() {
+        let (_temp, profiles, overrides, models) = service();
+        let document =
+            "mode: Direct\nfind-process-mode: always\nproxies: []\nrules:\n  - MATCH,DIRECT\n";
+        profiles
+            .import(&json!({"name":"p","document":document,"activate":true}))
+            .unwrap();
+        let kernel = running_kernel().await;
+        for enabled in [false, true] {
+            let core = models.core.set(&json!({
+                "controllerSecret":"a".repeat(64), "enabled":enabled, "findProcessMode":"off"
+            }), enhancements::coerce_core_settings).unwrap();
+            if enabled {
+                models.remember_mode("rule").unwrap();
+            }
+            let reloader = LiveConfigReloader::with_client(
+                kernel.as_ref(),
+                crate::mihomo::MihomoClient::new(1, "").unwrap(),
+                LiveConfigRuntime::from_core(&core),
+                &profiles,
+                &overrides,
+                &models,
+            );
+            let startup = build_service_profile(&profiles, &overrides, &models).unwrap();
+            let reload = reloader
+                .build_payload(&json!({"mode":"global","tun":{"enable":false}}))
+                .unwrap();
+            assert_eq!(reload, startup);
+            let validation = build_validation_profile(document, None, &overrides, &models).unwrap();
+            let expected = if enabled {
+                json!({"mode":"rule","find-process-mode":"off"})
+            } else {
+                json!({"mode":"direct","find-process-mode":"always"})
+            };
+            assert_eq!(document_modes(&startup).unwrap(), expected);
+            assert_eq!(document_modes(&validation).unwrap(), expected);
+            let running = reloader
+                .build_payload(&json!({"mode":"global","tun":{"enable":true}}))
+                .unwrap();
+            assert_eq!(document_modes(&running).unwrap(), expected);
+            assert_eq!(
+                override_apply::parse_yaml_to_object(&running).unwrap()["tun"]["enable"],
+                true
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ignored_put_and_stale_startup_do_not_report_success() {
+        let (_temp, profiles, overrides, models) = service();
+        models
+            .core
+            .set(
+                &json!({"controllerSecret":"a".repeat(64)}),
+                enhancements::coerce_core_settings,
+            )
+            .unwrap();
+        profiles.import(&json!({"name":"p","document":"find-process-mode: always\nproxies: []\nrules:\n - MATCH,DIRECT\n","activate":true})).unwrap();
+        let server =
+            crate::mihomo::mock_controller::MockServer::start(
+                "s3cret",
+                |method, _, _| match method {
+                    "GET" => (
+                        200,
+                        json!({"mode":"rule","find-process-mode":"off"}).to_string(),
+                    ),
+                    "PUT" | "PATCH" => (204, String::new()),
+                    _ => (500, String::new()),
+                },
+            );
+        let kernel = running_kernel().await;
+        let client = crate::mihomo::MihomoClient::new(server.port, "s3cret").unwrap();
+        build_service_profile(&profiles, &overrides, &models).unwrap();
+        assert!(verify_startup(&client, &models)
+            .await
+            .unwrap_err()
+            .extract_message()
+            .contains("find-process-mode"));
+        let reloader = LiveConfigReloader::with_client(
+            kernel.as_ref(),
+            client,
+            runtime(),
+            &profiles,
+            &overrides,
+            &models,
+        );
+        for result in [
+            reloader.reload_if_running().await,
+            reloader.apply_sections(&["dns"]).await,
+        ] {
+            assert!(result
+                .unwrap_err()
+                .extract_message()
+                .contains("find-process-mode"));
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_repairs_both_modes_once_without_persisting_observed_global() {
+        let (_temp, profiles, overrides, models) = service();
+        profiles.import(&json!({"name":"p","document":"find-process-mode: always\nproxies: []\nrules:\n - MATCH,DIRECT\n","activate":true})).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = calls.clone();
+        let server =
+            crate::mihomo::mock_controller::MockServer::start("s3cret", move |method, _, body| {
+                let mut log = recorded.lock().unwrap();
+                log.push(method.to_owned());
+                match method {
+                    "GET" if log.iter().any(|item| item == "PATCH") => (
+                        200,
+                        json!({"mode":"rule","find-process-mode":"always"}).to_string(),
+                    ),
+                    "GET" => (
+                        200,
+                        json!({"mode":"global","find-process-mode":"off"}).to_string(),
+                    ),
+                    "PUT" => (204, String::new()),
+                    "PATCH"
+                        if serde_json::from_str::<Value>(body).unwrap()
+                            == json!({"mode":"rule","find-process-mode":"always"}) =>
+                    {
+                        (204, String::new())
+                    }
+                    _ => (500, String::new()),
+                }
+            });
+        let kernel = running_kernel().await;
+        let client = crate::mihomo::MihomoClient::new(server.port, "s3cret").unwrap();
+        let reloader = LiveConfigReloader::with_client(
+            kernel.as_ref(),
+            client,
+            runtime(),
+            &profiles,
+            &overrides,
+            &models,
+        );
+        assert!(reloader.reload_if_running().await.unwrap());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["GET", "PUT", "GET", "PATCH", "GET"]
+        );
+        assert_eq!(models.runtime_core()["runtimeMode"], Value::Null);
+    }
+
+    #[test]
+    fn an_absent_process_mode_is_not_an_instruction_to_apply_off() {
+        assert_eq!(
+            protected_patch(&json!({}), &json!({"allow-lan":true})),
+            json!({"allow-lan":true})
+        );
+        assert_eq!(
+            protected_patch(
+                &json!({"mode":"rule","find-process-mode":"invalid"}),
+                &json!({"mode":"direct"})
+            ),
+            json!({"mode":"direct"})
+        );
+        assert_eq!(
+            protected_patch(
+                &json!({"mode":"rule","find-process-mode":"strict"}),
+                &json!({"sniffing":true})
+            ),
+            json!({"sniffing":true,"mode":"rule","find-process-mode":"strict"})
+        );
+    }
+
+    #[tokio::test]
     async fn payload_without_a_profile_is_the_strict_direct_config() {
         let (_temp, profiles, overrides, models) = service();
         let kernel = running_kernel().await;
@@ -1174,7 +1440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn payload_folds_live_direct_global_mode_into_the_atomic_reload() {
+    async fn bootstrap_never_inherits_a_controller_mode() {
         let (_temp, profiles, overrides, models) = service();
         let kernel = running_kernel().await;
         let reloader = LiveConfigReloader::with_client(
@@ -1194,7 +1460,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn payload_folds_mode_for_profile_documents() {
+    async fn stale_global_cannot_override_an_active_rule_profile() {
         let (temp, profiles, overrides, models) = service();
         let import = json!({ "name": "p", "document": "proxies:\n  - name: a\n    type: ss\n    server: s\n    port: 1\nmode: rule\n", "activate": true });
         profiles.import(&import).unwrap();
@@ -1211,7 +1477,7 @@ mod tests {
         let payload = reloader
             .build_payload(&json!({ "mode": "global", "tun": { "enable": false } }))
             .unwrap();
-        assert!(payload.contains("mode: global"), "{payload}");
+        assert!(payload.contains("mode: rule"), "{payload}");
         assert!(payload.contains("name: a"), "{payload}");
         // The safety-critical keys are still forced.
         assert!(payload.contains("mixed-port: 21000"), "{payload}");
@@ -1258,7 +1524,7 @@ mod tests {
                 match (method, path) {
                     ("GET", "/configs") => (
                         200,
-                        json!({ "mode": "rule", "tun": { "enable": false } }).to_string(),
+                        json!({ "mode": "direct", "tun": { "enable": false } }).to_string(),
                     ),
                     ("PUT", "/configs") => (204, String::new()),
                     ("PATCH", "/configs") => (204, String::new()),
@@ -1414,8 +1680,9 @@ mod tests {
         assert!(applied);
         let log = requests.lock().unwrap();
         assert!(
-            log.iter()
-                .any(|entry| entry.starts_with("PATCH /configs {\"sniffing\":false}")),
+            log.iter().any(|entry| entry.starts_with("PATCH /configs ")
+                && entry.contains("\"sniffing\":false")
+                && entry.contains("\"mode\":\"rule\"")),
             "{log:?}"
         );
         assert!(
@@ -1438,7 +1705,7 @@ mod tests {
                     .unwrap()
                     .push(format!("{method} {path} {body}"));
                 match (method, path) {
-                    ("GET", "/configs") => (200, json!({ "mode": "rule" }).to_string()),
+                    ("GET", "/configs") => (200, json!({ "mode": "direct" }).to_string()),
                     ("PUT", "/configs") => (204, String::new()),
                     _ => (404, String::new()),
                 }
@@ -1504,6 +1771,7 @@ mod tests {
     #[tokio::test]
     async fn reload_puts_the_complete_document() {
         let (temp, profiles, overrides, models) = service();
+        models.remember_mode("global").unwrap();
         let import = json!({ "name": "p", "document": "proxies:\n  - name: a\n    type: ss\n    server: s\n    port: 1\nrules:\n  - MATCH,A\n", "activate": true });
         profiles.import(&import).unwrap();
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1582,7 +1850,7 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                         (204, String::new())
                     } else if request_line.starts_with("GET /configs") {
-                        (200, json!({ "mode": "rule" }).to_string())
+                        (200, json!({ "mode": "direct" }).to_string())
                     } else if request_line.starts_with("GET /version") && alive {
                         (
                             200,
@@ -1851,7 +2119,7 @@ mod tests {
             .await
             .unwrap();
         let (proxy, _adapter) = proxy_fixture();
-        restart_kernel_for_active_profile(&kernel, &proxy, None, None)
+        restart_kernel_for_active_profile(&kernel, &proxy, None)
             .await
             .unwrap();
         assert_eq!(kernel.get_status_value()["phase"], "running");
@@ -1859,41 +2127,6 @@ mod tests {
         assert_eq!(adapter.restores.load(Ordering::SeqCst), 1);
         assert_eq!(adapter.enables.load(Ordering::SeqCst), 2);
         assert_eq!(tun.get_status().phase, "active");
-        kernel.stop().await.unwrap();
-    }
-    #[tokio::test]
-    async fn kernel_restart_keeps_a_live_global_mode() {
-        let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let captured = requests.clone();
-        let server = crate::mihomo::mock_controller::MockServer::start(
-            "s3cret",
-            move |method, path, body| {
-                captured
-                    .lock()
-                    .unwrap()
-                    .push(format!("{method} {path} {body}"));
-                match (method, path) {
-                    ("GET", "/configs") => (200, json!({ "mode": "global" }).to_string()),
-                    ("PATCH", "/configs") => (204, String::new()),
-                    _ => (404, String::new()),
-                }
-            },
-        );
-        let kernel = restart_fixture_with(Arc::new(
-            crate::kernel_process::FixtureKernelBinaryResolver::default(),
-        ));
-        kernel.start().await.unwrap();
-        let (proxy, _adapter) = proxy_fixture();
-        let client = crate::mihomo::MihomoClient::new(server.port, "s3cret").unwrap();
-        restart_kernel_for_active_profile(&kernel, &proxy, Some(client), None)
-            .await
-            .unwrap();
-        let patched = requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.starts_with("PATCH /configs") && entry.contains("global"));
-        assert!(patched);
         kernel.stop().await.unwrap();
     }
 }

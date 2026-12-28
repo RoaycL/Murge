@@ -161,14 +161,23 @@ impl PrivilegedKernelGateway {
     /// persisted runtime intent replays. This also guarantees stale TUN
     /// routes are gone. One immediate probe keeps startup responsive; start()
     /// repeats it with the bounded SCM retry.
-    pub async fn initialize(&self) -> Result<(), IpcError> {
+    /// Return true only when the service positively confirmed there is no
+    /// child. A transition without an owned session makes stop() a no-op.
+    pub async fn initialize(&self) -> Result<bool, IpcError> {
         let _queue = self.queue.lock().await;
         let response = self.client.reconcile().await?;
-        if owns_child(&response.outcome) {
+        let confirmed = if owns_child(&response.outcome) {
+            let owned = self.client.get_owned_session().is_some_and(|session| {
+                response.session_id.as_ref() == Some(&session.session_id)
+                    && response.pid == Some(session.pid)
+            });
             self.client.stop().await?;
-        }
+            owned
+        } else {
+            response.outcome == "stopped"
+        };
         self.set_status(stopped_status());
-        Ok(())
+        Ok(confirmed && self.client.get_owned_session().is_none())
     }
 
     pub async fn start(&self) -> Result<Value, IpcError> {
@@ -181,11 +190,22 @@ impl PrivilegedKernelGateway {
                 "内核已停用，请先在通用设置中启用内核。",
             ));
         }
+        let started = Instant::now();
         self.set_status(json!({
             "phase": "starting", "pid": null, "version": null,
             "controllerUrl": self.controller_url(), "startedAt": null, "lastError": null
         }));
-        match self.start_inner().await {
+        let result = self.start_inner().await;
+        crate::file_log::kernel_result(
+            "service-ready",
+            &format!(
+                "pid={:?}",
+                self.client.get_owned_session().map(|session| session.pid)
+            ),
+            started,
+            &result,
+        );
+        match result {
             Ok(status) => Ok(status),
             Err(error) => {
                 let _ = self.client.stop().await;
@@ -369,6 +389,15 @@ impl PrivilegedKernelGateway {
     }
 
     fn mark_failed(&self, reason: &str) {
+        crate::file_log::app_log(
+            crate::file_log::FileLogLevel::Error,
+            "kernel",
+            &format!(
+                "action=exit source=watchdog pid={} err={}",
+                self.get_status()["pid"],
+                crate::file_log::detail(reason)
+            ),
+        );
         let mut failed = stopped_status();
         failed["phase"] = json!("failed");
         failed["lastError"] = json!(reason);
@@ -830,7 +859,10 @@ impl PrivilegedExitMonitor {
         }
         let (auto_start, tun_desired, proxy_desired) = (self.deps.read_settings)();
         if auto_start && !tun_desired && !proxy_desired {
-            if let Err(error) = (self.deps.start_kernel)().await {
+            crate::file_log::kernel_event("restart", "reason=watchdog");
+            if let Err(error) =
+                crate::file_log::triggered("watchdog", (self.deps.start_kernel)()).await
+            {
                 (self.deps.on_error)(&error.extract_message(), "restart");
             }
         } else {

@@ -51,6 +51,10 @@ jobs:
           workspaces: desktop-core -> target
           shared-key: winui-${{ matrix.arch }}
           cache-on-failure: true
+      - name: Test the Windows service process and diagnostic ownership
+        if: matrix.arch == 'x64'
+        working-directory: native/tun-service
+        run: go test ./...
       - name: Build the unpackaged desktop app
         run: ./winui/build.ps1 -Architecture ${{ matrix.arch }} -Configuration Release
       - name: Prepare native fixtures

@@ -70,6 +70,11 @@
             <Border x:Name="RuleSurface" Style="{StaticResource PanelCard}" CornerRadius="16" Padding="0" Visibility="Collapsed">
                 <ListView x:Name="LocalList" SelectionMode="None" AutomationProperties.Name="{lang:Local Text='本地与覆写规则，按内核匹配顺序排列'}"
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.Resources>
+                        <!-- Only the action directly under the pointer should light up. -->
+                        <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
+                        <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="Transparent" />
+                    </ListView.Resources>
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />

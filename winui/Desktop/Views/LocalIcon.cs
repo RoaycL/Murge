@@ -7,7 +7,7 @@ using Windows.Storage.Streams;
 namespace Client.Views;
 
 // Realized cards and the detail pane share process lookups on the UI thread.
-internal sealed class LocalIcon(Image view, UIElement? fallback = null)
+internal sealed class LocalIcon(Image view, UIElement? fallback = null, bool cacheOnly = false)
 {
     private static readonly Dictionary<string, Task<ImageSource?>> Processes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim Slots = new(4, 4);
@@ -79,7 +79,7 @@ internal sealed class LocalIcon(Image view, UIElement? fallback = null)
                 result = await Decode(cached);
                 Display(result);
                 if (revision != _revision) return;
-                if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                if (!cacheOnly && source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
                     var fresh = (await Call("app:get-cached-icon", name, source, true)).GetString();
                     if (fresh != cached) result = await Decode(fresh) ?? result;

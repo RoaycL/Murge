@@ -24,29 +24,19 @@ use crate::mihomo::MihomoClient;
 use crate::tun::{
     BoxFut, MihomoOwnedTunIntent, TunEnableResult, TunMutationAdapter, TunRestoreResult,
 };
+use crate::tun_profile::{self, EMPTY_TUN_DEVICE};
 
 const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
 const DEFAULT_PROBE_TIMEOUT_MS: i64 = 2_000;
 const DEFAULT_RETRY_DELAY_MS: u64 = 150;
 
-/// `shared/tun-config.ts EMPTY_TUN_CONFIG.device` — the stock default marks
-/// "the user did not customize the device" (the intent device wins then).
-const EMPTY_TUN_DEVICE: &str = "Mihomo";
-
-/// `documentDnsEnabled`: whether the FINAL active document (overrides → DNS
-/// enhancement → sniffer already applied) leaves the DNS module enabled.
-/// Unparseable input reports "disabled", matching the apply path's fail-safe.
-pub fn document_dns_enabled(text: Option<&str>) -> bool {
-    let Some(text) = text else {
-        return false;
-    };
-    if text.trim().is_empty() {
-        return false;
+fn document_config(text: Option<&str>) -> Result<serde_json::Map<String, Value>, IpcError> {
+    // Only a genuine no-profile result can use empty DNS and route inputs.
+    match text {
+        None => Ok(serde_json::Map::new()),
+        Some(text) => crate::override_apply::parse_yaml_to_object(text)
+            .ok_or_else(|| IpcError::invalid_argument("无法解析当前配置，未更改 TUN。")),
     }
-    let Some(config) = crate::override_apply::parse_yaml_to_object(text) else {
-        return false;
-    };
-    config.get("dns").and_then(|dns| dns.get("enable")) == Some(&Value::Bool(true))
 }
 
 /// `waitForTunDataPlaneReady`: a responsive controller only proves that
@@ -105,7 +95,7 @@ pub async fn wait_for_tun_data_plane_ready(
 
 /// Boxed-future aliases for the reader closures.
 pub type BoxFutValue = BoxFut<'static, Value>;
-pub type BoxFutDocument = BoxFut<'static, Option<String>>;
+pub type BoxFutDocument = BoxFut<'static, Result<Option<String>, IpcError>>;
 
 /// The live controller client factory (the TS production `MihomoGateway` is
 /// bound to the session controller; the Rust composition closes over the
@@ -118,7 +108,7 @@ pub type ControllerClientFactory =
 pub struct MihomoHotSwitchTunAdapter<T, D>
 where
     T: Fn() -> BoxFut<'static, Value> + Send + Sync + 'static,
-    D: Fn() -> BoxFut<'static, Option<String>> + Send + Sync + 'static,
+    D: Fn() -> BoxFutDocument + Send + Sync + 'static,
 {
     client_factory: ControllerClientFactory,
     read_tun_config: T,
@@ -140,7 +130,7 @@ pub type DnsTakeover = Box<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>;
 impl<T, D> MihomoHotSwitchTunAdapter<T, D>
 where
     T: Fn() -> BoxFut<'static, Value> + Send + Sync + 'static,
-    D: Fn() -> BoxFut<'static, Option<String>> + Send + Sync + 'static,
+    D: Fn() -> BoxFutDocument + Send + Sync + 'static,
 {
     pub fn new(
         client_factory: ControllerClientFactory,
@@ -190,7 +180,7 @@ where
 impl<T, D> TunMutationAdapter for MihomoHotSwitchTunAdapter<T, D>
 where
     T: Fn() -> BoxFut<'static, Value> + Send + Sync + 'static,
-    D: Fn() -> BoxFut<'static, Option<String>> + Send + Sync + 'static,
+    D: Fn() -> BoxFutDocument + Send + Sync + 'static,
 {
     fn recovery_required(&self) -> BoxFut<'_, bool> {
         Box::pin(async move {
@@ -222,14 +212,12 @@ where
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({ "enable": false }));
             let model = (self.read_tun_config)().await;
-            let device = if model["device"].as_str() == Some(EMPTY_TUN_DEVICE) {
-                intent.device.clone()
+            let fallback = if intent.device == EMPTY_TUN_DEVICE {
+                tun_profile::default_device()
             } else {
-                model["device"]
-                    .as_str()
-                    .unwrap_or(&intent.device)
-                    .to_string()
+                intent.device
             };
+            let device = tun_profile::resolve_device(Some(&model), &fallback);
             if current["tun"]["enable"] != Value::Bool(true)
                 && (self.external_tun_in_use)(&device).await
             {
@@ -237,19 +225,16 @@ where
                     conflict_detail: "TUN_INTERFACE_IN_USE".to_string(),
                 });
             }
-            let mut model_value = model.clone();
-            model_value["device"] = json!(device);
-            model_value["stack"] = json!(model["stack"].as_str().unwrap_or(&intent.stack));
-            let mut next = crate::enhancements::build_tun_block(&model_value)
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
+            let data = document_config((self.read_dns_enabled)().await?.as_deref())?;
+            let dns_enabled = !tun_profile::dns_takeover_needed(data.get("dns"));
+            let stack = model["stack"].as_str().unwrap_or(&intent.stack);
+            let mut next =
+                tun_profile::runtime_tun_block(Some(&model), &device, stack, true, &data);
             // mihomo's PATCH keeps any omitted key and the block builder omits
             // empty route lists: send them explicitly so clearing a list in
             // settings clears it on the running core (hot-switch-adapter.ts).
             next.entry("route-address").or_insert(json!([]));
             next.entry("route-exclude-address").or_insert(json!([]));
-            crate::local_edits::extend_tun_excludes(&mut next);
             // Previous runtime-only fields carry over (the TS spread of the
             // rebuilt block over the previous one).
             if let Some(previous_object) = previous.as_object() {
@@ -257,47 +242,34 @@ where
                     next.entry(key.clone()).or_insert_with(|| value.clone());
                 }
             }
-            next.insert("enable".into(), json!(true));
             // clash-party parity: port-53 hijacking only exists when a live
             // DNS module can answer the hijacked queries. A profile without one
             // gets the managed DNS right after the switch (see below).
-            let dns_enabled = document_dns_enabled((self.read_dns_enabled)().await.as_deref());
             if !dns_enabled {
                 next.insert("dns-hijack".into(), json!([]));
             }
             let applied = client
-                .patch_config(&json!({ "tun": Value::Object(next) }))
-                .await;
+                .patch_config_from(&current, &json!({ "tun": Value::Object(next) }))
+                .await
+                .and_then(|confirmed| {
+                    if confirmed["tun"]["enable"] == true {
+                        Ok(())
+                    } else {
+                        Err(IpcError::code(
+                            code::INTERNAL,
+                            "TUN_HOT_SWITCH_ENABLE_NOT_APPLIED",
+                        ))
+                    }
+                });
             if let Err(error) = applied {
-                // Roll the previous tun block back, best-effort; a failed
-                // rollback is the unconfirmed state.
-                return match self
-                    .client()
-                    .await?
-                    .patch_config(&json!({ "tun": previous }))
-                    .await
-                {
-                    Ok(_) => Err(error),
-                    Err(_) => Ok(TunEnableResult::RollbackRequired {
-                        error_message: "TUN_HOT_SWITCH_ROLLBACK_UNCONFIRMED".to_string(),
-                    }),
-                };
-            }
-            let confirmed = self.client().await?.get_config().await?;
-            if confirmed["tun"]["enable"] != Value::Bool(true) {
-                // The controller accepted the patch but the config did not
-                // stick: roll back and report.
-                return match self
-                    .client()
-                    .await?
-                    .patch_config(&json!({ "tun": previous }))
-                    .await
-                {
-                    Ok(_) => Err(IpcError::code(
-                        code::INTERNAL,
-                        "TUN_HOT_SWITCH_ENABLE_NOT_APPLIED",
-                    )),
-                    Err(_) => Ok(TunEnableResult::RollbackRequired {
+                // Restore both the previous TUN block and the original modes,
+                // even if the failed PATCH itself changed one of them.
+                let restored = client
+                    .patch_config_from(&current, &json!({ "tun": previous }))
+                    .await;
+                return match restored {
+                    Ok(config) if config["tun"]["enable"] == previous["enable"] => Err(error),
+                    _ => Ok(TunEnableResult::RollbackRequired {
                         error_message: "TUN_HOT_SWITCH_ROLLBACK_UNCONFIRMED".to_string(),
                     }),
                 };
@@ -359,22 +331,18 @@ where
             } else {
                 tun["enable"] = json!(false);
             }
-            if let Err(error) = self
-                .client()
-                .await?
-                .patch_config(&json!({ "tun": tun }))
+            let confirmed = match client
+                .patch_config_from(&current, &json!({ "tun": tun }))
                 .await
             {
-                return Ok(TunRestoreResult::RestoreFailed {
-                    error_message: machine_message(&error),
-                });
-            }
-            let Ok(confirmed) = self.client().await?.get_config().await else {
-                return Ok(TunRestoreResult::RestoreFailed {
-                    error_message: "TUN_OPERATION_FAILED".to_string(),
-                });
+                Ok(confirmed) => confirmed,
+                Err(error) => {
+                    return Ok(TunRestoreResult::RestoreFailed {
+                        error_message: machine_message(&error),
+                    })
+                }
             };
-            if confirmed["tun"]["enable"] == Value::Bool(true) {
+            if confirmed["tun"]["enable"] != Value::Bool(false) {
                 return Ok(TunRestoreResult::RestoreFailed {
                     error_message: "TUN_HOT_SWITCH_DISABLE_NOT_APPLIED".to_string(),
                 });
@@ -451,8 +419,42 @@ mod tests {
         }
     }
 
-    fn dns_reader(document: Option<&'static str>) -> impl Fn() -> BoxFut<'static, Option<String>> {
-        move || Box::pin(async move { document.map(str::to_string) }) as BoxFutDocument
+    fn dns_reader(document: Option<&'static str>) -> impl Fn() -> BoxFutDocument {
+        move || Box::pin(async move { Ok(document.map(str::to_string)) }) as BoxFutDocument
+    }
+
+    #[tokio::test]
+    async fn unreadable_or_invalid_active_profile_never_mutates_tun() {
+        for (document, reason) in [
+            (None, "profile read failed"),
+            (Some("dns: ["), "无法解析当前配置"),
+        ] {
+            let log: SharedLog = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let configs = std::sync::Arc::new(Mutex::new(vec![json!({"tun":{
+                "enable": false, "dns-hijack":["any:53"], "route-exclude-address":["203.0.113.7/32"]
+            }})]));
+            let adapter = MihomoHotSwitchTunAdapter::new(
+                factory(configs, log.clone(), false),
+                model_reader(crate::enhancements::coerce_tun_config(&Value::Null)),
+                move || {
+                    Box::pin(async move {
+                        document
+                            .map(|text| Some(text.to_owned()))
+                            .ok_or_else(|| IpcError::internal("profile read failed"))
+                    }) as BoxFutDocument
+                },
+            );
+            let intent = MihomoOwnedTunIntent {
+                schema_version: 2,
+                device: "Murge TUN".into(),
+                stack: "mixed".into(),
+            };
+            let error = TunMutationAdapter::enable(&adapter, &intent)
+                .await
+                .unwrap_err();
+            assert!(error.extract_message().contains(reason), "{error:?}");
+            assert!(log.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
@@ -480,18 +482,15 @@ mod tests {
         }
         // The probe fires BEFORE any mutation: no PATCH reached the controller.
         let log = log.lock().unwrap();
-        assert!(
-            !log.iter().any(|entry| entry.starts_with("PATCH")),
-            "{log:?}"
-        );
+        assert!(log.is_empty(), "{log:?}");
     }
 
     #[tokio::test]
     async fn enable_patches_the_live_tun_block_and_confirms() {
         let log: SharedLog = std::sync::Arc::new(Mutex::new(Vec::new()));
         let configs: Configs = std::sync::Arc::new(Mutex::new(vec![
-            json!({ "tun": { "enable": false } }),
-            json!({ "tun": { "enable": true } }),
+            json!({ "mode":"global", "find-process-mode":"always", "tun": { "enable": false, "route-address":["192.0.2.0/24"] } }),
+            json!({ "mode":"global", "find-process-mode":"always", "tun": { "enable": true } }),
         ]));
         let adapter = MihomoHotSwitchTunAdapter::new(
             factory(configs, log.clone(), false),
@@ -499,12 +498,12 @@ mod tests {
                 "device": "Mihomo", "mtu": 1500, "dnsHijack": ["any:53"],
                 "autoRoute": true, "autoDetectInterface": true, "strictRoute": false
             })),
-            dns_reader(Some("dns:\n  enable: true\n")),
+            dns_reader(Some("dns:\n  enable: true\nproxies:\n  - server: 203.0.113.7\n  - server: 2001:db8::1\n")),
         )
         .with_ready_timeout(50);
         let intent = MihomoOwnedTunIntent {
             schema_version: 2,
-            device: "Murge TUN".into(),
+            device: EMPTY_TUN_DEVICE.into(),
             stack: "mixed".into(),
         };
         let result = TunMutationAdapter::enable(&adapter, &intent).await.unwrap();
@@ -514,7 +513,14 @@ mod tests {
         );
         let patch: Value = serde_json::from_str(&log.lock().unwrap()[0]).unwrap();
         assert_eq!(patch["tun"]["enable"], json!(true));
-        assert_eq!(patch["tun"]["device"], json!("Murge TUN"));
+        assert_eq!(patch["mode"], "global");
+        assert_eq!(patch["find-process-mode"], "always");
+        assert_eq!(patch["tun"]["route-address"], json!([]));
+        assert_eq!(
+            patch["tun"]["route-exclude-address"],
+            json!(["203.0.113.7/32", "2001:db8::1/128"])
+        );
+        assert_eq!(patch["tun"]["device"], tun_profile::default_device());
         assert_eq!(patch["tun"]["dns-hijack"], json!(["any:53"]));
     }
 
@@ -613,13 +619,13 @@ mod tests {
 
     #[tokio::test]
     async fn enable_rollback_success_carries_the_original_machine_code() {
-        // GET ok, PATCH fails (rollback PATCH succeeds): the un-stuck enable is
-        // a rollback-required outcome carrying the ORIGINAL failure code.
+        // Success at the HTTP layer but the read-back shows process matching
+        // was lost. Rollback must carry the pre-switch modes, not the drift.
         let log: SharedLog = std::sync::Arc::new(Mutex::new(Vec::new()));
         let configs: Configs = std::sync::Arc::new(Mutex::new(vec![
-            json!({ "tun": { "enable": false } }),
-            // The rollback confirm GET: tun off again.
-            json!({ "tun": { "enable": false } }),
+            json!({ "mode":"direct", "find-process-mode":"always", "tun": { "enable": false } }),
+            json!({ "mode":"direct", "find-process-mode":"off", "tun": { "enable": true } }),
+            json!({ "mode":"direct", "find-process-mode":"always", "tun": { "enable": false } }),
         ]));
         let adapter = MihomoHotSwitchTunAdapter::new(
             factory(configs, log.clone(), false),
@@ -632,11 +638,15 @@ mod tests {
             device: "Murge TUN".into(),
             stack: "mixed".into(),
         };
-        let _ = TunMutationAdapter::enable(&adapter, &intent).await;
-        // (The scripted success path is covered by the enable test; the
-        // machine-code mapping is unit-pinned here via machine_message.)
-        let error = IpcError::code(code::UPSTREAM_TIMEOUT, "x");
-        assert_eq!(machine_message(&error), "UPSTREAM_TIMEOUT");
+        let error = TunMutationAdapter::enable(&adapter, &intent)
+            .await
+            .unwrap_err();
+        assert!(error.extract_message().contains("find-process-mode"));
+        let rollback: Value = serde_json::from_str(&log.lock().unwrap()[1]).unwrap();
+        assert_eq!(
+            rollback,
+            json!({"mode":"direct", "find-process-mode":"always", "tun":{"enable":false}})
+        );
     }
 
     #[tokio::test]
@@ -677,10 +687,15 @@ mod tests {
 
     #[test]
     fn document_dns_enabled_matches_the_apply_fail_safe() {
+        let document_dns_enabled = |text: Option<&str>| {
+            !tun_profile::dns_takeover_needed(document_config(text).unwrap().get("dns"))
+        };
         assert!(document_dns_enabled(Some("dns:\n  enable: true\n")));
         assert!(!document_dns_enabled(Some("dns:\n  enable: false\n")));
         assert!(!document_dns_enabled(Some("rules:\n  - MATCH,DIRECT\n")));
-        assert!(!document_dns_enabled(Some("::: not yaml [")));
+        assert!(document_config(Some("dns: [")).is_err());
+        assert!(document_config(Some("- a sequence")).is_err());
+        assert!(document_config(Some("")).is_err());
         assert!(!document_dns_enabled(None));
     }
 }

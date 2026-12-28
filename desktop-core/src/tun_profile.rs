@@ -41,7 +41,14 @@ pub const TUN_PROFILE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// `shared/tun-config.ts EMPTY_TUN_CONFIG.device` — the stock default marks
 /// "the user did not customize the device".
-const EMPTY_TUN_DEVICE: &str = "Mihomo";
+pub(crate) const EMPTY_TUN_DEVICE: &str = "Mihomo";
+
+pub(crate) fn default_device() -> String {
+    let name = crate::brand::load_brand()
+        .map(|brand| brand.short_name)
+        .unwrap_or_else(|_| "Murge".to_string());
+    format!("{name} TUN")
+}
 
 const DEVICE_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$";
 const STACKS: [&str; 3] = ["mixed", "system", "gvisor"];
@@ -155,11 +162,11 @@ fn assert_port(value: i64, label: &str) -> Result<(), IpcError> {
 /// Resolve the effective `tun.device` (adapter identity). The brand-derived
 /// intent is the DEFAULT; the persisted TUN config model overrides it only
 /// when the user actually customized the device.
-fn resolve_device(model: Option<&Value>, fallback: &str) -> String {
+pub(crate) fn resolve_device(model: Option<&Value>, fallback: &str) -> String {
     match model {
         None => fallback.to_string(),
         Some(model) => {
-            let device = model["device"].as_str().unwrap_or_default();
+            let device = model["device"].as_str().unwrap_or(fallback);
             if device == EMPTY_TUN_DEVICE {
                 fallback.to_string()
             } else {
@@ -928,11 +935,8 @@ fn safe_provider_file_name(name: &str) -> String {
 /// Add literal proxy endpoint IPs to mihomo's TUN route exclusions: a proxy
 /// tunnel cannot carry the socket used to establish itself. Literal endpoints
 /// are protected; hostname endpoints and provider-managed nodes stay untouched.
-fn exclude_literal_proxy_servers(
-    data: &mut Map<String, Value>,
-    tun_block: &mut Map<String, Value>,
-) {
-    let Some(proxies) = data.get("proxies").and_then(Value::as_array).cloned() else {
+fn exclude_literal_proxy_servers(data: &Map<String, Value>, tun_block: &mut Map<String, Value>) {
+    let Some(proxies) = data.get("proxies").and_then(Value::as_array) else {
         return;
     };
     let mut existing: Vec<String> = tun_block
@@ -952,7 +956,7 @@ fn exclude_literal_proxy_servers(
         .collect();
     let mut changed = false;
 
-    for proxy in &proxies {
+    for proxy in proxies {
         let Some(server) = proxy.get("server").map(|server| match server {
             Value::String(text) => text.clone(),
             other => other.to_string(),
@@ -981,6 +985,45 @@ fn exclude_literal_proxy_servers(
     if changed {
         tun_block.insert("route-exclude-address".into(), json!(existing));
     }
+}
+
+/// Shared by the service document and the controller hot switch. The
+/// latter must not drop endpoint or tailnet exclusions when a user clears
+/// their own route list.
+pub(crate) fn runtime_tun_block(
+    model: Option<&Value>,
+    device: &str,
+    stack: &str,
+    tun_enabled: bool,
+    data: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut block = match model {
+        Some(model) => {
+            let mut model_value = model.clone();
+            model_value["device"] = json!(device);
+            model_value["stack"] = json!(stack);
+            let mut block = crate::enhancements::build_tun_block(&model_value)
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            block.shift_insert(0, "enable".into(), json!(tun_enabled));
+            block
+        }
+        None => {
+            let mut block = Map::new();
+            block.insert("enable".into(), json!(tun_enabled));
+            block.insert("device".into(), json!(device));
+            block.insert("stack".into(), json!(stack));
+            block.insert("auto-route".into(), json!(true));
+            block.insert("auto-detect-interface".into(), json!(true));
+            block.insert("strict-route".into(), json!(false));
+            block.insert("dns-hijack".into(), json!(["any:53"]));
+            block
+        }
+    };
+    exclude_literal_proxy_servers(data, &mut block);
+    crate::local_edits::extend_tun_excludes(&mut block);
+    block
 }
 
 /// Build a TUN profile that actually proxies: the user's proxies, groups,
@@ -1114,32 +1157,7 @@ pub fn generate_proxied_tun_config(options: &Value) -> Result<String, IpcError> 
 
     // `tun` is re-added on top of the transform that intentionally removed it.
     let tun_enabled = options["tunEnabled"].as_bool().unwrap_or(true);
-    let mut tun_block: Map<String, Value> = match model {
-        Some(model) => {
-            let mut model_value = model.clone();
-            model_value["device"] = json!(device);
-            model_value["stack"] = json!(stack);
-            let mut block = crate::enhancements::build_tun_block(&model_value)
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            block.shift_insert(0, "enable".into(), json!(tun_enabled));
-            block
-        }
-        None => {
-            let mut block = Map::new();
-            block.insert("enable".into(), json!(tun_enabled));
-            block.insert("device".into(), json!(device));
-            block.insert("stack".into(), json!(stack));
-            block.insert("auto-route".into(), json!(true));
-            block.insert("auto-detect-interface".into(), json!(true));
-            block.insert("strict-route".into(), json!(false));
-            block.insert("dns-hijack".into(), json!(["any:53"]));
-            block
-        }
-    };
-    exclude_literal_proxy_servers(&mut data, &mut tun_block);
-    crate::local_edits::extend_tun_excludes(&mut tun_block);
+    let mut tun_block = runtime_tun_block(model, &device, stack, tun_enabled, &data);
     data.insert("tun".into(), Value::Object(tun_block.clone()));
 
     // DNS authority: a profile whose DNS module is live stays authoritative

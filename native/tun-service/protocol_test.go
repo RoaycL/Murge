@@ -490,7 +490,7 @@ func TestCoreOutputReturnsTheLiveCoreLogTail(t *testing.T) {
 	if response := manager.Handle(start); response.Outcome != "running" {
 		t.Fatalf("start: %s", response.Outcome)
 	}
-	data, _ = json.Marshal(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "5", Operation: "core-output"})
+	data, _ = json.Marshal(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "5", Operation: "core-output", SessionID: start.SessionID})
 	request, err := decodeRequest(data)
 	if err != nil {
 		t.Fatalf("core-output rejected: %v", err)

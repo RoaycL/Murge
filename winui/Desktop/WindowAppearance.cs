@@ -59,6 +59,8 @@ public sealed partial class MainWindow
     internal bool MotionEnabled => !Appearance.ReduceMotion && _animations;
     internal string Material { get; private set; } = "";
     internal event Action? AppearanceChanged;
+    internal bool BlurBehindDrawers => Appearance.Translucent && _advancedEffects &&
+        !Appearance.HighContrast && !_themeSettings.HighContrast;
 
     private void InitializeAppearance()
     {
@@ -236,8 +238,7 @@ public sealed partial class MainWindow
                 ? custom : Tone(0xFF1587F8, 0xFF71B8FF));
         var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
         popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
-        popover.AlwaysUseFallback = !translucent;
-        ((AcrylicBrush)Application.Current.Resources["DrawerBackdrop"]).AlwaysUseFallback = !translucent;
+        popover.AlwaysUseFallback = !translucent || Smoke.Enabled;
         if (_customTitle)
         {
             var caption = AppWindow.TitleBar;

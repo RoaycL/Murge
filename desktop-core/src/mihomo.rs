@@ -899,6 +899,26 @@ impl MihomoClient {
         };
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
+            if path == "/configs" && matches!(method, "PUT" | "PATCH") {
+                let mut response = response;
+                let mut bytes = Vec::new();
+                while bytes.len() < 4096 {
+                    let Ok(Some(chunk)) = response.chunk().await else {
+                        break;
+                    };
+                    bytes.extend_from_slice(&chunk[..chunk.len().min(4096 - bytes.len())]);
+                }
+                let message = config_error_message(&bytes);
+                let error = match status {
+                    401 => code::UNAUTHORIZED,
+                    504 => code::UPSTREAM_TIMEOUT,
+                    _ => code::UPSTREAM_HTTP_ERROR,
+                };
+                return Err(IpcError::code(
+                    error,
+                    format!("{method} /configs HTTP {status}: {message}"),
+                ));
+            }
             return Err(match status {
                 401 => IpcError::code(code::UNAUTHORIZED, "controller secret mismatch"),
                 // 504: a group delay test reported every proxy as timed out; 503:
@@ -951,16 +971,83 @@ impl MihomoClient {
         parse_mihomo_config(&raw.unwrap_or(Value::Null))
     }
 
+    /// Serialize user intent with profile switches, TUN and shutdown. Only a
+    /// confirmed transition invalidates the previous mode's connections.
+    pub(crate) async fn apply_user_patch(
+        &self,
+        models: &crate::enhancements::ModelStores,
+        patch: &Value,
+        source: &str,
+    ) -> Result<(), IpcError> {
+        let _gate = crate::lifecycle::runtime_update_guard().await?;
+        if patch_changes_mode(patch) {
+            crate::file_log::app_log(
+                crate::file_log::FileLogLevel::Info,
+                "kernel",
+                &format!("action=mode source={source} requested={}", patch["mode"]),
+            );
+        }
+        if !crate::live_config::apply_config_patch(self, models, patch).await? {
+            return Ok(());
+        }
+        if source == "tray" {
+            crate::winui::notify("tray-mode-changed");
+        }
+        self.close_all_connections().await.map_err(|error| {
+            let message = match crate::i18n::current() {
+                crate::i18n::Locale::ZhCn => "出站模式已切换，但未能清理旧连接。",
+                crate::i18n::Locale::En => {
+                    "The mode changed, but previous connections could not be closed."
+                }
+            };
+            IpcError::internal(format!("{message} {}", error.extract_message()))
+        })?;
+        Ok(())
+    }
+
     pub async fn patch_config(&self, patch: &Value) -> Result<Value, IpcError> {
-        self.request(
-            "PATCH",
-            "/configs",
-            Some(patch.clone()),
-            DEFAULT_TIMEOUT_MS,
-            true,
-        )
-        .await?;
+        let current = self.get_config().await?;
+        self.patch_config_from(&current, patch).await?;
         Ok(Value::Null)
+    }
+
+    pub(crate) async fn patch_config_from(
+        &self,
+        current: &Value,
+        patch: &Value,
+    ) -> Result<Value, IpcError> {
+        let resolved = crate::live_config::protected_patch(current, patch);
+        let started = std::time::Instant::now();
+        let result = async {
+            self.request(
+                "PATCH",
+                "/configs",
+                Some(resolved.clone()),
+                DEFAULT_TIMEOUT_MS,
+                true,
+            )
+            .await?;
+            let confirmed = self.get_config().await?;
+            crate::live_config::verify_modes(&resolved, &confirmed)?;
+            Ok(confirmed)
+        }
+        .await;
+        let fields = patch
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(",");
+        crate::file_log::kernel_result(
+            "PATCH /configs",
+            &format!(
+                "fields={fields} mode_before={} mode={} find_process_mode={}",
+                current["mode"], resolved["mode"], resolved["find-process-mode"]
+            ),
+            started,
+            &result,
+        );
+        result
     }
 
     /// Apply a complete runtime document without replacing the process.
@@ -974,15 +1061,21 @@ impl MihomoClient {
         payload: &str,
         timeout_ms: u64,
     ) -> Result<Value, IpcError> {
-        self.request(
-            "PUT",
-            "/configs",
-            Some(json!({ "payload": payload })),
-            timeout_ms,
-            true,
-        )
-        .await?;
-        Ok(Value::Null)
+        let started = std::time::Instant::now();
+        let fields = format!("bytes={} timeout_ms={timeout_ms}", payload.len());
+        crate::file_log::kernel_event("PUT /configs", &format!("{fields} result=begin"));
+        let result = self
+            .request(
+                "PUT",
+                "/configs",
+                Some(json!({ "payload": payload })),
+                timeout_ms,
+                true,
+            )
+            .await
+            .map(|_| Value::Null);
+        crate::file_log::kernel_result("PUT /configs", &fields, started, &result);
+        result
     }
 
     pub async fn get_proxies(&self) -> Result<Value, IpcError> {
@@ -1302,6 +1395,23 @@ pub fn connection_ids_through(snapshot: &Value, group: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn config_error_message(body: &[u8]) -> String {
+    // Only the response's message, never the echoed request or a full YAML document.
+    let raw = String::from_utf8_lossy(body);
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let text = if let Some(value) = &parsed {
+        value["message"]
+            .as_str()
+            .or_else(|| value["error"].as_str())
+            .unwrap_or("no message")
+    } else if raw.trim_start().starts_with(['{', '[', '<']) {
+        "nonstandard controller error"
+    } else {
+        raw.lines().next().unwrap_or("no message")
+    };
+    crate::file_log::detail(text)
 }
 
 /// True when a `PATCH /configs` body switches the outbound mode.
@@ -1689,9 +1799,17 @@ impl MihomoServices {
         };
         client.select_proxy(group, name).await?;
         if let Some(profile_id) = active_profile_id {
-            // Storage remains best-effort: a cache failure never invalidates
-            // an accepted controller switch.
-            let _ = self.selections.set(&profile_id, group, name);
+            if let Err(error) = self.selections.set(&profile_id, group, name) {
+                crate::diag!(
+                    "[profiles] action=save-selection profile_id={} code={} err={}",
+                    crate::file_log::detail(&profile_id),
+                    error.parts().0,
+                    crate::file_log::detail(error.parts().1)
+                );
+                return Err(IpcError::internal(
+                    "已切换节点，但未能保存选择。请检查应用数据目录的写入权限。",
+                ));
+            }
         }
         // Re-selecting the current member changes nothing, so nothing is
         // closed. A failed cleanup never fails the accepted switch.
@@ -1711,6 +1829,7 @@ impl MihomoServices {
         let Some(profile_id) = active_profile_id else {
             return Ok(0);
         };
+        let _exclusive = self.mutation.lock().await;
         let remembered = self.selections.get(&profile_id);
         let Some(groups) = remembered.as_object() else {
             return Ok(0);
@@ -1718,14 +1837,15 @@ impl MihomoServices {
         if groups.is_empty() {
             return Ok(0);
         }
-        let live = match client.get_proxies().await {
-            Ok(proxies) => proxies
-                .get("proxies")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default(),
-            Err(_) => return Ok(0),
-        };
+        let profile = crate::file_log::detail(&profile_id);
+        let snapshot = client.get_proxies().await.inspect_err(|error| {
+            crate::diag!(
+                "[profiles] action=restore-selections profile_id={profile} code={} err={}",
+                error.parts().0,
+                crate::file_log::detail(error.parts().1)
+            );
+        })?;
+        let live = &snapshot["proxies"];
         let mut restored = 0i64;
         for (group, node) in groups {
             let Some(node) = node.as_str() else { continue };
@@ -1759,8 +1879,13 @@ impl MihomoServices {
             if selected == node {
                 continue;
             }
-            if client.select_proxy(group, node).await.is_ok() {
-                restored += 1;
+            match client.select_proxy(group, node).await {
+                Ok(_) => restored += 1,
+                Err(error) => crate::diag!(
+                    "[profiles] action=restore-selection profile_id={profile} code={} err={}",
+                    error.parts().0,
+                    crate::file_log::detail(error.parts().1)
+                ),
             }
         }
         Ok(restored)
@@ -2032,6 +2157,21 @@ mod tests {
         assert_eq!(config["mode"], "rule");
         assert_eq!(config["extra"], 1, "passthrough keeps unknown fields");
         client.flush_dns_cache().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn config_errors_report_operation_and_safe_reason_without_echoing_config() {
+        let server = mock_controller::MockServer::start("test", |_, _, _| {
+            (400, json!({"message": "yaml: line 21: bad value https://example.test/secret-link", "payload":"private"}).to_string())
+        });
+        let client = MihomoClient::new(server.port, "test").unwrap();
+        let error = client
+            .reload_config("mode: rule")
+            .await
+            .unwrap_err()
+            .extract_message();
+        assert!(error.contains("PUT /configs HTTP 400") && error.contains("line 21"));
+        assert!(!error.contains("secret-link") && !error.contains("private"));
     }
 
     #[tokio::test]

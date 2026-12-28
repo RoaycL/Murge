@@ -325,6 +325,7 @@ async fn run_once(root: &Path) {
     if !due(&settings, now, has_passphrase) {
         return;
     }
+    let started = std::time::Instant::now();
     let outcome = match (passphrase, secrets.get(PASSWORD)) {
         (Ok(Some(passphrase)), Ok(password)) => {
             let target = json!({
@@ -338,11 +339,29 @@ async fn run_once(root: &Path) {
         (Ok(None), _) => return,
     };
     let was_failing = settings.last_error.is_some();
+    let host = reqwest::Url::parse(&settings.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_string());
+    let elapsed = started.elapsed().as_millis();
     match &outcome {
-        Ok(()) => crate::diag!("[backup] scheduled WebDAV backup uploaded"),
-        Err(_) => crate::diag!("[backup] scheduled WebDAV backup failed"),
+        Ok(()) => crate::file_log::app_log(
+            crate::file_log::FileLogLevel::Info,
+            "backup",
+            &format!("scheduled WebDAV backup uploaded host={host} elapsed_ms={elapsed}"),
+        ),
+        Err(error) if settings.last_error.as_ref() != Some(error) => crate::diag!(
+            "[backup] scheduled WebDAV backup failed host={host} elapsed_ms={elapsed} err={}",
+            crate::file_log::detail(error)
+        ),
+        Err(_) => {}
     }
-    let _ = record(root, &settings.url, now, &outcome);
+    if let Err(error) = record(root, &settings.url, now, &outcome) {
+        crate::diag!(
+            "[backup] cannot record WebDAV backup result host={host} err={}",
+            crate::file_log::detail(&error)
+        );
+    }
     // Toast once per failure streak, not on every retry.
     if let (Err(error), false) = (&outcome, was_failing) {
         if let Some(app) = super::APP.get() {

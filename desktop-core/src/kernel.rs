@@ -573,13 +573,33 @@ impl KernelServices {
     /// Start through the ready gate when composed with one, the raw
     /// supervisor otherwise (dev).
     pub async fn start(&self) -> Result<Value, crate::error::IpcError> {
-        if let Some(privileged) = &self.privileged {
-            return privileged.start().await;
+        let started = std::time::Instant::now();
+        let before = self.get_status_value();
+        let fields = format!(
+            "phase={} pid={} service={}",
+            before["phase"],
+            before["pid"],
+            self.privileged.is_some()
+        );
+        crate::file_log::kernel_event("start", &format!("{fields} result=begin"));
+        let result = async {
+            if let Some(privileged) = &self.privileged {
+                return privileged.start().await;
+            }
+            match &self.ready {
+                Some(gateway) => gateway.start().await,
+                None => self.supervisor.start().await,
+            }
         }
-        match &self.ready {
-            Some(gateway) => gateway.start().await,
-            None => self.supervisor.start().await,
-        }
+        .await;
+        let after = self.get_status_value();
+        crate::file_log::kernel_result(
+            "start",
+            &format!("phase={} pid={}", after["phase"], after["pid"]),
+            started,
+            &result,
+        );
+        result
     }
 
     /// Status passes straight through (the TS gateway forwards getStatus).
@@ -601,10 +621,30 @@ impl KernelServices {
     /// Stop always passes straight through (the ready gate is a start
     /// wrapper — the TS `ControllerReadyKernelGateway.stop`).
     pub async fn stop(&self) -> Result<Value, crate::error::IpcError> {
-        if let Some(privileged) = &self.privileged {
-            return privileged.stop().await;
+        let started = std::time::Instant::now();
+        let before = self.get_status_value();
+        let fields = format!(
+            "phase={} pid={} service={}",
+            before["phase"],
+            before["pid"],
+            self.privileged.is_some()
+        );
+        crate::file_log::kernel_event("stop", &format!("{fields} result=begin"));
+        let result = async {
+            if let Some(privileged) = &self.privileged {
+                return privileged.stop().await;
+            }
+            self.supervisor.stop().await
         }
-        self.supervisor.stop().await
+        .await;
+        let after = self.get_status_value();
+        crate::file_log::kernel_result(
+            "stop",
+            &format!("phase={} pid={}", after["phase"], after["pid"]),
+            started,
+            &result,
+        );
+        result
     }
 }
 

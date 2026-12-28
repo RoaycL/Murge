@@ -164,7 +164,8 @@ func (service *windowsService) handleConnection(connection net.Conn) {
 	// A connected client must not retain a service goroutine forever by sending
 	// a partial request or by refusing the response.
 	_ = connection.SetReadDeadline(time.Now().Add(15 * time.Second))
-	if err := service.verifyClient(connection); err != nil {
+	diagnosticOwner, err := service.verifyClient(connection)
+	if err != nil {
 		// Only a routine-sized request is read from an unverified client, and
 		// nothing in it is executed: it just learns why it was refused.
 		data, readErr := bufio.NewReader(io.LimitReader(connection, maxRejectedRequestBytes)).ReadBytes('\n')
@@ -186,6 +187,7 @@ func (service *windowsService) handleConnection(connection net.Conn) {
 		respond(connection, rejectionResponse(data, "REQUEST_REJECTED", err))
 		return
 	}
+	request.hideDiagnostics = !diagnosticOwner
 	response := service.manager.Handle(request)
 	respond(connection, &response)
 }
@@ -247,30 +249,45 @@ func verifyAllowedClientDigest(config serviceConfig) error {
 // stale binary be trusted after the file was replaced); checking at use time
 // keeps the pinned identity true at the moment of use, matching the threat
 // model's C3 control (path + digest on every call).
-func (service *windowsService) verifyClient(connection net.Conn) error {
+func (service *windowsService) verifyClient(connection net.Conn) (bool, error) {
 	fdConnection, ok := connection.(interface{ Fd() uintptr })
 	if !ok {
-		return errors.New("pipe handle is unavailable")
+		return false, errors.New("pipe handle is unavailable")
 	}
 	var pid uint32
 	if err := windows.GetNamedPipeClientProcessId(windows.Handle(fdConnection.Fd()), &pid); err != nil {
-		return err
+		return false, err
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer windows.CloseHandle(handle)
 	buffer := make([]uint16, 32768)
 	size := uint32(len(buffer))
 	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
-		return err
+		return false, err
 	}
 	observed := windows.UTF16ToString(buffer[:size])
 	if !strings.EqualFold(filepath.Clean(observed), filepath.Clean(service.config.AllowedClientPath)) {
-		return errors.New("pipe client executable mismatch")
+		return false, errors.New("pipe client executable mismatch")
 	}
-	return verifyAllowedClientDigest(service.config)
+	if err := verifyAllowedClientDigest(service.config); err != nil {
+		return false, err
+	}
+	return isDiagnosticOwner(handle, service.config.AllowedSID), nil
+}
+
+// The ACL also permits maintenance by SYSTEM and administrators. Preserve
+// those operations without granting access to another user's core diagnostics.
+func isDiagnosticOwner(process windows.Handle, allowedSID string) bool {
+	var token windows.Token
+	if windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token) != nil {
+		return false
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	return err == nil && user.User.Sid.String() == allowedSID
 }
 
 func (service *windowsService) shutdown() {

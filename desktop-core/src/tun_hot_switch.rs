@@ -693,7 +693,8 @@ mod tests {
         assert!(document_dns_enabled(Some("dns:\n  enable: true\n")));
         assert!(!document_dns_enabled(Some("dns:\n  enable: false\n")));
         assert!(!document_dns_enabled(Some("rules:\n  - MATCH,DIRECT\n")));
-        assert!(document_config(Some("::: not yaml [")).is_err());
+        assert!(document_config(Some("dns: [")).is_err());
+        assert!(document_config(Some("- a sequence")).is_err());
         assert!(document_config(Some("")).is_err());
         assert!(!document_dns_enabled(None));
     }

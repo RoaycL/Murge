@@ -93,18 +93,12 @@ internal sealed partial class SidebarPage : NativePage
                         action.IsEnabled = target >= 0 && target < layout.Count && layout[target].Group == entry.Group;
                         return action;
                     }
-                    var row = new Grid { ColumnSpacing = 8 };
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var actions = Row(Move(L("上移"), -1), Move(L("下移"), 1));
-                    Grid.SetColumn(actions, 1);
-                    row.Children.Add(toggle);
-                    row.Children.Add(actions);
-                    rows.Add(row);
+                    var actions = ActionRow(Move(L("上移"), -1), Move(L("下移"), 1));
+                    rows.Add(Views.Dashboard.Line(toggle, actions, stackBelow: 360));
                 }
                 Body.Children.Add(Card(L(group.Key), rows.ToArray()));
             }
-            Body.Children.Add(ActionButton(L("恢复默认布局"), () => { Apply(SidebarEntry.Defaults()); return Task.CompletedTask; }));
+            Body.Children.Add(ActionRow(ActionButton(L("恢复默认布局"), () => { Apply(SidebarEntry.Defaults()); return Task.CompletedTask; })));
         }
         Render(Ui.Window.Layout);
         return Task.CompletedTask;

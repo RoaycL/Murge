@@ -129,7 +129,7 @@ internal sealed partial class ResourcesPage : EditorPage
             var geo = inspection.Get("sections").Get("geodata");
             await View(this, L("地理数据库"), LF($"原始配置\n{geo.Str("profileYaml")}\n\n运行配置\n{geo.Str("effectiveYaml")}\n{string.Join("\n", Strings(geo.Get("notes")))}"));
         });
-        Body.Children.Add(Dashboard.Line(inspect, Row(show, unsaved, save), 440));
+        Body.Children.Add(ActionRow(unsaved, inspect, show, save));
 
         async Task SaveChanges()
         {

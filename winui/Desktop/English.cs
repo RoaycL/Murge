@@ -93,7 +93,6 @@ internal static partial class Locale
         ["可在“外观”中恢复侧边栏入口"] = "Restore this item in Appearance",
         ["已从侧边栏隐藏"] = "Hidden from the sidebar",
         ["常用工具"] = "Tools",
-        ["退出应用"] = "Quit",
 
         // SidebarPage.cs
         ["更改立即生效。隐藏的页面仍可在“更多”中打开。"] = "Changes apply immediately. Hidden pages remain available in More.",
@@ -434,6 +433,19 @@ internal static partial class Locale
         ["{0} 秒前"] = "{0} s ago",
 
         // DevicesPage.cs
+        ["本机"] = "This device",
+        ["局域网设备 · 网关"] = "LAN device · Gateway",
+        ["局域网设备 · 代理"] = "LAN device · Proxy",
+        ["其他地址"] = "Other address",
+        ["详情"] = "Details",
+        ["入站"] = "Inbound",
+        ["首次出现"] = "First seen",
+        ["最高流量主机名"] = "Top host by traffic",
+        ["IP 地址"] = "IP address",
+        ["当前没有活动连接"] = "No active connections",
+        ["暂无活动设备"] = "No active devices",
+        ["关闭该地址的全部连接"] = "Close all connections from this address",
+        ["观测累计"] = "Observed total",
         ["断开所选设备的连接"] = "Disconnect selected device",
         ["设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。"] = "Devices are identified by source IP. Other devices appear when using this PC as their LAN proxy or gateway.",
         ["本机地址"] = "Local addresses",
@@ -1423,7 +1435,9 @@ internal static partial class Locale
         ["改用直连"] = "Use direct",
         ["改用代理"] = "Use proxy",
         ["停用服务"] = "Disable service",
-        ["首次启动会下载并校验组件。订阅管理界面由本机服务提供，使用默认浏览器打开。"] = "First startup downloads and verifies the components. The local service opens subscription management in your default browser.",
+        ["首次启动会下载并校验组件。服务运行后，可在此管理订阅，也可在浏览器中打开。"] = "The first start downloads and verifies components. Manage subscriptions here or in your browser while the service is running.",
+        ["订阅管理"] = "Subscriptions",
+        ["本地页面加载失败（{0}）。请刷新重试，或在浏览器中打开。"] = "The local page could not load ({0}). Refresh to retry or open it in your browser.",
         ["     本地端口    {0}"] = "     Local port    {0}",
         ["连接方式    {0}{1}"] = "Connection    {0}{1}",
         ["前端    {0}     后端    {1}"] = "Frontend    {0}     Backend    {1}",

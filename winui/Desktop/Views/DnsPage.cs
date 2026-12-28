@@ -31,7 +31,7 @@ internal sealed partial class DnsPage : NativePage
         result.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             result.Visibility = result.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible);
         var run = ActionButton(L("查询"), Query, true);
-        run.Width = Ui.Scale(72);
+        run.MinWidth = Ui.Scale(72);
         run.VerticalAlignment = VerticalAlignment.Center;
         domain.KeyDown += async (_, e) =>
         {
@@ -43,7 +43,7 @@ internal sealed partial class DnsPage : NativePage
             catch (Exception error) { Ui.Window.Report(error, L("查询失败")); }
             finally { run.IsEnabled = true; }
         };
-        var form = Dashboard.Line(domain, Row(kind, run), stackBelow: 340);
+        var form = Dashboard.Line(domain, ActionRow(kind, run), stackBelow: 340);
         form.ColumnSpacing = 8;
         Body.Children.Add(Card(L("解析测试"), form, result));
         Body.Children.Add(Card(L("缓存管理"),

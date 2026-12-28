@@ -30,7 +30,7 @@ internal sealed partial class AboutPage : NativePage
             if (await Confirm(L("重启并安装"), L("应用将退出并安装已验证的更新，安装完成后重新启动。请先保存工作。")))
                 await Update("updates:install");
         }, true);
-        actions.Content = Row(check, download, install);
+        actions.Content = ActionRow(check, download, install);
         AutomationProperties.SetName(beta, L("包括 Beta 版本"));
         beta.Toggled += async (_, _) =>
         {
@@ -123,8 +123,8 @@ internal sealed partial class AboutPage : NativePage
             Link(L("问题与支持"), brand.Str("supportUrl"));
             if (links.Children.Count > 0) Body.Children.Add(Card(L("支持"), links));
             Body.Children.Add(Card(L("诊断"), Caption(L("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。")),
-                Row(ActionButton(L("导出诊断报告"), LogsPage.ExportDiagnostics, true),
-                    Dashboard.Quiet(L("打开日志目录"), () => Call("logs:open-folder")))));
+                ActionRow(Dashboard.Quiet(L("打开日志目录"), () => Call("logs:open-folder")),
+                    ActionButton(L("导出诊断报告"), LogsPage.ExportDiagnostics, true))));
             Body.Children.Add(Caption(brand.Str("copyright")));
         }
         var settings = await Call("app-settings:get");

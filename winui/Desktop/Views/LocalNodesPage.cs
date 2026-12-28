@@ -21,26 +21,25 @@ internal sealed partial class LocalNodesPage : NativePage
             $"{item.Get("config").Str("name")}   ·   {item.Get("config").Str("type")}   ·   " +
             (!item.Bool("enabled") ? L("已停用") : skipped.Contains(item.Str("id")) ? L("已跳过") : L("已启用"));
         Body.Children.Clear();
-        Body.Children.Add(Card(L("本地节点"),
-            Row(ActionButton(L("添加节点"), () => Node(this, state, default), true),
-                ActionButton(L("批量导入"), () => ImportNodes("")),
-                ActionButton(L("从文件导入"), async () =>
-                {
-                    var file = await PickConfigFile();
-                    if (file != null) await ImportNodes(await Windows.Storage.FileIO.ReadTextAsync(file));
-                }),
-                ActionButton(L("本地规则"), () => { Ui.Navigate("/local-rules"); return Task.CompletedTask; })),
+        var rules = ActionButton(L("本地规则"), () => { Ui.Navigate("/local-rules"); return Task.CompletedTask; });
+        var imports = ActionRow(ActionButton(L("批量导入"), () => ImportNodes("")),
+            ActionButton(L("从文件导入"), async () =>
+            {
+                var file = await PickConfigFile();
+                if (file != null) await ImportNodes(await Windows.Storage.FileIO.ReadTextAsync(file));
+            }),
+            ActionButton(L("添加节点"), () => Node(this, state, default), true));
+        Body.Children.Add(Card(L("本地节点"), Dashboard.Line(rules, imports, 480),
             Browse(settings.Get(Nodes).Rows(), L("搜索节点"), Summary, item => Actions(state, item, Nodes), L("暂无本地节点。"))));
-        Body.Children.Add(Card(L("本地策略组"), ActionButton(L("新建策略组"), () => Group(this, state, default), true),
+        Body.Children.Add(Card(L("本地策略组"), ActionRow(ActionButton(L("新建策略组"), () => Group(this, state, default), true)),
             Browse(settings.Get(Groups).Rows(), L("搜索策略组"), Summary, item => Actions(state, item, Groups), L("暂无本地策略组。"))));
         var ts = state.Get("tailscale");
         bool coexist = settings.Bool("tailscaleCoexist", true);
         var adapter = ts.Bool("detected") ? LF($"已检测到网卡 {ts.Str("interface")}") : L("未检测到 Tailscale 网卡");
         var status = !coexist ? L("共存已关闭") : ts.Bool("active") ? L("共存已生效") : L("共存已开启，尚未生效");
-        Body.Children.Add(Card(L("Tailscale 共存"),
-            Label($"{status}   ·   {adapter}", true),
-            ActionButton(coexist ? L("关闭共存") : L("启用共存"), async () =>
-                await Finish(await LocalStore.Change(s => s["tailscaleCoexist"] = !coexist)))));
+        var change = ActionButton(coexist ? L("关闭共存") : L("启用共存"), async () =>
+            await Finish(await LocalStore.Change(s => s["tailscaleCoexist"] = !coexist)));
+        Body.Children.Add(Card(L("Tailscale 共存"), Dashboard.Line(Label($"{status}   ·   {adapter}", true), change, 410)));
         string[] warnings = Strings(state.Get("warnings"));
         if (warnings.Length > 0) Body.Children.Add(Card(L("当前配置提示"), Label(string.Join("\n", warnings))));
     }
@@ -76,7 +75,7 @@ internal sealed partial class LocalNodesPage : NativePage
         }));
         var memberships = field == Nodes ? Strings(item.Get("groups")) : Strings(config.Get("proxies"));
         var missing = Strings(state.Get("missingGroups").Get(id));
-        var detail = Stack(Label(name), Row(buttons.ToArray()),
+        var detail = Stack(Label(name), ActionRow(buttons.ToArray()),
             Label((field == Nodes ? L("加入策略组") : L("成员")) + "   " +
                 (memberships.Length == 0 ? "—" : string.Join("、", memberships)), true));
         if (missing.Length > 0) detail.Children.Add(Label(LF($"当前配置缺少 {string.Join("、", missing)}")));

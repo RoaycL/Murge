@@ -1,6 +1,6 @@
 # Windows 原生应用
 
-`Desktop` 使用 WinUI 3 和 .NET 10。主程序通过 `Desktop/Core.cs` 在同一进程加载 `desktop_core.dll`，后端入口位于 `desktop-core/src/winui/`。Rust 管理配置、托盘、更新与退出恢复，独立的 Go 服务以系统权限运行内核。主窗口和托盘无需 WebView2，Sub-Store 管理界面在默认浏览器打开。
+`Desktop` 使用 WinUI 3 和 .NET 10。主程序通过 `Desktop/Core.cs` 在同一进程加载 `desktop_core.dll`，后端入口位于 `desktop-core/src/winui/`。Rust 管理配置、托盘、更新与退出恢复，独立的 Go 服务以系统权限运行内核。仅 Sub-Store 管理页按需加载系统 WebView2，显示本机服务提供的页面。运行时不可用时仍可在默认浏览器打开。
 
 ## 安装与回退
 

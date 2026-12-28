@@ -41,10 +41,8 @@ internal sealed partial class DnsSnifferPage : EditorPage
             Hint(L("每行填写一个域名和对应的 DNS 服务器或地址，用空格分隔。")),
             Dashboard.Pair(Entries(dns.Lines("nameserverPolicy", L("按域名指定服务器"), pairKey: "server")),
                 Entries(dns.Lines("hosts", L("Hosts 域名映射"), pairKey: "address")), 440)));
-        var dnsActions = dns.Actions("dns:set", L("已保存 DNS 设置。"), "dns:preview", PrepareDns,
-            inspect: SettingsForm.Inspect("dns", "DNS"));
-        dnsActions.HorizontalAlignment = HorizontalAlignment.Right;
-        Body.Children.Add(dnsActions);
+        Body.Children.Add(dns.Actions("dns:set", L("已保存 DNS 设置。"), "dns:preview", PrepareDns,
+            inspect: SettingsForm.Inspect("dns", "DNS")));
 
         Body.Children.Add(Divider());
         Body.Children.Add(SectionIntro(L("域名嗅探"), L("启用后，内核会按本组设置识别连接域名并匹配分流规则。")));
@@ -58,10 +56,8 @@ internal sealed partial class DnsSnifferPage : EditorPage
         Body.Children.Add(FieldGroup(L("域名与地址例外"),
             Dashboard.Pair(Entries(sniffer.Lines("skipDomain", L("跳过的域名"))), Entries(sniffer.Lines("forceDomain", L("强制识别的域名"))), 440),
             Dashboard.Pair(Entries(sniffer.Lines("skipSrcAddress", L("跳过的来源地址"))), Entries(sniffer.Lines("skipDstAddress", L("跳过的目标地址"))), 440)));
-        var snifferActions = sniffer.Actions("sniffer:set", L("已保存域名嗅探设置。"), "sniffer:preview",
-            inspect: SettingsForm.Inspect("sniffer", L("域名嗅探")));
-        snifferActions.HorizontalAlignment = HorizontalAlignment.Right;
-        Body.Children.Add(snifferActions);
+        Body.Children.Add(sniffer.Actions("sniffer:set", L("已保存域名嗅探设置。"), "sniffer:preview",
+            inspect: SettingsForm.Inspect("sniffer", L("域名嗅探"))));
     }
 
     private static TextBox Entries(TextBox field)

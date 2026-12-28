@@ -168,11 +168,11 @@ internal sealed partial class OverridesPage : NativePage
         Body.Children.Add(search);
         Body.Children.Add(count);
         Body.Children.Add(list);
-        var actions = Row(validate, preview);
+        Button restore;
         if (last.ValueKind == JsonValueKind.Object)
         {
             int savedCount = last.Get("snapshot").Rows().Count();
-            var restore = FooterAction(L("回滚到最后可用"), async () =>
+            restore = FooterAction(L("回滚到最后可用"), async () =>
             {
                 if (!await Confirm(L("恢复上次可用的覆写"), L("当前覆写列表将由上一次校验通过的版本替换。"))) return;
                 var current = await Call("overrides:last-known-good");
@@ -183,14 +183,13 @@ internal sealed partial class OverridesPage : NativePage
             restore.IsEnabled = items.Length > 0 || savedCount > 0;
             var hint = LF($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项");
             ToolTipService.SetToolTip(restore, LF($"上次可用的覆写   ·   {hint}"));
-            Body.Children.Add(Dashboard.Line(actions, restore));
         }
         else
         {
-            var unavailable = FooterAction(L("回滚到最后可用"), () => Task.CompletedTask);
-            unavailable.IsEnabled = false;
-            Body.Children.Add(Dashboard.Line(actions, unavailable));
+            restore = FooterAction(L("回滚到最后可用"), () => Task.CompletedTask);
+            restore.IsEnabled = false;
         }
+        Body.Children.Add(ActionRow(restore, validate, preview));
     }
 
     private async Task Write(string channel, params object?[] args)

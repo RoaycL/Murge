@@ -61,17 +61,18 @@ internal sealed class ActiveConnections
 
     private readonly TextBox search = new() { Visibility = Visibility.Collapsed, IsSpellCheckEnabled = false };
     private readonly ComboBox order = new() { Width = Ui.Scale(132), FontSize = Ui.Scale(12) };
-    private readonly ListView list = new() { MaxHeight = 410, SingleSelectionFollowsFocus = false };
-    private readonly ContentControl command = new() { IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ListView list = new() { SingleSelectionFollowsFocus = false };
+    private readonly ContentControl command = new() { IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly TextBlock status = Label(L("正在检查内核状态…"), true);
     private readonly Panel content;
-    private readonly SplitView? drawer;
+    private readonly SplitView drawer;
     private readonly TextBlock drawerTitle = new() { FontSize = Ui.Scale(20), FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock drawerSubtitle = new() { Style = StyleFor("ColumnLabel"), TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock empty = Label("", true);
     private readonly StackPanel overview;
     private readonly Panel tools;
-    private readonly Border details;
+    private readonly FrameworkElement details;
+    private readonly DeviceDetails? deviceDetails;
     private readonly TextBlock detail = Label("");
     private readonly TextBlock history = Label("", true);
     private Group? retained;
@@ -81,7 +82,8 @@ internal sealed class ActiveConnections
     private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
     internal Panel View { get; }
 
-    internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run, Page? owner = null)
+    internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run, Page owner,
+        Button? accessory = null, FrameworkElement? listFooter = null)
     {
         this.byProcess = byProcess;
         order.ItemsSource = new[] { L("按流量排序"), L("按连接数排序"), byProcess ? L("按名称排序") : L("按 IP 排序") };
@@ -90,53 +92,55 @@ internal sealed class ActiveConnections
         AutomationProperties.SetName(search, search.PlaceholderText);
         AutomationProperties.SetName(order, byProcess ? L("进程排序") : L("设备排序"));
         AutomationProperties.SetName(list, byProcess ? L("活跃进程") : L("已连接设备"));
-        command.Content = ActionButton(action, async () =>
+        var button = ActionButton(action, async () =>
         {
             var group = Selected ?? throw new InvalidOperationException(byProcess ? L("请先选择一个进程。") : L("请先选择一台设备。"));
             if (!byProcess && group.Items.Length == 0) throw new InvalidOperationException(L("该设备当前没有活跃连接。"));
             await run(group);
         });
-        details = Card("", detail, command, history);
+        command.Content = button;
+        if (byProcess) details = Card("", detail, command, history);
+        else
+        {
+            AutomationProperties.SetAutomationId(list, "DeviceList");
+            AutomationProperties.SetAutomationId(button, "DeviceDisconnect");
+            button.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+            deviceDetails = new DeviceDetails();
+            details = deviceDetails.View;
+        }
         details.Visibility = Visibility.Collapsed;
+        status.FontSize = Ui.Scale(byProcess ? 10 : 11);
+        overview = Stack(ActivityPage.Link(L("前往概览"), "/overview"));
+        // Both lists keep a finite viewport; details scroll independently in the drawer.
+        var root = new Grid { Padding = new Thickness(0, 0, 12, 16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.Children.Add(Stack(status, overview, search));
+        if (byProcess) root.RowSpacing = 16;
+        empty.HorizontalAlignment = HorizontalAlignment.Center;
+        empty.VerticalAlignment = VerticalAlignment.Top;
+        empty.Margin = new Thickness(0, 20, 0, 0);
+        if (listFooter != null)
+        {
+            list.Footer = Stack(empty, listFooter);
+            list.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            content = new Grid { Children = { list } };
+        }
+        else content = new Grid { Children = { list, empty } };
+        Grid.SetRow(content, 1);
+        root.Children.Add(content);
+        View = root;
+        drawer = CreateDrawer(owner, root);
         list.SelectionChanged += (_, _) =>
         {
             if (updating) return;
             Describe();
             if (Selected == null) return;
-            if (drawer != null)
-            {
-                drawer.Visibility = Visibility.Visible;
-                drawer.IsPaneOpen = true;
-            }
-            else command.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+            drawer.Visibility = Visibility.Visible;
+            drawer.IsPaneOpen = true;
         };
         search.TextChanged += (_, _) => Filter();
         order.SelectionChanged += (_, _) => Filter();
-        status.FontSize = Ui.Scale(byProcess ? 10 : 11);
-        overview = Stack(ActivityPage.Link(L("前往概览"), "/overview"));
-        if (owner != null)
-        {
-            // The virtualized process list owns the viewport. Its details
-            // open beside the list rather than scrolling below all the rows.
-            var root = new Grid { Padding = new Thickness(0, 0, 12, 16), RowSpacing = 16 };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition());
-            root.Children.Add(Stack(status, overview, search));
-            list.ClearValue(FrameworkElement.MaxHeightProperty);
-            empty.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.VerticalAlignment = VerticalAlignment.Top;
-            empty.Margin = new Thickness(0, 20, 0, 0);
-            content = new Grid { Children = { list, empty } };
-            Grid.SetRow(content, 1);
-            root.Children.Add(content);
-            View = root;
-            drawer = CreateDrawer(owner, root);
-        }
-        else
-        {
-            content = Stack(search, list, details);
-            View = Stack(status, overview, content);
-        }
         content.Visibility = Visibility.Collapsed;
         var find = Dashboard.Quiet(L("筛选 (Ctrl+F)"), () =>
         {
@@ -153,12 +157,12 @@ internal sealed class ActiveConnections
         var shortcut = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
         shortcut.Invoked += (_, args) =>
         {
-            if (content.Visibility != Visibility.Visible || drawer?.IsPaneOpen == true) return;
+            if (content.Visibility != Visibility.Visible || drawer.IsPaneOpen) return;
             ShowSearch();
             args.Handled = true;
         };
         View.KeyboardAccelerators.Add(shortcut);
-        tools = Row();
+        tools = ActionRow();
         if (byProcess)
         {
             var link = Dashboard.Quiet(L("前往概览"), () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950");
@@ -166,6 +170,7 @@ internal sealed class ActiveConnections
             link.Padding = new Thickness(6);
             tools.Children.Add(link);
         }
+        if (accessory != null) tools.Children.Add(accessory);
         tools.Children.Add(find);
         tools.Children.Add(order);
         tools.Visibility = Visibility.Collapsed;
@@ -180,7 +185,7 @@ internal sealed class ActiveConnections
 
     private SplitView CreateDrawer(Page owner, Grid root)
     {
-        var close = Dashboard.Quiet(L("收起详情"), () => { drawer!.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
+        var close = Dashboard.Quiet(L("收起详情"), () => { drawer.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
         close.Content = AppIcons.Create("PanelRightClose", 18);
         close.Padding = new Thickness(6);
         var title = new StackPanel { Spacing = 4, Children = { drawerTitle, drawerSubtitle } };
@@ -202,6 +207,12 @@ internal sealed class ActiveConnections
         layout.Children.Add(heading);
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
+        if (!byProcess)
+        {
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(command, 2);
+            layout.Children.Add(command);
+        }
         var pane = new Border
         {
             Style = StyleFor("PanelCard"),
@@ -240,15 +251,15 @@ internal sealed class ActiveConnections
         retained = null;
         list.Items.Clear();
         tools.Visibility = content.Visibility = Visibility.Collapsed;
-        if (drawer != null) search.Visibility = Visibility.Collapsed;
-        if (search.Visibility == Visibility.Collapsed) search.Text = "";
-        if (drawer != null) drawer.IsPaneOpen = false;
+        search.Visibility = Visibility.Collapsed;
+        search.Text = "";
+        drawer.IsPaneOpen = false;
         overview.Visibility = status.Visibility = Visibility.Visible;
         status.Text = message;
         return false;
     }
 
-    internal void Update(JsonElement snapshot, Func<string, string>? describeAddress = null)
+    internal void Update(JsonElement snapshot, Func<string, JsonElement[], string>? describeAddress = null)
     {
         tools.Visibility = content.Visibility = Visibility.Visible;
         overview.Visibility = Visibility.Collapsed;
@@ -261,10 +272,11 @@ internal sealed class ActiveConnections
         {
             var (name, path) = group.Key;
             var title = name.Length == 0 ? (byProcess ? L("未知进程") : L("未知来源")) : name;
-            var meta = group.First().Get("metadata");
-            var subtitle = describeAddress?.Invoke(name) ?? (path.Length > 0 ? path :
+            var items = group.ToArray();
+            var meta = items[0].Get("metadata");
+            var subtitle = describeAddress?.Invoke(name, items) ?? (path.Length > 0 ? path :
                 $"{meta.Str("network", L("未知网络"))} · {meta.Str("type", L("连接"))}");
-            return new Group(name, path, title, subtitle, group.ToArray(), group.Sum(c => c.Int("upload")), group.Sum(c => c.Int("download")));
+            return new Group(name, path, title, subtitle, items, group.Sum(c => c.Int("upload")), group.Sum(c => c.Int("download")));
         }).ToArray();
         Filter();
     }
@@ -283,15 +295,16 @@ internal sealed class ActiveConnections
             2 when !byProcess => matches.OrderBy(g => System.Net.IPAddress.TryParse(g.Name, out var ip)
                 ? Convert.ToHexString(ip.MapToIPv6().GetAddressBytes()) : "~", StringComparer.Ordinal),
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
+            _ when !byProcess => matches.OrderByDescending(g => TrafficHistory.DeviceTotal(g.Name) ?? (g.Up + g.Down)),
             _ => matches.OrderByDescending(g => g.Up + g.Down)
         }).ToArray();
         status.Text = groups.Length == 0 ? L("等待新的网络连接") : term.Length > 0 ?
             LF($"匹配 {filtered.Length} / {groups.Length} 项") : LF($"{groups.Length} 个活动进程 · 点击查看详情");
-        status.Visibility = byProcess || term.Length > 0 || groups.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        status.Visibility = byProcess || term.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (retained != null && (retained.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
             || retained.Subtitle.Contains(term, StringComparison.OrdinalIgnoreCase))) filtered = filtered.Append(retained).ToArray();
         else retained = null;
-        list.Visibility = filtered.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        list.Visibility = !byProcess || filtered.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         // Updating traffic counters must not reset the scroll offset or focus.
         updating = true;
         try
@@ -370,7 +383,8 @@ internal sealed class ActiveConnections
         cells.Name.Text = group.Title;
         cells.Subtitle.Text = group.Subtitle;
         cells.Rate.Text = group.Items.Length == 0 ? L("已结束") : TrafficHistory.Rate(byProcess, group.Name, group.Path);
-        cells.Total.Text = LF($"总计 {Format.Bytes(group.Up + group.Down)} · {group.Items.Length} 个连接");
+        var total = !byProcess ? TrafficHistory.DeviceTotal(group.Name) : null;
+        cells.Total.Text = LF($"总计 {Format.Bytes(total ?? (group.Up + group.Down))} · {group.Items.Length} 个连接");
         cells.Icon.Show(group.Path);
         var description = $"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}";
         ToolTipService.SetToolTip(item, description);
@@ -390,23 +404,23 @@ internal sealed class ActiveConnections
             detail.Text = search.Text.Trim().Length > 0
                 ? L("没有匹配的连接，请更换筛选条件。")
                 : byProcess ? L("应用通过内核联网后，活跃进程会显示在这里。") : L("设备通过本机代理或网关联网后会显示在这里。");
-            if (drawer != null)
-            {
-                drawer.IsPaneOpen = false;
-                empty.Text = detail.Text;
-                empty.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
+            drawer.IsPaneOpen = false;
+            empty.Text = !byProcess && search.Text.Trim().Length == 0 ? L("暂无活动设备") + "\n" + detail.Text : detail.Text;
+            empty.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
-        if (drawer != null)
+        empty.Visibility = Visibility.Collapsed;
+        drawerTitle.Text = group.Title;
+        drawerSubtitle.Text = group.Items.Length == 0 && !byProcess ? L("当前没有活动连接") : group.Subtitle;
+        ToolTipService.SetToolTip(drawerTitle, group.Title);
+        ToolTipService.SetToolTip(drawerSubtitle, drawerSubtitle.Text);
+        if (deviceDetails != null)
         {
-            empty.Visibility = Visibility.Collapsed;
-            drawerTitle.Text = group.Title;
-            drawerSubtitle.Text = group.Subtitle;
-            ToolTipService.SetToolTip(drawerTitle, group.Title);
-            ToolTipService.SetToolTip(drawerSubtitle, group.Subtitle);
+            command.Visibility = group.Items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            deviceDetails.Update(group);
+            return;
         }
-        history.Text = TrafficHistory.Describe(byProcess, group.Name, group.Path) +
+        history.Text = TrafficHistory.Describe(true, group.Name, group.Path) +
             L("\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。");
         if (group.Items.Length == 0)
         {
@@ -415,10 +429,10 @@ internal sealed class ActiveConnections
         }
         var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();
         var types = metadata.Select(m => m.Str("type")).Where(t => t.Length > 0).Distinct();
-        var peers = metadata.Select(m => m.Str(byProcess ? "sourceIP" : "process")).Where(p => p.Length > 0).Distinct().Take(6);
+        var peers = metadata.Select(m => m.Str("sourceIP")).Where(p => p.Length > 0).Distinct().Take(6);
         var hosts = metadata.Select(m => m.Str("host") is { Length: > 0 } host ? host : m.Str("destinationIP"))
             .Where(h => h.Length > 0).GroupBy(h => h).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
         detail.Text = LF($"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}\n入站  {string.Join("、", types)}\n") +
-            LF($"{(byProcess ? L("来源") : L("进程"))}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}");
+            LF($"{L("来源")}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}");
     }
 }

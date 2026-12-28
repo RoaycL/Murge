@@ -339,7 +339,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             {
                 Style = (Style)Resources["SheetCard"],
                 Child = Stack(heading, note, Field(L("匹配范围"), scope), Field(L("出站策略"), target),
-                    code, new StackPanel { Children = { save, message } })
+                    code, new StackPanel { Children = { ActionRow(save), message } })
             };
         }
         catch (Exception error)

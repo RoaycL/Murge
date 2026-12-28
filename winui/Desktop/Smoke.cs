@@ -260,6 +260,7 @@ public sealed partial class MainWindow
                         }
                         await Task.Delay(page is Views.ConnectionsPage ? 500 : 150);
                         Surface.UpdateLayout();
+                        CheckButtonRows(Surface, route.Id);
                         if (page is Views.EditorPage { HasUnsavedChanges: true })
                             throw new InvalidOperationException($"{route.Id} reports unsaved changes before editing.");
                         if (page is Views.ConnectionsPage detail)
@@ -290,7 +291,7 @@ public sealed partial class MainWindow
                                 Overlays.Children[0] != policies.MemberDrawer)
                                 throw new InvalidOperationException("The policy shelf must start with only its own drawer, closed.");
                         }
-                        else if (page is Views.ProcessesPage or Views.ProfilesPage)
+                        else if (page is Views.ProcessesPage or Views.ProfilesPage or Views.DevicesPage)
                         {
                             if (Overlays.Children.Count != 1 || Overlays.Children[0] is not SplitView { IsPaneOpen: false } sheet ||
                                 (page is Views.ProfilesPage profiles && sheet != profiles.Details))
@@ -367,6 +368,14 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.DevicesPage devices)
+                            await CheckDeviceDrawerAsync(devices, suffixName);
+                        if (page is Views.SubStorePage store && suffixName.Length == 0)
+                            await store.CheckLocalPageAsync();
+                        if (page is Views.NetworkPage or Views.DnsSnifferPage or Views.KernelSettingsPage or Views.ResourcesPage)
+                            await CheckFormFooterAsync((NativePage)page, route.Id + suffixName);
+                        if (page is MorePage more && Descendants<Button>(more).Any(b => b.Content as string == "退出应用"))
+                            throw new InvalidOperationException("More still contains its redundant exit button.");
                         if (page is Views.ActivityPage activity)
                             await CheckActivityAsync(activity, suffixName);
                         if (page is Views.ResourcesPage resources)
@@ -739,7 +748,7 @@ public sealed partial class MainWindow
               },
               "mihomo:get-proxy-providers": {"providers": {
                 "Edge": {"vehicleType":"HTTP","updatedAt":"2026-12-25T01:12:00Z","proxies":[{"name":"Alpha","history":[{"delay":568,"time":"2026-12-25T01:12:00Z"},{"delay":29,"time":"2026-12-25T01:15:00Z"}]},{"name":"Beta","history":[]}]},
-                "Long Provider Name for Truncation":{"vehicleType":"HTTP","proxies":[]}
+                "Long Provider Name for Truncation":{"vehicleType":"HTTP","updatedAt":"2026-12-28T00:10:00Z","proxies":[]}
               }},
               "mihomo:get-rule-providers": {"providers": {
                 "Direct":{"vehicleType":"HTTP","updatedAt":"2026-12-15T12:40:00Z","ruleCount":10339},
@@ -795,6 +804,30 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Provider health mixed previous results with a missing sample.");
             CheckLatencyInk(values.Single(t => t.Text == "29 ms"), "29 ms", 0x68D21D);
             await CaptureAsync(Smoke.ScreenshotPath($"resources{suffix}-health"));
+            var toggle = Find<ToggleSwitch>("ResourcePending");
+            var update = Find<Button>("ResourceUpdate");
+            var original = update.TransformToVisual(toolbar).TransformPoint(new(0, 0));
+            var switchX = toggle.TransformToVisual(toolbar).TransformPoint(new(0, 0)).X;
+            void CheckFilter(int rows)
+            {
+                Surface.UpdateLayout();
+                var position = update.TransformToVisual(toolbar).TransformPoint(new(0, 0));
+                var current = Find<StackPanel>("ResourceTable");
+                if (current.Children.Count != rows || Math.Abs(original.X - position.X) > 1 ||
+                    Math.Abs(original.Y - position.Y) > 1 ||
+                    Math.Abs(switchX - toggle.TransformToVisual(toolbar).TransformPoint(new(0, 0)).X) > 1 ||
+                    Math.Abs(position.X + update.ActualWidth - toolbar.ActualWidth) > 1 ||
+                    position.Y + update.ActualHeight > current.TransformToVisual(toolbar).TransformPoint(new(0, 0)).Y)
+                    throw new InvalidOperationException($"Update shifted or overlapped the table at {position}, previously {original}, rows={current.Children.Count}.");
+                CheckButtonRows(toolbar, "resource filter");
+            }
+            toggle.IsOn = true;
+            await WaitForViewAsync(() => update.IsLoaded && AutomationProperties.GetName(update) == LF($"更新所选范围（{0}）"),
+                "The empty resource filter did not update the count.");
+            CheckFilter(2); // Header and empty-state text.
+            await CaptureAsync(Smoke.ScreenshotPath($"resources{suffix}-pending"));
+            toggle.IsOn = false;
+            CheckFilter(7);
         }
         finally
         {

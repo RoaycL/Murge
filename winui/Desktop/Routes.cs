@@ -154,7 +154,6 @@ internal sealed partial class MorePage : NativePage
         Body.Children.Add(Menu(settings));
         if (hidden.Length != 0) Section(L("已从侧边栏隐藏"), hidden);
         Section(L("常用工具"), tools.Select(Route.Find));
-        Body.Children.Add(Row(ActionButton(L("退出应用"), () => Call("winui:quit"))));
         return Task.CompletedTask;
     }
 }

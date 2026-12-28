@@ -284,16 +284,16 @@ internal sealed partial class AppearancePage : EditorPage
             accent.Text = font.Text = "";
             return Task.CompletedTask;
         });
-        Body.Children.Add(Stack(Dashboard.Line(Dashboard.Heading(L("样式"), true), reset),
+        Body.Children.Add(Stack(Dashboard.Heading(L("样式"), true),
             Group(Preference(L("强调色"), Label(L("按钮、开关和选中项的颜色。"), true), palette),
                 Preference(L("字体"), Label(L("填写已安装的字体名，留空使用系统默认字体。"), true), font),
                 Preference(L("字号"), Label(L("调整界面文字的大小。"), true), sizes)),
-            validation, Dashboard.Line(preview, apply),
+            validation, Dashboard.Line(preview, ActionRow(reset, apply), stackBelow: 500),
             SettingsLayout.Hint(L("网页自定义 CSS 会保留，原生控件不加载 CSS。"))));
         Body.Children.Add(Stack(Dashboard.Heading(L("辅助功能"), true),
             Group(Preference(L("高对比度"), Label(L("加强文字与边框对比，始终遵循 Windows 对比度主题。"), true), contrast),
                 Preference(L("减少动态效果"), Label(L("关闭页面切换动效，系统控件动画由 Windows 管理。"), true), motion)),
-            Row(ActionButton(L("对比度主题"), () => OpenSettings("easeofaccess-highcontrast")),
+            ActionRow(ActionButton(L("对比度主题"), () => OpenSettings("easeofaccess-highcontrast")),
                 ActionButton(L("视觉效果"), () => OpenSettings("easeofaccess-visualeffects")))));
         Body.Children.Add(SidebarEditor());
     }
@@ -447,7 +447,7 @@ internal sealed partial class AppearancePage : EditorPage
             Navigate("/sidebar");
             return Task.CompletedTask;
         });
-        return Stack(Dashboard.Line(Dashboard.Heading(L("侧边栏布局"), true), Row(open, reset), 470),
+        return Stack(Dashboard.Line(Dashboard.Heading(L("侧边栏布局"), true), ActionRow(open, reset), 470),
             SettingsLayout.Hint(L("拖动左侧把手可在同一分组内调整顺序，分组之间不能互相移动。关闭开关的页面会收进「更多」，「更多」始终固定在侧边栏底部。")),
             columns);
     }

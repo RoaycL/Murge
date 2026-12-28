@@ -93,10 +93,10 @@ internal sealed partial class ProfileProxyPage : EditorPage
             }
         }, true);
         save.Background = purple;
-        save.HorizontalAlignment = HorizontalAlignment.Right;
         Body.Children.Add(Label(LF($"当前配置文件：{active.Str("name")}"), true));
         Body.Children.Add(Stack(Dashboard.Heading(L("运行模式"), true), Card("", modes)));
-        Body.Children.Add(Stack(Dashboard.Heading(L("监听端口"), true), Card("", port, save)));
-        Body.Children.Add(Label(L("只修改当前配置文档中的相应字段，保留其他内容与注释。运行端口由“内核设置”接管。"), true));
+        Body.Children.Add(Stack(Dashboard.Heading(L("监听端口"), true), Card("", port)));
+        Body.Children.Add(Dashboard.Line(Label(L("只修改当前配置文档中的相应字段，保留其他内容与注释。运行端口由“内核设置”接管。"), true),
+            save, stackBelow: 410));
     }
 }

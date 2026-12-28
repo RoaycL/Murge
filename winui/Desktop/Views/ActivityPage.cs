@@ -126,8 +126,8 @@ internal sealed partial class ActivityPage : NativePage
         AddCard("tools", L("网络检测"), Link(L("DNS 查询"), "/dns"),
             Dashboard.Line(Caption(L("直连延迟")), Row(directLatency, Dashboard.Quiet(L("网络诊断"), OpenDiagnostics))),
             Dashboard.Line(Caption(L("带宽")), Dashboard.Quiet(L("带宽测速"), TestBandwidth)), bandwidth,
-            Row(service, ActionButton(L("检测可用性"), TestServices)), services,
-            Row(Dashboard.Quiet(L("查询出口 IP"), QueryIp), Dashboard.Quiet(L("隐藏出口 IP"), HideIp)), ip);
+            Dashboard.Line(service, ActionButton(L("检测可用性"), TestServices), 320), services,
+            ActionRow(Dashboard.Quiet(L("隐藏出口 IP"), HideIp), Dashboard.Quiet(L("查询出口 IP"), QueryIp)), ip);
         foreach (var text in new[] { services, ip, bandwidth })
         {
             text.Visibility = Visibility.Collapsed;

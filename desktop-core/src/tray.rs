@@ -168,32 +168,6 @@ fn client_for(
     )
 }
 
-async fn change_mode(client: &crate::mihomo::MihomoClient, mode: &str) -> Result<(), IpcError> {
-    // A popup may still show an old selection after a switch in the main window.
-    // Never tear down live connections for a no-op or an unconfirmed change.
-    let current = client.get_config().await?;
-    if current["mode"] == mode {
-        return Ok(());
-    }
-    client
-        .patch_config(&serde_json::json!({ "mode": mode }))
-        .await?;
-    if client.get_config().await?["mode"] != mode {
-        return Err(IpcError::internal("内核未应用所选出站模式，请刷新确认。"));
-    }
-    crate::winui::notify("tray-mode-changed");
-    client.close_all_connections().await.map_err(|error| {
-        let message = match crate::i18n::current() {
-            crate::i18n::Locale::ZhCn => "出站模式已切换，但未能清理旧连接。",
-            crate::i18n::Locale::En => {
-                "The mode changed, but previous connections could not be closed."
-            }
-        };
-        IpcError::internal(format!("{message} {}", error.extract_message()))
-    })?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
@@ -465,7 +439,7 @@ impl TrayController {
                     state.busy = true;
                     self.render_locked(&mut state);
                 }
-                let result = self.mutate(id).await;
+                let result = crate::file_log::triggered("tray", self.mutate(id)).await;
                 self.refresh().await;
                 let mut state = self.state.lock().await;
                 state.busy = false;
@@ -500,7 +474,13 @@ impl TrayController {
             _ => match id.split_once(':') {
                 Some(("outbound-mode", mode)) => {
                     let client = client_for(&self.deps.models)?;
-                    change_mode(&client, mode).await?;
+                    client
+                        .apply_user_patch(
+                            &self.deps.models,
+                            &serde_json::json!({"mode": mode}),
+                            "tray",
+                        )
+                        .await?;
                 }
                 Some(("group", value)) => {
                     let (group, member) = value
@@ -1201,7 +1181,6 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
                     crate::live_config::restart_kernel_for_active_profile(
                         &kernel,
                         &system_proxy,
-                        client_for(&models).ok(),
                         None,
                     )
                     .await?;
@@ -1526,7 +1505,11 @@ mod tests {
                 }
             });
             let client = MihomoClient::new(server.port, "test").unwrap();
-            let result = change_mode(&client, "global").await;
+            let root = tempfile::tempdir().unwrap();
+            let models = crate::enhancements::ModelStores::new(Some(root.path().to_owned()));
+            let result = client
+                .apply_user_patch(&models, &json!({"mode":"global"}), "tray")
+                .await;
             if let Some(reason) = expected {
                 assert!(result.unwrap_err().extract_message().contains(reason));
             } else {

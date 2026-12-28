@@ -443,6 +443,8 @@ pub struct TunOwnedSession {
 struct ClientState {
     next_request_id: u64,
     owned: Option<TunOwnedSession>,
+    last_fault: Option<String>,
+    last_output: Option<(u32, String)>,
 }
 
 /// Typed ordinary-process to privileged-service client.
@@ -485,6 +487,8 @@ impl TunServiceClient {
             transport,
             state: Mutex::new(ClientState {
                 next_request_id: 0,
+                last_fault: None,
+                last_output: None,
                 owned: None,
             }),
         }
@@ -529,11 +533,121 @@ impl TunServiceClient {
             json!(TUN_SERVICE_PROTOCOL_VERSION),
         );
         request.insert("requestId".into(), json!(request_id));
-        let raw = self
+        let operation = request["operation"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        let started = std::time::Instant::now();
+        let result = self
             .transport
             .request(Value::Object(request), timeout_ms)
-            .await?;
-        parse_tun_service_response(&raw, &request_id)
+            .await
+            .and_then(|raw| parse_tun_service_response(&raw, &request_id));
+        self.log_exchange(&operation, &result, started);
+        result
+    }
+
+    fn log_exchange(
+        &self,
+        operation: &str,
+        result: &Result<TunServiceResponse, IpcError>,
+        started: std::time::Instant,
+    ) {
+        use crate::file_log::{app_log, detail, trigger, FileLogLevel};
+        let elapsed = started.elapsed().as_millis();
+        let mut fault = None;
+        match result {
+            Err(error) => {
+                fault = Some(format!(
+                    "code={} err={}",
+                    error.parts().0,
+                    detail(error.parts().1)
+                ));
+            }
+            Ok(reply) if matches!(reply.outcome.as_str(), "conflict" | "failed") => {
+                let reason = reason(reply);
+                let summary = if reply.error_code.as_deref() == Some("CHILD_EXITED") {
+                    self.record_output(
+                        self.get_owned_session()
+                            .map(|session| session.pid)
+                            .unwrap_or_default(),
+                        &reason,
+                    );
+                    reason.lines().last().unwrap_or("core exited")
+                } else {
+                    &reason
+                };
+                fault = Some(format!(
+                    "code={} err={}",
+                    reply.error_code.as_deref().unwrap_or(&reply.outcome),
+                    detail(summary)
+                ));
+            }
+            Ok(reply) if matches!(operation, "start" | "stop") => {
+                let pid = reply
+                    .pid
+                    .or_else(|| self.get_owned_session().map(|owned| owned.pid));
+                app_log(FileLogLevel::Info, "tun-service", &format!("operation={operation} source={} outcome={} pid={pid:?} elapsed_ms={elapsed}",trigger(),reply.outcome));
+            }
+            _ => {}
+        }
+        let fault = fault.map(|err| format!("operation={operation} {err}"));
+        let mut state = self.guard();
+        if state.last_fault == fault {
+            return;
+        }
+        if let Some(reason) = &fault {
+            app_log(
+                FileLogLevel::Warn,
+                "tun-service",
+                &format!("{reason} elapsed_ms={elapsed} source={}", trigger()),
+            );
+        } else if !state
+            .last_fault
+            .as_ref()
+            .is_some_and(|prior| prior.starts_with(&format!("operation={operation} ")))
+        {
+            return;
+        }
+        state.last_fault = fault;
+    }
+
+    // The service supplies a bounded, allowlisted summary. Persist each new
+    // snapshot once; readiness probes may return the same tail repeatedly.
+    fn record_output(&self, pid: u32, output: &str) {
+        let Some(log) = crate::file_log::installed_service() else {
+            return;
+        };
+        let mut state = self.guard();
+        if state
+            .last_output
+            .as_ref()
+            .is_some_and(|(previous, tail)| *previous == pid && tail == output)
+        {
+            return;
+        }
+        state.last_output = Some((pid, output.to_owned()));
+        drop(state);
+        for line in output
+            .lines()
+            .rev()
+            .take(18)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            if line.is_empty() {
+                continue;
+            }
+            let level = if line.contains("level=error") || line.contains("level=fatal") {
+                "error"
+            } else if line.contains("level=warn") {
+                "warning"
+            } else {
+                "info"
+            };
+            log.write_core(&json!({"type":level, "payload": format!("[service pid={pid}] {}", crate::file_log::detail(line))}));
+        }
     }
 
     fn profile_request(
@@ -733,14 +847,27 @@ impl TunServiceClient {
     /// this only to enrich an error, so any failure is just `Err`.
     pub async fn core_output(&self) -> Result<String, IpcError> {
         let mut request = Map::new();
+        let owned = self
+            .get_owned_session()
+            .ok_or_else(|| IpcError::internal("当前没有可查询的内核会话"))?;
         request.insert("operation".into(), json!("core-output"));
+        request.insert("sessionId".into(), json!(owned.session_id));
         let response = self.exchange(request, DEFAULT_TIMEOUT_MS).await?;
         match (
             response.outcome.as_str(),
             response.content,
             response.content_format.as_deref(),
         ) {
-            ("content", Some(content), Some("text")) => Ok(content),
+            ("content", Some(content), Some("text")) => {
+                if self.get_owned_session().as_ref() != Some(&owned) {
+                    return Err(IpcError::internal("内核会话已切换，请重新查询"));
+                }
+                self.record_output(owned.pid, &content);
+                Ok(content)
+            }
+            _ if response.error_code.as_deref() == Some("REQUEST_REJECTED") => Err(
+                IpcError::internal("核心服务不支持会话诊断，请更新或修复服务。"),
+            ),
             _ => Err(IpcError::internal(
                 response
                     .validation_message
@@ -929,6 +1056,38 @@ pub(crate) mod tests {
         assert!(NamedPipeTunServiceTransport::new("proxy-desktop-tun-0123").is_ok());
         assert!(NamedPipeTunServiceTransport::new(r"..\evil").is_err());
         assert!(NamedPipeTunServiceTransport::new("").is_err());
+    }
+
+    #[tokio::test]
+    async fn diagnostic_tail_is_bound_to_the_owned_session_and_unavailable_after_stop() {
+        let transport = ScriptedTransport::default();
+        let session = std::sync::Arc::new(Mutex::new(String::new()));
+        let started = session.clone();
+        transport.push(move |request| {
+            let id = request["sessionId"].as_str().unwrap();
+            *started.lock().unwrap() = id.to_owned();
+            Ok(reply(request, "running", Some(id), Some(81)))
+        });
+        transport.push(move |request| {
+            assert_eq!(request["operation"], "core-output");
+            assert_eq!(request["sessionId"], *session.lock().unwrap());
+            let mut response = reply(request, "content", None, None);
+            response["content"] = json!("stderr: bind: access denied");
+            response["contentFormat"] = json!("text");
+            response["contentSource"] = json!("inline");
+            Ok(response)
+        });
+        transport.push(|request| Ok(reply(request, "stopped", None, None)));
+        let client = TunServiceClient::new(Box::new(transport));
+        assert!(client.core_output().await.is_err());
+        client.start("mode: rule", None).await.unwrap();
+        assert!(client
+            .core_output()
+            .await
+            .unwrap()
+            .contains("access denied"));
+        client.stop().await.unwrap();
+        assert!(client.core_output().await.is_err());
     }
 
     #[tokio::test]

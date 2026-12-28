@@ -255,12 +255,6 @@ fn initialize(app: &desktop::AppHandle) {
                     };
                     let system_proxy =
                         handle.state::<std::sync::Arc<crate::system_proxy::SystemProxyService>>();
-                    // A controller hot reload keeps the running binary,
-                    // so a version change always restarts the core.
-                    let controller = {
-                        let (port, secret) = current_controller(&handle);
-                        crate::mihomo::MihomoClient::new(port, &secret).ok()
-                    };
                     // A fresh core forgets the group selections: replay
                     // the remembered picks whenever one runs again,
                     // including after a recovered failed replacement.
@@ -281,7 +275,6 @@ fn initialize(app: &desktop::AppHandle) {
                     let restarted = crate::live_config::restart_kernel_for_active_profile(
                         kernel_state,
                         system_proxy,
-                        controller.clone(),
                         Some(rollback.clone()),
                     )
                     .await;
@@ -304,7 +297,6 @@ fn initialize(app: &desktop::AppHandle) {
                             let _ = crate::live_config::restart_kernel_for_active_profile(
                                 kernel_state,
                                 system_proxy,
-                                controller,
                                 None,
                             )
                             .await;
@@ -381,8 +373,7 @@ fn initialize(app: &desktop::AppHandle) {
             std::sync::Arc::new(move || {
                 handle_for_core
                     .state::<std::sync::Arc<crate::enhancements::ModelStores>>()
-                    .core
-                    .get()
+                    .runtime_core()
             });
         let handle_for_geodata = app.clone();
         let resolve_geodata: std::sync::Arc<dyn Fn() -> serde_json::Value + Send + Sync> =
@@ -917,8 +908,6 @@ fn initialize(app: &desktop::AppHandle) {
                     handle.state::<std::sync::Arc<crate::override_service::OverrideService>>();
                 let models = handle.state::<std::sync::Arc<crate::enhancements::ModelStores>>();
                 crate::live_config::resolve_enhanced_document(profiles, overrides, models)
-                    .ok()
-                    .flatten()
             }) as tun_hot_switch::BoxFutDocument
         };
         std::sync::Arc::new(
@@ -1142,9 +1131,11 @@ fn compose_privileged_kernel(
     let relocate_handle = handle.clone();
     let readiness: privileged_kernel::ReadinessProbe = std::sync::Arc::new(move || {
         let (controller_port, secret) = current_controller(&readiness_handle);
+        let models = readiness_handle.state::<std::sync::Arc<enhancements::ModelStores>>();
         Box::pin(async move {
             let client = mihomo::MihomoClient::new(controller_port, &secret)?;
             let version = client.get_version().await?;
+            live_config::verify_startup(&client, models).await?;
             Ok(version["version"].as_str().map(str::to_string))
         })
     });

@@ -345,7 +345,12 @@ pub fn build_profile_kernel_config(document: &str, options: &Value) -> Result<St
             json!("https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"),
         );
     }
-    config.insert("mode".into(), json!("rule"));
+    // A controller snapshot can be stale or from a different profile. Only
+    // an explicit app selection takes precedence over the composed profile.
+    let mode = enhancements::outbound_mode(&options["core"]["runtimeMode"])
+        .or_else(|| config.get("mode").and_then(enhancements::outbound_mode))
+        .unwrap_or("rule");
+    config.insert("mode".into(), json!(mode));
 
     // --- Controlled core settings (read-back + conflict handling) ---
     if options["core"]["enabled"].as_bool() == Some(true) {

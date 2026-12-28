@@ -74,6 +74,98 @@ pub fn app_log(level: FileLogLevel, module: &str, message: &str) {
     }
 }
 
+// Carry the originating operation through async controller writes without
+// mixing concurrent requests on the same worker thread. Never log arguments.
+tokio::task_local! {
+    static TRIGGER: String;
+}
+
+pub async fn triggered<T>(source: &str, task: impl std::future::Future<Output = T>) -> T {
+    let name = if source.len() <= 80
+        && source
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b":-_".contains(&c))
+    {
+        source
+    } else {
+        "unknown"
+    };
+    TRIGGER.scope(name.to_owned(), task).await
+}
+
+pub fn trigger() -> String {
+    TRIGGER
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| "runtime".to_string())
+}
+
+/// Log a single bounded diagnostic, never an entire profile, request or URL.
+/// Subscription tokens may be in *any* path component, not just the query.
+pub fn detail(raw: &str) -> String {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s"'<>）]+"#).unwrap()
+    });
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\b(password|passwd|token|password_hash|authorization|secret|api[-_]?key|uuid|credential|private[-_]?key|cookie)["']?\s*[=:]"#).unwrap()
+    });
+    let mut clean = String::new();
+    for line in raw.lines().take(6) {
+        let safe = URL.replace_all(line, "[url]");
+        let safe = if let Some(key) = SECRET.find(&safe) {
+            format!("{}[redacted]", &safe[..key.end()])
+        } else {
+            safe.into_owned()
+        };
+        if !clean.is_empty() {
+            clean.push_str(" | ");
+        }
+        clean.push_str(&safe);
+        if clean.len() >= 1024 {
+            break;
+        }
+    }
+    redact_log_text(&clean)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(512)
+        .collect()
+}
+
+pub fn kernel_event(action: &str, fields: &str) {
+    app_log(
+        FileLogLevel::Info,
+        "kernel",
+        &format!("action={action} source={} {fields}", trigger()),
+    );
+}
+
+pub fn kernel_result<T>(
+    action: &str,
+    fields: &str,
+    started: std::time::Instant,
+    result: &Result<T, crate::error::IpcError>,
+) {
+    let elapsed = started.elapsed().as_millis();
+    match result {
+        Ok(_) => kernel_event(action, &format!("{fields} result=ok elapsed_ms={elapsed}")),
+        Err(error) => {
+            let (code, message) = error.parts();
+            app_log(FileLogLevel::Error, "kernel", &format!("action={action} source={} {fields} result=error elapsed_ms={elapsed} code={code} err={}", trigger(), detail(message)));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_detail_removes_path_credentials_and_line_breaks() {
+    let text = detail("bad https://user:pass@host/private/key?x=hidden （HTTP 503）\r\nsecret: 'with spaces'\nsecond");
+    assert!(text.contains("HTTP 503") && text.contains("second"));
+    for private in ["user", "pass", "private", "hidden", "spaces", "\n", "\r"] {
+        assert!(!text.contains(private));
+    }
+    assert_eq!(detail(&"文".repeat(4096)).chars().count(), 512);
+}
+
 /// The installed app log service (to flush before reading files back).
 pub fn installed_service() -> Option<Arc<FileLogService>> {
     DIAGNOSTIC_LOG.get().cloned()

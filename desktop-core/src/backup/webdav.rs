@@ -43,13 +43,14 @@ fn status(code: u16, expected: &[u16]) -> Result<()> {
     if expected.contains(&code) {
         return Ok(());
     }
-    Err(match code {
-        401 | 403 => "WebDAV 认证失败或没有权限".into(),
-        404 => "WebDAV 备份文件不存在".into(),
-        409 => "WebDAV 上级文件夹不存在且无法自动创建".into(),
-        300..=399 => "WebDAV 服务要求重定向，请填写最终 HTTPS 文件地址".into(),
-        _ => format!("WebDAV 请求失败（HTTP {code}）"),
-    })
+    let reason = match code {
+        401 | 403 => "WebDAV 认证失败或没有权限",
+        404 => "WebDAV 备份文件不存在",
+        409 => "WebDAV 上级文件夹不存在且无法自动创建",
+        300..=399 => "WebDAV 服务要求重定向，请填写最终 HTTPS 文件地址",
+        _ => "WebDAV 请求失败",
+    };
+    Err(format!("{reason}（HTTP {code}）"))
 }
 
 const NETWORK_ERROR: &str = "WebDAV 网络连接失败或超时";

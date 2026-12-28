@@ -28,35 +28,8 @@ type windowsRuntime struct {
 	bundledCoreSHA256 string
 	job               windows.Handle
 	versionMu         sync.Mutex
-	processMu         sync.Mutex
-	processOutput     map[int]*boundedTailWriter
-}
-
-type boundedTailWriter struct {
-	mu    sync.Mutex
-	data  []byte
-	limit int
-}
-
-func newBoundedTailWriter(limit int) *boundedTailWriter {
-	return &boundedTailWriter{limit: limit}
-}
-
-func (writer *boundedTailWriter) Write(data []byte) (int, error) {
-	written := len(data)
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	writer.data = append(writer.data, data...)
-	if len(writer.data) > writer.limit {
-		writer.data = append([]byte(nil), writer.data[len(writer.data)-writer.limit:]...)
-	}
-	return written, nil
-}
-
-func (writer *boundedTailWriter) String() string {
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	return strings.TrimSpace(string(writer.data))
+	// The manager serializes start/stop/inspect and owns exactly one child.
+	child *coreRun
 }
 
 func (runtime *windowsRuntime) Validate(profile string, version string) error {
@@ -95,19 +68,12 @@ func (runtime *windowsRuntime) Validate(profile string, version string) error {
 	command.Dir = runtime.config.StateDirectory
 	command.Env = safeWindowsEnvironment()
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	output, runErr := command.CombinedOutput()
+	runErr := checkCore(command)
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%w: timeout", errConfigInvalid)
 	}
 	if runErr != nil {
-		message := strings.TrimSpace(string(output))
-		if len(message) > 3500 {
-			message = message[len(message)-3500:]
-		}
-		if message == "" {
-			message = runErr.Error()
-		}
-		return fmt.Errorf("%w: %s", errConfigInvalid, message)
+		return fmt.Errorf("%w: %v", errConfigInvalid, runErr)
 	}
 	return nil
 }
@@ -387,9 +353,7 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 	command.Dir = runtime.config.StateDirectory
 	command.Env = safeWindowsEnvironment()
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
-	output := newBoundedTailWriter(8 * 1024)
-	command.Stdout = output
-	command.Stderr = output
+	child := captureCore(command)
 	// Port takeover must run inside this LocalSystem service and immediately
 	// precede process creation. The desktop client cannot terminate an elevated
 	// competing core and must never attempt to.
@@ -411,24 +375,31 @@ func (runtime *windowsRuntime) Start(profile string, _ string, version string) (
 		_ = os.Remove(profilePath)
 		return 0, fmt.Errorf("%w: %v", errCoreUnavailable, err)
 	}
-	processHandle, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(command.Process.Pid))
-	if err != nil || windows.AssignProcessToJobObject(runtime.job, processHandle) != nil {
+	child.pid = command.Process.Pid
+	processHandle, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(child.pid))
+	if err == nil {
+		defer windows.CloseHandle(processHandle)
+		err = windows.AssignProcessToJobObject(runtime.job, processHandle)
+	}
+	if err != nil {
+		// An immediate configuration failure can beat job assignment.
+		exited := false
 		if processHandle != 0 {
-			windows.CloseHandle(processHandle)
+			event, waitErr := windows.WaitForSingleObject(processHandle, 0)
+			exited = waitErr == nil && event == windows.WAIT_OBJECT_0
 		}
-		_ = command.Process.Kill()
-		_ = command.Wait()
+		if !exited {
+			_ = command.Process.Kill()
+		}
+		child.wait(command)
 		_ = os.Remove(profilePath)
-		return 0, errors.New("failed to bind mihomo to the service job object")
+		if exited {
+			return 0, child.exit
+		}
+		return 0, fmt.Errorf("bind mihomo to service job: %w; %s", err, child.output())
 	}
-	windows.CloseHandle(processHandle)
-	runtime.processMu.Lock()
-	if runtime.processOutput == nil {
-		runtime.processOutput = make(map[int]*boundedTailWriter)
-	}
-	runtime.processOutput[command.Process.Pid] = output
-	runtime.processMu.Unlock()
-	go func() { _ = command.Wait() }()
+	runtime.child = child
+	go child.wait(command)
 	runtime.corePath = corePath
 	runtime.coreSHA256 = coreDigest
 	runtime.coreIdentity = &coreIdentity
@@ -477,14 +448,14 @@ func (runtime *windowsRuntime) seedMRSProviderCache(corePath, target, behavior s
 	command.Dir = runtime.config.StateDirectory
 	command.Env = safeWindowsEnvironment()
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	output, runErr := command.CombinedOutput()
+	runErr := checkCore(command)
 	if ctx.Err() == context.DeadlineExceeded {
 		_ = os.Remove(temporary)
 		return errors.New("MRS bootstrap conversion timed out")
 	}
 	if runErr != nil {
 		_ = os.Remove(temporary)
-		return fmt.Errorf("MRS bootstrap conversion failed: %s", strings.TrimSpace(string(output)))
+		return fmt.Errorf("MRS bootstrap conversion failed: %w", runErr)
 	}
 	info, err := os.Lstat(temporary)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxProviderContentBytes {
@@ -542,8 +513,13 @@ func (runtime *windowsRuntime) ReadProvider(kind string, name string) (providerC
 }
 
 func (runtime *windowsRuntime) Stop(pid int) error {
+	if runtime.exited(pid) {
+		runtime.child = nil
+		return nil
+	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		runtime.child = nil
 		return nil
 	}
 	if err != nil {
@@ -572,25 +548,36 @@ func (runtime *windowsRuntime) Stop(pid int) error {
 	if event != windows.WAIT_OBJECT_0 {
 		return errors.New("mihomo stop was not confirmed")
 	}
-	runtime.processMu.Lock()
-	delete(runtime.processOutput, pid)
-	runtime.processMu.Unlock()
+	runtime.child = nil
 	return nil
 }
 
+func (runtime *windowsRuntime) exited(pid int) bool {
+	return runtime.child != nil && runtime.child.pid == pid && runtime.child.finished()
+}
+
 func (runtime *windowsRuntime) CoreOutput(pid int) string {
-	runtime.processMu.Lock()
-	output := runtime.processOutput[pid]
-	runtime.processMu.Unlock()
-	if output == nil {
+	child := runtime.child
+	if child == nil || child.pid != pid {
 		return ""
 	}
-	return output.String()
+	if child.finished() {
+		return child.exit.Error()
+	}
+	return child.output()
 }
 
 func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {
+	child := runtime.child
+	tracked := child != nil && child.pid == pid
+	if tracked && child.finished() {
+		return false, child.exit
+	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		if tracked {
+			return false, child.exitReason()
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -607,20 +594,11 @@ func (runtime *windowsRuntime) Inspect(pid int) (bool, error) {
 		return false, err
 	}
 	if event == windows.WAIT_OBJECT_0 {
-		var exitCode uint32
-		_ = windows.GetExitCodeProcess(handle, &exitCode)
-		runtime.processMu.Lock()
-		output := runtime.processOutput[pid]
-		delete(runtime.processOutput, pid)
-		runtime.processMu.Unlock()
-		detail := ""
-		if output != nil {
-			detail = output.String()
+		if tracked {
+			return false, child.exitReason()
 		}
-		if detail == "" {
-			detail = fmt.Sprintf("exit code %d", exitCode)
-		}
-		return false, fmt.Errorf("%w: %s", errOwnedProcessExited, detail)
+		// A stale record after service restart has no trusted child handle.
+		return false, nil
 	}
 	buffer := make([]uint16, 32768)
 	size := uint32(len(buffer))

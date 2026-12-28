@@ -39,15 +39,16 @@ type ownershipStore interface {
 }
 
 type sessionManager struct {
-	mu         sync.Mutex
-	installMu  sync.Mutex
-	validateMu sync.Mutex
-	runtime    processRuntime
-	store      ownershipStore
-	owned      *ownedProcess
-	conflict   bool
-	blocked    bool
-	lastExit   string
+	mu              sync.Mutex
+	installMu       sync.Mutex
+	validateMu      sync.Mutex
+	runtime         processRuntime
+	store           ownershipStore
+	owned           *ownedProcess
+	conflict        bool
+	blocked         bool
+	lastExit        string
+	hideDiagnostics bool
 	// forwarding keeps 网关模式 IPv4 forwarding; nil where the host has none.
 	forwarding *forwardingKeeper
 }
@@ -92,17 +93,28 @@ func (manager *sessionManager) Handle(request serviceRequest) serviceResponse {
 	case "stop":
 		err = manager.stop(request, &response)
 	case "status":
-		manager.status(&response)
+		// A completed Wait is definitive even if no liveness poll ran yet.
+		// A live child still takes the ordinary in-memory status path.
+		if monitor, ok := manager.runtime.(interface{ exited(int) bool }); ok &&
+			manager.owned != nil && monitor.exited(manager.owned.PID) {
+			err = manager.reconcile(&response)
+		} else {
+			manager.status(&response)
+		}
 	case "reconcile":
 		err = manager.reconcile(&response)
 	case "provider-content":
 		err = manager.providerContent(request, &response)
 	case "core-output":
-		err = manager.coreOutput(&response)
+		err = manager.coreOutput(request, &response)
 	default:
 		err = errors.New("operation is not allowlisted")
 	}
 	manager.applyError(request, err, &response)
+	if (request.hideDiagnostics || manager.hideDiagnostics) && (request.Operation == "reconcile" ||
+		request.Operation == "status" || errors.Is(err, errOwnedProcessExited)) {
+		response.ValidationMessage = nil
+	}
 	return response
 }
 
@@ -194,8 +206,13 @@ func (manager *sessionManager) start(request serviceRequest, response *serviceRe
 		response.PID = &manager.owned.PID
 		return errors.New("a child is already owned")
 	}
+	manager.lastExit = ""
+	manager.hideDiagnostics = request.hideDiagnostics
 	pid, err := manager.runtime.Start(request.Profile, request.SessionID, request.Version)
 	if err != nil {
+		if errors.Is(err, errOwnedProcessExited) {
+			manager.lastExit = err.Error()
+		}
 		response.Outcome = "failed"
 		return err
 	}
@@ -212,7 +229,6 @@ func (manager *sessionManager) start(request serviceRequest, response *serviceRe
 		return fmt.Errorf("persist ownership: %w", err)
 	}
 	manager.owned = &owned
-	manager.lastExit = ""
 	program := ""
 	if core, ok := manager.runtime.(interface{ CorePath() string }); ok {
 		program = core.CorePath()
@@ -272,10 +288,14 @@ func (manager *sessionManager) stop(request serviceRequest, response *serviceRes
 // running when its controller or a listener fails to bind and only logs the
 // reason, so a client whose controller never answers needs this to tell the
 // user why instead of a bare "controller unreachable".
-func (manager *sessionManager) coreOutput(response *serviceResponse) error {
+func (manager *sessionManager) coreOutput(request serviceRequest, response *serviceResponse) error {
 	if manager.owned == nil {
 		response.Outcome = "failed"
 		return errors.New("no owned mihomo process")
+	}
+	if manager.blocked || manager.conflict || manager.hideDiagnostics || request.hideDiagnostics ||
+		request.SessionID == "" || request.SessionID != manager.owned.SessionID {
+		return errors.New("core diagnostics require the verified owner and current session")
 	}
 	text := manager.runtime.CoreOutput(manager.owned.PID)
 	format, source := "text", "inline"
@@ -325,6 +345,11 @@ func (manager *sessionManager) reconcile(response *serviceResponse) error {
 		response.Outcome = "stopped"
 		manager.attachLastExit(response)
 		return nil
+	}
+	if manager.owned != nil && *manager.owned != *recorded {
+		// A corrected or replaced record cannot inherit the previous capture,
+		// even if the OS has reused the PID.
+		manager.hideDiagnostics = true
 	}
 	live, err := manager.runtime.Inspect(recorded.PID)
 	if errors.Is(err, errOwnedPIDReused) {

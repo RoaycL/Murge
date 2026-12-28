@@ -311,6 +311,147 @@ struct BuiltConfig {
     from_profile: bool,
 }
 
+/// Called only after a successful service reconciliation and confirmed stop.
+/// Legacy workspaces have no PID marker, so an incomplete process inventory
+/// or a second client/core anywhere on the machine vetoes this sweep.
+#[cfg(windows)]
+pub(crate) fn clean_orphan_workspaces(kernel_root: &Path) {
+    let count = clean_stale_workspaces(
+        kernel_root,
+        std::time::SystemTime::now(),
+        no_other_runtime_processes,
+    );
+    if count != 0 {
+        crate::diag!("[kernel] removed {count} orphaned runtime workspaces");
+    }
+}
+
+#[cfg(windows)]
+fn no_other_runtime_processes() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Ok(this) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(client) = this.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // SAFETY: the snapshot belongs to this call and the initialized buffer
+    // passed to both enumeration functions lives through the entire walk.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut next = Process32FirstW(snapshot, &mut entry);
+        let mut complete = false;
+        while next.is_ok() {
+            let Some(end) = entry.szExeFile.iter().position(|c| *c == 0) else {
+                break;
+            };
+            let Ok(name) = String::from_utf16(&entry.szExeFile[..end]) else {
+                break;
+            };
+            if entry.th32ProcessID != std::process::id()
+                && (name.eq_ignore_ascii_case(client)
+                    || name.eq_ignore_ascii_case("mihomo.exe")
+                    || name.to_ascii_lowercase().starts_with("mihomo-"))
+            {
+                break;
+            }
+            next = Process32NextW(snapshot, &mut entry);
+            if let Err(error) = &next {
+                complete =
+                    error.code() == windows::core::HRESULT::from_win32(ERROR_NO_MORE_FILES.0);
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        complete
+    }
+}
+
+#[cfg(any(windows, test))]
+fn clean_stale_workspaces(
+    kernel_root: &Path,
+    now: std::time::SystemTime,
+    idle: impl FnOnce() -> bool,
+) -> usize {
+    use std::fs;
+    fn plain(path: &Path) -> Option<fs::Metadata> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Includes junctions, which are not necessarily symbolic links.
+            if meta.file_attributes() & 0x400 != 0 {
+                return None;
+            }
+        }
+        (!meta.is_symlink()).then_some(meta)
+    }
+    let runtime = kernel_root.join("runtime");
+    let parents_are_plain = || {
+        plain(kernel_root).is_some_and(|m| m.is_dir())
+            && plain(&runtime).is_some_and(|m| m.is_dir())
+    };
+    if !parents_are_plain() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(&runtime) else {
+        return 0;
+    };
+    let old = |meta: &fs::Metadata| {
+        meta.modified()
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok())
+            .is_some_and(|age| age >= Duration::from_secs(24 * 60 * 60))
+    };
+    let candidate = |path: &Path| -> Option<PathBuf> {
+        let suffix = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix("mihomo-workspace-")?;
+        let id = uuid::Uuid::parse_str(suffix).ok()?;
+        if id.get_version_num() != 4 || id.to_string() != suffix {
+            return None;
+        }
+        let dir = plain(path)?;
+        if !dir.is_dir() || !old(&dir) {
+            return None;
+        }
+        let mut children = fs::read_dir(path).ok()?;
+        let file = children.next()?.ok()?;
+        if file.file_name() != "config.yaml" || children.next().is_some() {
+            return None;
+        }
+        let meta = plain(&file.path())?;
+        (meta.is_file() && old(&meta)).then(|| file.path())
+    };
+    let mut candidates = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| candidate(path).is_some())
+        .peekable();
+    if candidates.peek().is_none() || !idle() || !parents_are_plain() {
+        return 0;
+    }
+    // Revalidate after the process check. Never recursively remove anything.
+    candidates
+        .filter(|path| {
+            candidate(path).is_some_and(|config| {
+                fs::remove_file(config).is_ok() && fs::remove_dir(path).is_ok()
+            })
+        })
+        .count()
+}
+
 impl KernelConfigStore for StrictMihomoConfigStore {
     fn materialize<'a>(
         &'a self,
@@ -1546,7 +1687,15 @@ impl KernelSupervisor {
     /// resolved and before a crash-restart schedules, so a fresh directory
     /// never materializes over an uncleaned one.
     pub fn handle_exit(self: &Arc<Self>, code: Option<i32>, signal: Option<String>) {
-        let was_running = self.get_status()["phase"] == "running";
+        let status = self.get_status();
+        let was_running = status["phase"] == "running";
+        crate::file_log::kernel_event(
+            "exit",
+            &format!(
+                "pid={} phase={} exit_code={code:?} signal={signal:?}",
+                status["pid"], status["phase"]
+            ),
+        );
         // The config may hold the controller secret: reject readiness first.
         {
             let mut state = self.state.lock().expect("kernel status mutex poisoned");
@@ -1671,6 +1820,10 @@ impl KernelSupervisor {
                 .backoff_ms
                 .saturating_mul(1u64 << (count - 1).min(16)),
             self.options.max_backoff_ms,
+        );
+        crate::file_log::kernel_event(
+            "restart",
+            &format!("reason=watchdog attempt={count} delay_ms={delay}"),
         );
         self.append_log(
             "stdout",
@@ -2861,6 +3014,51 @@ pub(crate) mod tests {
         assert_eq!(config.env["MURGE_KERNEL_SECRET"], "s3cret");
         store.cleanup(&config).await.unwrap();
         assert!(!config.root_dir.exists());
+    }
+
+    #[test]
+    fn orphan_cleanup_requires_idle_old_and_exclusive_workspaces() {
+        let base = tempfile::TempDir::new().unwrap();
+        let kernel = base.path().join("kernel");
+        let runtime = kernel.join("runtime");
+        let make = |parent: &Path, suffix: &str| {
+            let path = parent.join(format!("mihomo-workspace-{suffix}"));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("config.yaml"), "test").unwrap();
+            path
+        };
+        let orphan = make(&runtime, &crate::system_proxy::new_uuid());
+        let other = make(&runtime, &crate::system_proxy::new_uuid());
+        std::fs::write(other.join("user.txt"), "keep").unwrap();
+        let unknown = make(&runtime, "user");
+        let stable = make(&kernel.join("geodata"), &crate::system_proxy::new_uuid());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            &stable,
+            runtime.join(format!(
+                "mihomo-workspace-{}",
+                crate::system_proxy::new_uuid()
+            )),
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now();
+        let later = now + Duration::from_secs(2 * 24 * 60 * 60);
+        assert_eq!(clean_stale_workspaces(&kernel, now, || true), 0);
+        assert_eq!(clean_stale_workspaces(&kernel, later, || false), 0);
+        // A directory that changes during the process inventory is no
+        // longer an exclusive workspace, even with an idle machine.
+        let changed = clean_stale_workspaces(&kernel, later, || {
+            std::fs::write(orphan.join("busy"), "keep").unwrap();
+            true
+        });
+        assert_eq!(changed, 0);
+        assert!(orphan.join("config.yaml").exists());
+        std::fs::remove_file(orphan.join("busy")).unwrap();
+        assert_eq!(clean_stale_workspaces(&kernel, later, || true), 1);
+        assert!(!orphan.exists());
+        for path in [other, unknown, stable] {
+            assert!(path.join("config.yaml").exists());
+        }
     }
 
     #[tokio::test]

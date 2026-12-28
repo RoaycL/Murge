@@ -37,6 +37,14 @@ pub async fn dispatch_from_app(
     channel: String,
     payload: Value,
 ) -> IpcResult {
+    crate::file_log::triggered(&channel, dispatch_command(app, &channel, payload)).await
+}
+
+async fn dispatch_command(
+    app: &crate::desktop::AppHandle,
+    channel: &str,
+    payload: Value,
+) -> IpcResult {
     let paths = app.state::<AppPaths>();
     let settings = app.state::<Arc<crate::settings::SettingsStore>>();
     let profiles = app.state::<Arc<ProfilesService>>();
@@ -54,22 +62,21 @@ pub async fn dispatch_from_app(
     let updates = app.state::<Arc<crate::updates::UpdateService>>();
     if channel.starts_with("local:") {
         return crate::local_edits::dispatch(
-            &channel, &payload, kernel, models, profiles, overrides,
+            channel, &payload, kernel, models, profiles, overrides,
         )
         .await;
     }
     if channel.starts_with("mitm:") {
-        return crate::mitm::dispatch(&channel, &payload, kernel, models, profiles, overrides)
-            .await;
+        return crate::mitm::dispatch(channel, &payload, kernel, models, profiles, overrides).await;
     }
     if channel.starts_with("core-recovery:") {
         if !payload.as_array().is_some_and(Vec::is_empty) {
             return Err(IpcError::invalid_argument(format!("{channel} 不接受参数")));
         }
-        return crate::core_recovery::dispatch(app, &channel, kernel, system_proxy, tun).await;
+        return crate::core_recovery::dispatch(app, channel, kernel, system_proxy, tun).await;
     }
     dispatch(
-        &channel,
+        channel,
         &payload,
         paths,
         settings,
@@ -909,7 +916,7 @@ pub async fn dispatch(
             )?;
             let dns = enhancements::coerce_dns_enhancement(&models.dns.get());
             let sniffer = enhancements::coerce_sniffer_enhancement(&models.sniffer.get());
-            let core = enhancements::coerce_core_settings(&models.core.get());
+            let core = models.runtime_core();
             let geodata = enhancements::coerce_geodata_settings(&models.geodata.get());
             // The kernel runtime knobs are staged with the Phase 3B/3D
             // supervisor; until then the core-settings model is the
@@ -1014,6 +1021,7 @@ pub async fn dispatch(
             &models.core.get(),
         ))),
         "core-settings:set" => {
+            let _gate = runtime_update_guard().await?;
             let input = arg(payload, 0).ok_or_else(|| {
                 IpcError::invalid_argument("core-settings:set requires a settings object")
             })?;
@@ -1024,6 +1032,9 @@ pub async fn dispatch(
             // PATCH /configs: its listeners are re-created on the new bind
             // address without dropping the running core or TUN.
             let previous = enhancements::coerce_core_settings(&models.core.get());
+            // This write can also change the controller port or secret. The
+            // running process still listens on its pre-change endpoint.
+            let live = controller_client(models);
             let next = models.core.set(input, enhancements::coerce_core_settings)?;
             let allow_lan = next["allowLan"].as_bool() == Some(true);
             let changed = previous["allowLan"].as_bool() != Some(allow_lan);
@@ -1032,13 +1043,17 @@ pub async fn dispatch(
                 Some("running") | Some("starting")
             );
             if changed && running {
-                if let Err(error) = controller_client(models)?
-                    .patch_config(&allow_lan_patch(allow_lan))
-                    .await
-                {
-                    let _ = models
+                if let Err(error) = async { set_allow_lan(&live?, allow_lan).await }.await {
+                    models
                         .core
-                        .set(&previous, enhancements::coerce_core_settings);
+                        .set(&previous, enhancements::coerce_core_settings)
+                        .map_err(|restore| {
+                            IpcError::internal(format!(
+                                "{}；无法恢复原设置：{}",
+                                error.extract_message(),
+                                restore.extract_message()
+                            ))
+                        })?;
                     return Err(error);
                 }
             }
@@ -1271,13 +1286,8 @@ pub async fn dispatch(
         "mihomo:patch-config" => {
             let patch = mihomo::parse_config_patch(arg(payload, 0).unwrap_or(&Value::Null))?;
             let client = controller_client(models)?;
-            let applied = client.patch_config(&patch).await?;
-            // 切换节点时断开旧连接 also covers the outbound mode: every
-            // connection was routed under the old mode.
-            if mihomo::patch_changes_mode(&patch) {
-                let _ = client.close_all_connections().await;
-            }
-            Ok(applied)
+            client.apply_user_patch(models, &patch, "window").await?;
+            Ok(Value::Null)
         }
         "mihomo:get-proxies" => Ok(controller_client(models)?.get_proxies().await?),
         "mihomo:select-proxy" => {
@@ -1485,6 +1495,41 @@ pub(crate) async fn resolve_mixed_port(
 /// The live PATCH body for the allow-lan switch: mihomo only listens on every
 /// interface when allow-lan is on AND bind-address is `*` (the same pair the
 /// runtime config builders write).
+async fn set_allow_lan(client: &mihomo::MihomoClient, enable: bool) -> Result<(), IpcError> {
+    let current = client.get_config().await?;
+    let previous = current["allow-lan"]
+        .as_bool()
+        .ok_or_else(|| IpcError::internal("内核未报告局域网访问状态，未修改设置。"))?;
+    if previous == enable {
+        return Ok(());
+    }
+    let apply = |value| {
+        let current = &current;
+        async move {
+            let confirmed = client
+                .patch_config_from(current, &allow_lan_patch(value))
+                .await?;
+            if confirmed["allow-lan"] != value {
+                return Err(IpcError::internal("内核未应用局域网访问设置。"));
+            }
+            Ok(())
+        }
+    };
+    if let Err(error) = apply(enable).await {
+        // A lost response is ambiguous. Use the original endpoint and known
+        // modes for a compensating PATCH even if the latest GET timed out.
+        if let Err(rollback) = apply(previous).await {
+            return Err(IpcError::internal(format!(
+                "{} 无法确认回滚，局域网访问可能仍然开启。请检查监听状态：{}",
+                error.extract_message(),
+                rollback.extract_message()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn allow_lan_patch(allow_lan: bool) -> Value {
     serde_json::json!({
         "allow-lan": allow_lan,
@@ -3564,6 +3609,37 @@ mod tests {
         let result = set_core!(log_level).unwrap();
         assert_eq!(result["logLevel"], "debug");
         assert_eq!(result["allowLan"], true);
+    }
+
+    #[tokio::test]
+    async fn lan_readback_failure_restores_the_original_bind_address() {
+        use crate::mihomo::mock_controller::MockServer;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writes = std::cell::Cell::new(0);
+        let server = MockServer::start("test", move |method, path, body| {
+            assert_eq!(path, "/configs");
+            match method {
+                "PATCH" => {
+                    writes.set(writes.get() + 1);
+                    tx.send(serde_json::from_str::<Value>(body).unwrap())
+                        .unwrap();
+                    (204, String::new())
+                }
+                "GET" if writes.get() == 1 => (503, String::new()),
+                "GET" => (
+                    200,
+                    serde_json::json!({"allow-lan":false,"mode":"rule"}).to_string(),
+                ),
+                _ => (404, String::new()),
+            }
+        });
+        let client = mihomo::MihomoClient::new(server.port, "test").unwrap();
+        assert!(set_allow_lan(&client, true).await.is_err());
+        let writes: Vec<_> = rx.try_iter().collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0]["allow-lan"], true);
+        assert_eq!(writes[1]["allow-lan"], false);
+        assert_eq!(writes[1]["bind-address"], "127.0.0.1");
     }
 
     #[test]

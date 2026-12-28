@@ -151,14 +151,17 @@ impl ModelStore {
     }
 }
 
-/// The five single-model stores, constructed once at startup and shared with
-/// the IPC dispatch (the TS `when-ready.ts` service composition).
+/// Constructed once at startup and shared by the controller and builders.
 pub struct ModelStores {
     pub core: ModelStore,
     pub geodata: ModelStore,
     pub dns: ModelStore,
     pub sniffer: ModelStore,
     pub tun_config: ModelStore,
+    // User intent lives outside core-settings. A stale settings editor may
+    // save the entire core model and must never undo an outbound mode change.
+    outbound_mode: ModelStore,
+    pub(crate) startup_modes: Mutex<Value>,
 }
 
 impl ModelStores {
@@ -184,13 +187,41 @@ impl ModelStores {
                 None,
             ),
             tun_config: ModelStore::new(
-                app_data_root,
+                app_data_root.clone(),
                 TUN_CONFIG_FILE,
                 Some("config"),
                 Some(Box::new(migrate_tun_config)),
             ),
+            outbound_mode: ModelStore::new(app_data_root, "outbound-mode.json", Some("mode"), None),
+            startup_modes: Mutex::new(Value::Null),
         }
     }
+
+    pub(crate) fn remember_mode(&self, mode: &str) -> Result<(), IpcError> {
+        let mode = outbound_mode(&json!(mode))
+            .ok_or_else(|| IpcError::invalid_argument("invalid outbound mode"))?;
+        if self.outbound_mode.get() != mode {
+            self.outbound_mode.set(&json!(mode), Value::clone)?;
+        }
+        Ok(())
+    }
+
+    /// Only builders see runtimeMode. Neither profile YAML nor a core settings
+    /// write can manufacture a remembered choice.
+    pub(crate) fn runtime_core(&self) -> Value {
+        let mut core = coerce_core_settings(&self.core.get());
+        if let Some(mode) = outbound_mode(&self.outbound_mode.get()) {
+            core["runtimeMode"] = json!(mode);
+        }
+        core
+    }
+}
+
+pub(crate) fn outbound_mode(value: &Value) -> Option<&'static str> {
+    let mode = value.as_str()?;
+    ["rule", "direct", "global"]
+        .into_iter()
+        .find(|m| m.eq_ignore_ascii_case(mode))
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +303,7 @@ fn yaml_stringify(block: Value) -> String {
 pub const CORE_SETTINGS_FILE: &str = "core-settings.json";
 const CORE_SETTINGS_STORAGE_VERSION: i64 = 2;
 const LOG_LEVELS: [&str; 5] = ["silent", "error", "warning", "info", "debug"];
-const FIND_PROCESS_MODES: [&str; 3] = ["off", "strict", "always"];
+pub(crate) const FIND_PROCESS_MODES: [&str; 3] = ["off", "strict", "always"];
 
 fn core_defaults() -> Value {
     json!({

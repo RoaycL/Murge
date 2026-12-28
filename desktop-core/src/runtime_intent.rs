@@ -671,7 +671,7 @@ pub fn spawn_startup_recovery(app: crate::desktop::AppHandle) {
 
     crate::desktop::spawn(async move {
         let started_at = std::time::Instant::now();
-        recover_managed_state(&app).await;
+        crate::file_log::triggered("startup:reconcile", recover_managed_state(&app)).await;
         crate::startup_timeline::mark("managed-state-recovered");
         crate::startup_timeline::reconciliation_complete(
             crate::startup_timeline::Reconciliation::ManagedState,
@@ -693,8 +693,11 @@ pub fn spawn_startup_recovery(app: crate::desktop::AppHandle) {
             let read_flags = read_flags.clone();
             move || !crate::lifecycle::is_quitting() && read_flags() == flags
         };
-        let restored =
-            restore_runtime_intent(flags, gateways.as_ref(), &RETRY_DELAYS_MS, &fence).await;
+        let restored = crate::file_log::triggered(
+            "startup:restore",
+            restore_runtime_intent(flags, gateways.as_ref(), &RETRY_DELAYS_MS, &fence),
+        )
+        .await;
         crate::startup_timeline::reconciliation_complete(
             crate::startup_timeline::Reconciliation::RuntimeIntent,
         );
@@ -725,8 +728,24 @@ pub fn spawn_startup_recovery(app: crate::desktop::AppHandle) {
     });
 }
 
+async fn startup_service_stopped(
+    service: &crate::privileged_kernel::PrivilegedKernelGateway,
+) -> bool {
+    match service.initialize().await {
+        Ok(confirmed) => confirmed && service.get_status()["phase"] == "stopped",
+        Err(error) => {
+            crate::diag!(
+                "[kernel] privileged service reconcile failed: {}",
+                error.extract_message()
+            );
+            false
+        }
+    }
+}
+
 /// `recoverManagedState`: the three recovery layers, joined in order.
 async fn recover_managed_state(app: &crate::desktop::AppHandle) {
+    let started = std::time::Instant::now();
     if let Some(proxy) = app.try_state::<Arc<crate::system_proxy::SystemProxyService>>() {
         let mut status = proxy.init().await;
         // An owned backup whose restore failed transiently is retried
@@ -750,18 +769,34 @@ async fn recover_managed_state(app: &crate::desktop::AppHandle) {
             );
         }
     }
+    let proxy_time = started.elapsed();
+    let mut confirmed_stopped = false;
     if let Some(kernel) = app.try_state::<Arc<crate::kernel::KernelServices>>() {
-        if let Some(privileged) = kernel.privileged.clone() {
-            if let Err(error) = privileged.initialize().await {
-                crate::diag!(
-                    "[kernel] privileged service reconcile failed: {}",
-                    error.extract_message()
-                );
-            }
+        if let Some(privileged) = &kernel.privileged {
+            confirmed_stopped = startup_service_stopped(privileged).await;
         }
     }
-    if let Some(tun) = app.try_state::<Arc<crate::tun::TunCoordinator>>() {
-        tun.initialize().await;
+    let service_time = started.elapsed() - proxy_time;
+    // The Windows hot-switch adapter owns no independent TUN transaction.
+    // Its startup check is GET /configs on that same, now absent, controller.
+    // Keep the probe if the service was unavailable or did not confirm a stop.
+    if !confirmed_stopped {
+        if let Some(tun) = app.try_state::<Arc<crate::tun::TunCoordinator>>() {
+            tun.initialize().await;
+        }
+    }
+    crate::diag!(
+        "[startup-timing] proxy recovery={}ms, service reconcile={}ms, TUN recovery={}ms (controller stopped={confirmed_stopped})",
+        proxy_time.as_millis(), service_time.as_millis(),
+        (started.elapsed() - proxy_time - service_time).as_millis()
+    );
+    #[cfg(windows)]
+    if confirmed_stopped {
+        if let Some(root) = app.state::<crate::paths::AppPaths>().kernel_root() {
+            crate::desktop::spawn_blocking(move || {
+                crate::kernel_process::clean_orphan_workspaces(&root)
+            });
+        }
     }
 }
 
@@ -788,6 +823,42 @@ pub fn stop(app: &crate::desktop::AppHandle) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn startup_skips_controller_probe_only_after_confirmed_stop() {
+        use crate::tun_service::tests::{reply, ScriptedTransport};
+        const SESSION: &str = "6f1c2f1e-8a5b-4c1d-9e2f-0a1b2c3d4e5f";
+        let transport = ScriptedTransport::default();
+        let service = crate::privileged_kernel::PrivilegedKernelGateway::new(
+            Arc::new(crate::tun_service::TunServiceClient::new(Box::new(
+                transport.clone(),
+            ))),
+            Arc::new(|| unreachable!()),
+            Arc::new(|| unreachable!()),
+            Arc::new(|| true),
+            Arc::new(|| unreachable!()),
+            Default::default(),
+        );
+        // Missing service, failed reconcile and unowned transitions all need
+        // the old recovery probe, even if the local status says "stopped".
+        assert!(!startup_service_stopped(&service).await);
+        transport.push(|req| Ok(reply(req, "failed", None, None)));
+        assert!(!startup_service_stopped(&service).await);
+        transport.push(|req| Ok(reply(req, "starting", Some(SESSION), Some(123))));
+        assert!(!startup_service_stopped(&service).await);
+        transport.push(|req| Ok(reply(req, "stopped", None, None)));
+        assert!(startup_service_stopped(&service).await);
+
+        transport.push(|req| Ok(reply(req, "running", Some(SESSION), Some(123))));
+        transport.push(|req| {
+            assert_eq!(req["operation"], "stop");
+            assert_eq!(req["sessionId"], SESSION);
+            Ok(reply(req, "stopped", None, None))
+        });
+        assert!(startup_service_stopped(&service).await);
+        transport.push(|req| Ok(reply(req, "running", Some(SESSION), Some(123))));
+        assert!(!startup_service_stopped(&service).await);
+    }
 
     /// A scripted host: kernel/TUN/proxy phases plus call counters, with
     /// configurable failures.

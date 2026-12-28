@@ -34,6 +34,35 @@ internal sealed partial class SubStorePage
         throw new InvalidOperationException("The running local Sub-Store frontend did not render any content.");
     }
 
+    // WebView2 can open an idle connection before sending the request on another.
+    // Wait for request bytes before committing the fixture to a particular socket.
+    private static async Task<TcpClient> AcceptRequestAsync(TcpListener server, CancellationToken token)
+    {
+        var clients = new List<TcpClient>();
+        try
+        {
+            while (true)
+            {
+                if (clients.Count == 0 || server.Pending())
+                    clients.Add(await server.AcceptTcpClientAsync(token));
+                if (clients.Find(c => c.Available > 0) is { } ready)
+                {
+                    clients.Remove(ready);
+                    return ready;
+                }
+                await Task.Delay(10, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new TimeoutException($"No Sub-Store request bytes on {clients.Count} accepted connections.");
+        }
+        finally
+        {
+            foreach (var client in clients) client.Dispose();
+        }
+    }
+
     // Only the local HTTP response is simulated. Use the installed app's real
     // WebView2, data directory, service URL and view switching code.
     internal async Task CheckLocalPageAsync()
@@ -52,10 +81,13 @@ internal sealed partial class SubStorePage
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try
         {
+            // Always exercise the idle-first case, even when the browser opens just one socket.
+            using var idle = new TcpClient(AddressFamily.InterNetwork);
+            await idle.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
             await RenderAsync(state);
             if (frame.Child is not WebView2 view || loadError.IsOpen)
                 throw new InvalidOperationException($"Sub-Store WebView2 could not start: {loadError.Message}");
-            using var client = await server.AcceptTcpClientAsync(timeout.Token);
+            using var client = await AcceptRequestAsync(server, timeout.Token);
             var stream = client.GetStream();
             using var reader = new StreamReader(stream);
             var request = await reader.ReadLineAsync(timeout.Token);

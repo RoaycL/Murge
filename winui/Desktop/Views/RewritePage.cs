@@ -72,6 +72,7 @@ internal sealed partial class RewritePage : MitmStatusPage
             Dashboard.Pair(Category(L("脚本"), L("使用 JavaScript 脚本处理 HTTP 请求与响应，兼容 Surge、Loon 和 Quantumult X 的脚本。"), "scripts", "Script"),
                 Category(L("分流规则"), L("随模块一起生效的分流规则，只能使用 DIRECT 或 REJECT 策略，不需要解密。"), "rules", "Rule"), 580));
         categories.Spacing = 12;
+        if (!enabled && !Ui.Window.ContrastEnabled) categories.Opacity = 0.55;
         var countHint = Note(enabled ? L("计数包含模块中的规则。") : L("重写已关闭，已保存的配置仍可查看和编辑。"));
         var note = Row(countHint, Link(L("查看配置规则"), () => ShowRules(rules)),
             Link(L("编辑全部本地规则…"), () => EditLocal(original)));

@@ -14,13 +14,6 @@ internal sealed partial class OverridesPage : NativePage
     {
         EnableSearch(this, search, L("搜索覆写"));
         search.TextChanged += (_, _) => _render?.Invoke();
-        Loaded += (_, _) =>
-        {
-            var icon = AppIcons.Create("Braces", 22);
-            icon.Foreground = BrushFor("UploadBrush");
-            icon.Margin = new Thickness(0, 16, 3, 0);
-            Ui.Window.SetHeaderAccessory(icon);
-        };
     }
 
     private static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];

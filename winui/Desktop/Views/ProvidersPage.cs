@@ -34,8 +34,8 @@ internal sealed partial class ProvidersPage : NativePage
             {
                 if (!Uri.TryCreate(Config.Str("url", Data.Str("url")), UriKind.Absolute, out var url) ||
                     url.Scheme is not ("http" or "https")) return "—";
-                string name = System.IO.Path.GetFileName(url.AbsolutePath);
-                return name.Contains('.') ? $"{url.Host}/…/{name}" : url.Host;
+                // Even a filename such as <subscription-id>.yaml may identify the subscriber.
+                return url.Host;
             }
         }
 

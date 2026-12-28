@@ -13,10 +13,13 @@ internal sealed partial class DnsSnifferPage : EditorPage
         var snifferState = (await Call("sniffer:get")).Get("enhancement");
         token.ThrowIfCancellationRequested();
         ResetEditors();
+        Body.Spacing = 12;
         var dns = new SettingsForm(dnsState, this);
         var sniffer = new SettingsForm(snifferState, this);
         Body.Children.Add(Hint(L("设置内核 DNS 解析、虚拟 IP、上游服务器、域名分流及嗅探规则。也可在概览页快速切换。")));
-        Body.Children.Add(Divider());
+        var divider = Divider();
+        divider.Margin = new Thickness(0, 12, 0, 4);
+        Body.Children.Add(divider);
         Body.Children.Add(SectionIntro(L("DNS 增强"), L("统一配置 DNS 解析模式、虚拟 IP 范围、服务器与域名分流。启用后会覆盖订阅中的同名 DNS 参数。")));
         Body.Children.Add(dns.Flag("enabled", L("启用本地 DNS 设置")));
         Body.Children.Add(FieldGroup(L("基础"),
@@ -63,10 +66,7 @@ internal sealed partial class DnsSnifferPage : EditorPage
 
     private static TextBox Entries(TextBox field)
     {
-        if (field.Header is string title) field.Header = Hint(title);
-        field.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
-        field.FontSize = Ui.Scale(12);
-        field.Height = Ui.Scale(112);
+        field.Height = Ui.Scale(108);
         return field;
     }
 

@@ -86,6 +86,14 @@ internal static class Ui
 
     internal static Style StyleFor(string key) => (Style)Application.Current.Resources[key];
 
+    // A system shadow follows the card's corner radius and respects Windows effects settings.
+    internal static void Elevate(UIElement surface)
+    {
+        if (Window.ContrastEnabled) return;
+        surface.Shadow = new ThemeShadow();
+        surface.Translation = new System.Numerics.Vector3(0, 0, 12);
+    }
+
     public static Border Card(string title, params UIElement[] children)
     {
         var panel = new Border { Child = Stack(children), Style = StyleFor("PanelCard") };
@@ -141,12 +149,13 @@ internal static class Ui
         return grid;
     }
 
-    internal static void EnableSearch(Page page, TextBox field, string name)
+    internal static void EnableSearch(Page page, TextBox field, string name, MenuFlyout? menu = null)
     {
         field.Visibility = string.IsNullOrEmpty(field.Text) ? Visibility.Collapsed : Visibility.Visible;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(field, name);
         void Reveal()
         {
+            if (Window.Overlays.Children.OfType<SplitView>().Any(view => view.IsPaneOpen)) return;
             field.Visibility = Visibility.Visible;
             field.Focus(FocusState.Keyboard);
             field.SelectAll();
@@ -160,7 +169,8 @@ internal static class Ui
         page.KeyboardAccelerators.Add(shortcut);
         var find = new MenuFlyoutItem { Text = name, KeyboardAcceleratorTextOverride = "Ctrl+F" };
         find.Click += (_, _) => Reveal();
-        page.ContextFlyout = new MenuFlyout { Items = { find } };
+        if (menu != null) menu.Items.Insert(0, find);
+        else page.ContextFlyout = new MenuFlyout { Items = { find } };
         field.KeyDown += (_, args) =>
         {
             if (args.Key != Windows.System.VirtualKey.Escape) return;

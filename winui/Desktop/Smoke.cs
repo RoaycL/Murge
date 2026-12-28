@@ -38,11 +38,27 @@ public sealed partial class MainWindow
         finally { root.Delete(true); }
     }
 
+    private static void CheckConnectionOrder()
+    {
+        static ConnectionRow RowAt(string time) => new("id", "", "", "", "", "", "", 0, 0, time);
+        var whole = RowAt("2026-11-01T10:00:00Z");
+        var newer = RowAt("2026-11-01T10:00:00.500Z");
+        var local = RowAt("2026-11-01T17:59:59+08:00");
+        var missing = RowAt("");
+        if (!new[] { missing, local, whole, newer }.OrderByDescending(Views.ConnectionsPage.StartedAt)
+                .SequenceEqual([newer, whole, local, missing]))
+            throw new InvalidOperationException("Connection order must use instants, with unknown times last.");
+    }
+
     private async Task SmokeTestAsync(bool live)
     {
         try
         {
-            if (!live) CheckSavedWindow();
+            if (!live)
+            {
+                CheckSavedWindow();
+                CheckConnectionOrder();
+            }
             Smoke.Record("Reading product name");
             Title = Core.ProductName();
             foreach (var id in new[] { "overview", "connections", "policies", "rules" })
@@ -113,11 +129,23 @@ public sealed partial class MainWindow
                       - name: Smoke
                         type: select
                         proxies: [DIRECT, REJECT]
+                      - {name: Work, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Media, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Downloads, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Personal, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Home, type: select, proxies: [DIRECT, REJECT]}
                     rules:
                       - DOMAIN-SUFFIX,example.test,DIRECT
                       - MATCH,REJECT
                     """
             });
+            // Inactive profiles exercise the tile grid and expose unwanted inline activation controls.
+            foreach (var name in new[] { "Home", "Work", "Travel" })
+                await Ui.Call("profiles:import", new
+                {
+                    name, source = new { type = "manual" }, activate = false,
+                    document = "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+                });
             stage = "apply a global override before the suffix and after MATCH";
             Smoke.Record(stage);
             const string overrideName = "全局分流";
@@ -244,14 +272,11 @@ public sealed partial class MainWindow
                             var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
                             if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
-                            if (compact)
-                            {
-                                await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
-                                detail.ConnectionDrawer.IsPaneOpen = false;
-                                for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
-                                if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
-                                    throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
-                            }
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            detail.ConnectionDrawer.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
+                            if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
+                                throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
                         }
                         else if (page is Views.PoliciesPage policies)
                         {
@@ -307,15 +332,15 @@ public sealed partial class MainWindow
                                 !tools.Children.OfType<ComboBox>().Any())
                                 throw new InvalidOperationException("The sort controls are missing from the header.");
                         }
-                        else if (page is Views.ProfilesPage or Views.ConnectionsPage)
+                        else if (page is Views.ProfilesPage or Views.ConnectionsPage or Views.LogsPage or Views.SubStorePage)
                         {
                             if (HeaderAccessory.Child is not Panel { IsLoaded: true, ActualWidth: > 0 })
                                 throw new InvalidOperationException("Page actions are missing from the header.");
                         }
-                        else if (page is Views.OverridesPage)
+                        else if (route.Id is "overrides" or "network" or "kernel-settings" or "dns-sniffer")
                         {
                             if (HeaderAccessory.Child is not BitmapIcon { IsLoaded: true })
-                                throw new InvalidOperationException("The override header icon is missing.");
+                                throw new InvalidOperationException("The settings header icon is missing.");
                         }
                         else if (HeaderAccessory.Child != null)
                             throw new InvalidOperationException("Header action remained after navigation.");

@@ -16,6 +16,7 @@ internal sealed partial class ProfilesPage : NativePage
         OpenPaneLength = 384, Visibility = Visibility.Collapsed,
         PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
     };
+    private Button? _origin;
     private readonly StackPanel contents = new() { Spacing = 14 };
     private readonly TextBlock drawerTitle = Dashboard.Heading("");
     private readonly ScrollViewer drawerScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -35,12 +36,15 @@ internal sealed partial class ProfilesPage : NativePage
         Details.Pane = new Border
         {
             Style = StyleFor("PanelCard"), Background = BrushFor("DesktopPopoverBrush"),
-            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(18), Child = sheet
+            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(18, 28, 18, 18), TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = sheet
         };
         PrepareDrawer(this, null, Details, close);
         Details.PaneClosed += (_, _) =>
         {
-            if (!Details.IsPaneOpen) Details.Visibility = Visibility.Collapsed;
+            if (Details.IsPaneOpen) return;
+            Details.Visibility = Visibility.Collapsed;
+            if (IsLoaded && _origin is { IsLoaded: true }) _origin.Focus(FocusState.Programmatic);
+            _origin = null;
         };
         var add = new MenuFlyout();
         add.Items.Add(Option(L("订阅链接"), ImportUrl));
@@ -153,8 +157,10 @@ internal sealed partial class ProfilesPage : NativePage
         var updated = Updated(profile.Int("updatedAt"));
         var details = LF($"更新时间  {updated.Local}\n文件大小  {Format.Bytes(profile.Int("size"))}");
         Task Activate() => Mutate("profiles:activate", id);
+        Button? open = null;
         Task ShowDetails()
         {
+            _origin = open;
             drawerTitle.Text = name;
             contents.Children.Clear();
             contents.Children.Add(Label($"{kind.Description} · {updated.Relative}", true));
@@ -278,7 +284,7 @@ internal sealed partial class ProfilesPage : NativePage
         var info = Stack(header, footer);
         info.Spacing = 14;
         title.IsHitTestVisible = footer.IsHitTestVisible = false;
-        var open = Dashboard.Quiet(L("配置详情"), ShowDetails);
+        open = Dashboard.Quiet(L("配置详情"), ShowDetails);
         open.Content = null;
         open.HorizontalAlignment = HorizontalAlignment.Stretch;
         open.VerticalAlignment = VerticalAlignment.Stretch;
@@ -291,6 +297,7 @@ internal sealed partial class ProfilesPage : NativePage
             Style = StyleFor("PanelCard"), Padding = new Thickness(0),
             Child = new Grid { Children = { open, info } }
         };
+        Elevate(card);
         if (active) card.BorderBrush = selection;
         return card;
     }

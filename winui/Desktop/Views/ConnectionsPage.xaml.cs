@@ -422,6 +422,11 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         }
     }
 
+    // RFC 3339 timestamps can carry different offsets and fractional precision.
+    internal static DateTimeOffset StartedAt(ConnectionRow row) =>
+        DateTimeOffset.TryParse(row.Start, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var start) ? start : DateTimeOffset.MinValue;
+
     private void ApplyFilter()
     {
         var query = Filter.Text.Trim();
@@ -437,7 +442,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         // Keep item identity so selections survive a snapshot or a filter change.
         var ordered = _sort switch
         {
-            1 => next.Values.OrderByDescending(r => r.Start, StringComparer.Ordinal),
+            1 => next.Values.OrderByDescending(StartedAt),
             2 => next.Values.OrderByDescending(r => r.Download + r.Upload),
             3 => next.Values.OrderBy(r => r.Process, StringComparer.OrdinalIgnoreCase),
             4 => next.Values.OrderBy(r => r.Host, StringComparer.OrdinalIgnoreCase),

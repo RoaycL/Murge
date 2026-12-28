@@ -241,6 +241,7 @@ internal sealed partial class ActivityPage
         warnings.Checked += (_, _) => ShowEvents();
         warnings.Unchecked += (_, _) => ShowEvents();
         AddCard("events", L("应用事件"), Link(L("全部日志"), "/logs"), warnings, events);
+        foreach (var card in cards.Values) Elevate(card.View);
         EnableDrag();
         var saved = new List<string>();
         try
@@ -270,6 +271,10 @@ internal sealed partial class ActivityPage
     }
 
     private bool singleColumn;
+    private string? previewId;
+
+    private static bool HalfWidth(string id) => id is "upload" or "download" or "dns" or "bandwidth";
+    private static bool DoubleHeight(string id) => id is "top" or "activity" or "usage" or "ranking" or "delays";
 
     private string[] InitialLayout() => cards.Keys.Select(id => id is "latency" or "upload" or "download" or "connections" or "top" or "total" ? id : "-" + id).ToArray();
 
@@ -293,8 +298,8 @@ internal sealed partial class ActivityPage
         var occupied = new HashSet<int>();
         foreach (var id in order.Where(id => !id.StartsWith('-')))
         {
-            int span = id is "top" or "activity" or "usage" or "ranking" or "delays" ? 2 : 1;
-            int width = id is "upload" or "download" or "dns" or "bandwidth" ? 1 : 2;
+            int span = DoubleHeight(id) ? 2 : 1;
+            int width = HalfWidth(id) ? 1 : 2;
             int slot = 0;
             while (occupied.Contains(slot) || width == 2 && (slot % 2 != 0 || occupied.Contains(slot + 1))) slot++;
             int row = slot / columns;
@@ -307,7 +312,7 @@ internal sealed partial class ActivityPage
             Grid.SetRowSpan(view, span);
             Grid.SetColumn(view, slot % columns);
             Grid.SetColumnSpan(view, width);
-            live.Children.Add(view);
+            if (previewId != id) live.Children.Add(view);
         }
         SizeCards(live.ActualWidth);
         DrawDns();
@@ -372,9 +377,11 @@ internal sealed partial class ActivityPage
     {
         var items = order.ToList();
         var list = new ListView { MaxHeight = 240 };
+        var add = new Button { Content = L("添加卡片") };
         AutomationProperties.SetName(list, L("活动卡片顺序与显示状态"));
         void Display(int selected)
         {
+            add.IsEnabled = items.Any(key => key.StartsWith('-'));
             list.ItemsSource = items.Select(id => $"{(id.StartsWith('-') ? L("隐藏") : L("显示"))}    {cards[id.TrimStart('-')].Title}").ToArray();
             list.SelectedIndex = selected;
         }
@@ -398,7 +405,14 @@ internal sealed partial class ActivityPage
             };
             return button;
         }
-        var controls = Row(Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
+        add.Click += (_, _) => ShowAddMenu(add, items, id =>
+        {
+            items.Remove("-" + id);
+            items.Add(id);
+            Display(items.Count - 1);
+            list.ScrollIntoView(list.SelectedItem);
+        });
+        var controls = Row(add, Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
         {
             items = InitialLayout().ToList();
             Display(0);
@@ -412,6 +426,121 @@ internal sealed partial class ActivityPage
         }, list, controls)) return;
         ApplyCards(items.ToArray());
         await Ui.Window.RefreshAsync();
+    }
+
+    private void ShowAddMenu(Button anchor, IEnumerable<string> items, Action<string> add)
+    {
+        if (anchor.XamlRoot is not { } root || !IsLoaded) return;
+        var options = new StackPanel { Spacing = 2, Width = 146 };
+        var stage = new Border();
+        var scale = new Viewbox { Child = stage, StretchDirection = StretchDirection.DownOnly };
+        // The actual card is displayed read-only. Its buttons must not be keyboard targets in the menu.
+        var preview = new ContentControl { IsEnabled = false, IsHitTestVisible = false, Content = scale,
+            HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Height = Math.Clamp(root.Size.Height - 280, 150, 260) };
+        scale.MaxHeight = preview.Height;
+        var title = Dashboard.Heading("");
+        var description = Caption("");
+        var panel = new StackPanel { Spacing = 6, Width = Math.Clamp(root.Size.Width - 260, 176, 272),
+            Children = { preview, title, description } };
+        var picker = new Flyout { Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14,
+            Children = { ScrollContent(options, preview.Height + 80), panel } } };
+        CancellationTokenSource? pending = null;
+        bool closed = false;
+
+        void Release()
+        {
+            pending?.Cancel();
+            pending?.Dispose();
+            pending = null;
+            if (stage.Child is not Border card || previewId == null) return;
+            var id = previewId;
+            stage.Child = null;
+            previewId = null;
+            // A card just hidden in the draft still belongs to the saved layout behind the dialog.
+            if (order.Contains(id) && !live.Children.Contains(card))
+                live.Children.Insert(order.TakeWhile(key => key != id).Count(key => !key.StartsWith('-')), card);
+        }
+
+        void Preview(string id)
+        {
+            if (closed || previewId == id || !IsLoaded) return;
+            Release();
+            var (name, card) = cards[id];
+            title.Text = name;
+            description.Text = CardDescription(id);
+            if (id is "externalIp" or "tools") _ = HideIp();
+            if (card.Parent == live) live.Children.Remove(card);
+            if (card.Parent != null) return;
+            var column = singleColumn ? live.ActualWidth : (live.ActualWidth - 15) / 2;
+            stage.Width = Math.Max(120, HalfWidth(id) ? (column - 15) / 2 : column);
+            stage.MinHeight = Math.Max(154, DoubleHeight(id) ? column : (column - 15) / 2);
+            scale.MaxWidth = HalfWidth(id) ? panel.Width / 2 : panel.Width;
+            stage.Child = card;
+            previewId = id;
+            if (id == "dns") DrawDns();
+            if (id is "activity" or "ranking" or "top")
+            {
+                var last = samples.LastOrDefault();
+                UpdateWidgets(samples.Count == 0 ? "—" : SizeText(last.Up, true), samples.Count == 0 ? "—" : SizeText(last.Down, true));
+            }
+            // Load local records only after the pointer settles. Never start probes or resolve an IP here.
+            if (id is not ("network" or "usage" or "events" or "delays")) return;
+            pending = new CancellationTokenSource();
+            _ = ReadPreview(id, pending.Token);
+        }
+
+        async Task ReadPreview(string id, CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(150, token);
+                await ReadCards(token, id);
+            }
+            catch (Exception error) { if (!token.IsCancellationRequested) description.Text = error.Message; }
+        }
+
+        foreach (var key in items.Where(key => key.StartsWith('-')))
+        {
+            var id = key[1..];
+            int index = options.Children.Count;
+            var option = new Button { Content = new TextBlock { Text = cards[id].Title, TextWrapping = TextWrapping.Wrap },
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                Style = StyleFor("SubtleButtonStyle") };
+            AutomationProperties.SetName(option, cards[id].Title);
+            AutomationProperties.SetHelpText(option, CardDescription(id));
+            option.PointerEntered += (_, _) =>
+            {
+                option.Focus(FocusState.Pointer);
+                Preview(id);
+            };
+            option.GotFocus += (_, _) => Preview(id);
+            option.KeyDown += (_, e) =>
+            {
+                if (e.Key is not (Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down)) return;
+                int count = options.Children.Count;
+                int next = (index + (e.Key == Windows.System.VirtualKey.Up ? -1 : 1) + count) % count;
+                ((Button)options.Children[next]).Focus(FocusState.Keyboard);
+                e.Handled = true;
+            };
+            option.Click += (_, _) =>
+            {
+                if (closed) return;
+                closed = true;
+                Release();
+                picker.Hide();
+                add(id);
+            };
+            options.Children.Add(option);
+        }
+        if (options.Children.Count == 0) return;
+        picker.Opened += (_, _) =>
+        {
+            if (previewId == null) ((Button)options.Children[0]).Focus(FocusState.Programmatic);
+        };
+        picker.Closed += (_, _) => { closed = true; Release(); };
+        stage.Unloaded += (_, _) => { closed = true; Release(); };
+        picker.ShowAt(anchor);
     }
 
     private void ShowEvents()
@@ -438,8 +567,15 @@ internal sealed partial class ActivityPage
             ToolTipService.SetToolTip(runtimeDot, tun ? L("TUN 模式") : proxy ? L("系统代理") : L("未启用"));
         }
         catch (CoreException) { runtimeDot.Background = Color("TextFillColorSecondaryBrush"); }
-        await ReadWidgets(token);
-        if (order.Contains("events"))
+        await ReadCards(token);
+    }
+
+    private async Task ReadCards(CancellationToken token, string? previewOnly = null)
+    {
+        token.ThrowIfCancellationRequested();
+        bool Visible(string id) => previewOnly != null ? previewOnly == id : order.Contains(id);
+        await ReadWidgets(token, Visible);
+        if (Visible("events"))
         {
             try
             {
@@ -450,7 +586,7 @@ internal sealed partial class ActivityPage
             }
             catch (Exception error) when (!token.IsCancellationRequested) { events.Text = LF($"读取事件失败。{error.Message}"); }
         }
-        if (!order.Contains("delays")) return;
+        if (!Visible("delays")) return;
         try
         {
             var proxies = (await Call("mihomo:get-proxies")).Get("proxies");

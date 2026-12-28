@@ -51,7 +51,7 @@
             <SolidColorBrush x:Key="SwitchKnobBrush" Color="White" />
             <SolidColorBrush x:Key="ProfileGreen" Color="#31C95A" />
             <!-- Keep ToggleSwitch's thumb, transform and state contract for drag, keyboard and UIA. -->
-            <Style TargetType="ToggleSwitch">
+            <Style TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
                 <Setter Property="MinWidth" Value="0" />
                 <Setter Property="MinHeight" Value="26" />
                 <Setter Property="Template">
@@ -85,6 +85,9 @@
                                         <VisualState x:Name="Dragging" />
                                         <VisualState x:Name="Off" />
                                         <VisualState x:Name="On">
+                                            <VisualState.Setters>
+                                                <Setter Target="ToggleKnob.Fill" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                            </VisualState.Setters>
                                             <Storyboard>
                                                 <DoubleAnimation Storyboard.TargetName="SwitchKnobBounds" Storyboard.TargetProperty="Opacity" To="1" Duration="0" />
                                                 <DoubleAnimation Storyboard.TargetName="KnobTranslateTransform" Storyboard.TargetProperty="X" To="17" Duration="0" />
@@ -101,7 +104,7 @@
                                         </VisualState>
                                     </VisualStateGroup>
                                 </VisualStateManager.VisualStateGroups>
-                                <Grid x:Name="SwitchAreaGrid" HorizontalAlignment="Center">
+                                <Grid x:Name="SwitchAreaGrid" Control.IsTemplateFocusTarget="True" HorizontalAlignment="Center">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
@@ -114,7 +117,7 @@
                                             <Grid.RenderTransform>
                                                 <TranslateTransform x:Name="KnobTranslateTransform" />
                                             </Grid.RenderTransform>
-                                            <Ellipse Width="16" Height="16" Fill="{ThemeResource SwitchKnobBrush}" />
+                                            <Ellipse x:Name="ToggleKnob" Width="16" Height="16" Fill="{ThemeResource SwitchKnobBrush}" />
                                         </Grid>
                                     </Grid>
                                     <ContentPresenter x:Name="OffContentPresenter" Grid.Column="1" Content="{TemplateBinding OffContent}"
@@ -144,6 +147,9 @@
             <SolidColorBrush x:Key="NavigationViewItemForegroundSelected" Color="#191A1D" />
             <StaticResource x:Key="TextControlBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
             <Style x:Key="SidebarSection" TargetType="NavigationViewItemHeader">
+                <Setter Property="IsEnabled" Value="False" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="NavigationViewItemHeader">

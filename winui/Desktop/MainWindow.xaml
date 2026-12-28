@@ -16,8 +16,9 @@
                 <Thickness x:Key="NavigationViewPaneContentGridMargin">-1,0,-1,10</Thickness>
                 <Thickness x:Key="NavigationViewItemInnerHeaderMargin">11,0</Thickness>
                 <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">18</x:Double>
-                <Thickness x:Key="NavigationViewItemButtonMargin">4,1</Thickness>
-                <x:Double x:Key="NavigationViewItemOnLeftMinHeight">36</x:Double>
+                <Thickness x:Key="NavigationViewItemButtonMargin">4,0</Thickness>
+                <Thickness x:Key="NavigationViewItemContentPresenterMargin">0,-1,8,-1</Thickness>
+                <x:Double x:Key="NavigationViewItemOnLeftMinHeight">38</x:Double>
             </NavigationView.Resources>
             <NavigationView.PaneHeader>
                 <Grid x:Name="PaneSpace" Height="52" />

@@ -355,12 +355,21 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ArrangeNavigation();
         Problem.IsOpen = ActionProblem.IsOpen = false;
-        SetHeaderAccessory(null);
+        if (id is "overrides" or "network" or "kernel-settings" or "dns-sniffer")
+        {
+            var icon = AppIcons.Create(route.Icon, 22);
+            icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["UploadBrush"];
+            icon.Margin = new Thickness(0, 16, 3, 0);
+            SetHeaderAccessory(icon);
+        }
+        else SetHeaderAccessory(null);
         UpdateRefreshHint("");
         bool framed = ContentPanel.Visibility == Visibility.Visible;
         PageHeader.Margin = new Thickness(0, framed ? 8 : 0, id == "rules" ? 0 : 12, id switch
         {
-            "activity" => 12, "more" => 24, "profiles" => 34, "overrides" or "resources" => 3, _ => 18
+            "activity" or "policies" => 12, "more" => 24, "profiles" => 34,
+            "mitm" => 8, "logs" or "substore" => 2,
+            "overrides" or "resources" or "network" or "kernel-settings" or "dns-sniffer" => 3, _ => 18
         });
         // The original title travels with its document. Keep virtualized tables bounded.
         if (PageHeader.Parent is Panel parent) parent.Children.Remove(PageHeader);

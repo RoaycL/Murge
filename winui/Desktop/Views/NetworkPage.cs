@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using static Client.Views.SettingsLayout;
 
 namespace Client.Views;
 
@@ -13,52 +14,42 @@ internal sealed partial class NetworkPage : EditorPage
         var bypass = await Call("system-proxy:get-proxy-bypass");
         token.ThrowIfCancellationRequested();
         ResetEditors();
-        Body.Children.Add(Caption(L("管理 TUN 虚拟网卡、网络接管、网关模式和系统代理绕过设置。也可在概览页快速切换。")));
-        Body.Children.Add(new Border
-        {
-            Height = 1, Margin = new Thickness(0, 8, 0, 0),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
-        });
+        Body.Spacing = 12;
+        Body.Children.Add(Hint(L("管理 TUN 虚拟网卡、网络接管、网关模式和系统代理绕过设置。也可在概览页快速切换。")));
+        var line = Divider();
+        line.Margin = new Thickness(0, 12, 0, 4);
+        Body.Children.Add(line);
 
         var tun = new SettingsForm(config, this);
-        var title = Dashboard.Heading(L("TUN 设置"));
-        title.FontSize = Ui.Scale(15);
-        Body.Children.Add(new StackPanel { Spacing = 4, Children =
-        {
-            title, Caption(L("设置虚拟网卡的协议栈、设备名称、最大传输单元、自动路由和 DNS 劫持。保存后在下次启用 TUN 时生效。"))
-        }});
+        Body.Children.Add(SectionIntro(L("TUN 设置"), L("设置虚拟网卡的协议栈、设备名称、最大传输单元、自动路由和 DNS 劫持。保存后在下次启用 TUN 时生效。")));
         var protocol = tun.Pick("stack", L("协议栈"), ("mixed", "mixed"), ("system", "system"), ("gvisor", "gVisor"));
-        protocol.HorizontalAlignment = HorizontalAlignment.Stretch;
         var device = tun.Input("device", L("设备名称"));
         device.MinWidth = 0;
         device.IsSpellCheckEnabled = false;
         device.IsTextPredictionEnabled = false;
         var mtu = tun.Number("mtu", L("最大传输单元"), 576);
         mtu.Width = double.NaN;
-        mtu.Header = Caption(L("最大传输单元（576–65535）"));
-        protocol.Header = Caption(L("协议栈"));
-        device.Header = Caption(L("设备名称"));
-        Body.Children.Add(Group(L("栈与设备"), TileGrid(new FrameworkElement[] { protocol, device, mtu }, 168, 10)));
-        Body.Children.Add(Group(L("路由行为"), TileGrid(new FrameworkElement[]
-        {
+        mtu.HorizontalAlignment = HorizontalAlignment.Stretch;
+        mtu.Header = Hint(L("最大传输单元（576–65535）"));
+        Body.Children.Add(FieldGroup(L("栈与设备"), Fields(protocol, device, mtu)));
+        Body.Children.Add(FieldGroup(L("路由行为"), Fields(
             tun.Flag("autoRoute", L("自动设置路由")), tun.Flag("autoDetectInterface", L("自动检测出口网卡")),
-            tun.Flag("strictRoute", L("严格路由"))
-        }, 168, 10)));
-        Body.Children.Add(Group(L("DNS 劫持"), tun.Lines("dnsHijack", L("劫持地址（每行一个）"))));
+            tun.Flag("strictRoute", L("严格路由")))));
+        Body.Children.Add(FieldGroup(L("DNS 劫持"), tun.Lines("dnsHijack", L("劫持地址（每行一个）"))));
         var routes = tun.Lines("routeAddress", L("接管地址（每行一个 IP 或 CIDR）"));
         var exclusions = tun.Lines("routeExcludeAddress", L("排除地址（每行一个 IP 或 CIDR）"));
         routes.PlaceholderText = "192.168.0.0/16";
         exclusions.PlaceholderText = "10.0.0.0/8";
-        Body.Children.Add(Group(L("路由地址"), Dashboard.Pair(routes, exclusions, 460)));
+        Body.Children.Add(FieldGroup(L("路由地址"), Dashboard.Pair(routes, exclusions, 460)));
         var actions = tun.Actions("tun-config:set", L("已保存网卡参数，下次启动 TUN 时生效。"), "tun-config:preview",
             inspect: SettingsForm.Inspect("tun", "TUN"));
         actions.HorizontalAlignment = HorizontalAlignment.Right;
         Body.Children.Add(actions);
 
         var proxy = new SettingsForm(bypass, this);
-        Body.Children.Add(Card(L("系统代理例外"),
+        Body.Children.Add(FieldGroup(L("系统代理例外"),
             proxy.Flag("enabled", L("使用自定义例外列表")),
-            Label(L("始终保留本机和内网的默认例外。启用后使用下方列表，关闭后沿用 Windows 原有设置。"), true),
+            Hint(L("始终保留本机和内网的默认例外。启用后使用下方列表，关闭后沿用 Windows 原有设置。")),
             proxy.Lines("customEntries", L("例外地址（每行一项）")),
             proxy.Actions("system-proxy:set-proxy-bypass", L("已保存系统代理例外。"), "system-proxy:preview-proxy-bypass")));
 
@@ -69,19 +60,6 @@ internal sealed partial class NetworkPage : EditorPage
         var state = await Call("lan-gateway:get-state");
         token.ThrowIfCancellationRequested();
         Body.Children.Insert(Body.Children.Count - 1, GatewayCard(state, addresses));
-    }
-
-    private static TextBlock Caption(string text) => new()
-    {
-        Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
-    };
-
-    private static Border Group(string title, FrameworkElement fields)
-    {
-        var card = Card("", new StackPanel { Spacing = 5, Children = { Caption(title), fields } });
-        card.CornerRadius = new CornerRadius(10);
-        card.Padding = new Thickness(12, 8, 12, 12);
-        return card;
     }
 
     private static Border GatewayCard(JsonElement initial, string[] addresses)

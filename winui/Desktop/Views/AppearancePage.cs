@@ -202,7 +202,8 @@ internal sealed partial class AppearancePage : EditorPage
         AutomationProperties.SetName(accent, L("强调色十六进制值"));
         var palette = AccentPalette(accent);
         var edits = Track();
-        edits.Watch(() => (scale, font.Text.Trim(), accent.Text.Trim().ToLowerInvariant()));
+        // The core expands #rgb to #rrggbb. Compare the color while preserving invalid edits.
+        edits.Watch(() => (scale, font.Text.Trim(), ParseAccent(accent.Text)?.ToString() ?? accent.Text.Trim()));
         var validation = Label("", true);
         validation.Visibility = Visibility.Collapsed;
         var preview = Label(L("显示效果预览  ·  Windows  123"));

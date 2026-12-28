@@ -320,6 +320,7 @@ internal sealed partial class ActivityPage
         async Task Resolve(bool all, bool fetch)
         {
             if (!picker.IsEnabled) throw new InvalidOperationException(L("正在查询网络信息，请稍候。"));
+            int request = ipRequest;
             picker.IsEnabled = reveal.IsEnabled = false;
             reveal.IsChecked = false;
             results = [];
@@ -341,6 +342,12 @@ internal sealed partial class ActivityPage
                 }
                 if (IsLoaded && current == reportId)
                 {
+                    if (request != ipRequest)
+                    {
+                        results = [];
+                        output.Text = L("网络状态已变化，请重新查询。");
+                        return;
+                    }
                     Display();
                     if (!all && fetch) RememberIp(results[0]);
                 }

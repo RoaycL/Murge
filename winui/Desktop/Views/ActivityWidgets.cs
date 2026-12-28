@@ -138,7 +138,7 @@ internal sealed partial class ActivityPage
 
     private void DrawDns()
     {
-        if (!order.Contains("dns")) return;
+        if (!order.Contains("dns") && previewId != "dns") return;
         dnsAverage.Text = dnsSamples.Count == 0 ? "—" : $"{dnsSamples.Average():0} ms";
         dnsPeak.Text = dnsSamples.Count == 0 ? "—" : $"{L("最大")} {dnsSamples.Max():0} ms";
         DrawBars(dnsGraph, dnsSamples.ToArray(), []);
@@ -174,7 +174,9 @@ internal sealed partial class ActivityPage
 
     private void UpdateWidgets(string up, string down)
     {
-        if (order.Contains("activity"))
+        if (previewId == "top") ShowRanking(top, rank, proxyOnly, 5);
+        if (previewId == "ranking") ShowRanking(rankWidget, widgetRank, false, 8);
+        if (order.Contains("activity") || previewId == "activity")
         {
             widgetDown.Text = down;
             widgetUp.Text = up;
@@ -185,9 +187,9 @@ internal sealed partial class ActivityPage
         }
     }
 
-    private async Task ReadWidgets(CancellationToken token)
+    private async Task ReadWidgets(CancellationToken token, Func<string, bool> visible)
     {
-        if (order.Contains("network"))
+        if (visible("network"))
         {
             try
             {
@@ -197,9 +199,9 @@ internal sealed partial class ActivityPage
                 localIp.Text = addresses.Rows().OrderByDescending(a => prefix.Length != 0 && a.Str("address").StartsWith(prefix, StringComparison.Ordinal))
                     .ThenByDescending(a => a.Bool("lan")).FirstOrDefault().Str("address", "—");
             }
-            catch (CoreException) { localIp.Text = "—"; }
+            catch (CoreException) when (!token.IsCancellationRequested) { localIp.Text = "—"; }
         }
-        if (order.Contains("usage"))
+        if (visible("usage"))
         {
             try
             {
@@ -214,4 +216,25 @@ internal sealed partial class ActivityPage
             catch (Exception error) when (!token.IsCancellationRequested) { usageWidget.Content = Label(error.Message); }
         }
     }
+
+    private static string CardDescription(string id) => id switch
+    {
+        "activity" => L("实时上下行速度与一分钟曲线、峰值，以及进程、流量和连接数。"),
+        "bandwidth" => L("点刷新时经当前策略测一次下载和上传带宽。"),
+        "connections" => L("当前连接数，以及进程、设备和域名的数量。"),
+        "dns" => L("DNS 查询的平均耗时，可一键清空 DNS 缓存。"),
+        "download" => L("实时下载速度和最近的曲线。"),
+        "events" => L("最近的应用事件（启动、TUN、配置、更新等），可只看警告和错误。"),
+        "externalIp" => L("出口 IP 地址、所在城市和网络运营商。"),
+        "latency" => L("路由器、DNS 和当前策略的延迟，一分钟测一次。"),
+        "network" => L("当前网络，本机 → 路由器 → 互联网的延迟，以及本机和路由器地址。"),
+        "delays" => L("各节点最近一次测得的延迟，按快慢排序。"),
+        "ranking" => L("打开活动页以来流量最多的域名或策略。"),
+        "total" => L("打开活动页以来观测到的总流量，以及直连和代理的占比。"),
+        "top" => L("最近一分钟的流量柱状图，按进程、域名或策略排行。"),
+        "upload" => L("实时上传速度和最近的曲线。"),
+        "usage" => L("今天、本月、上月的流量用量，区分代理和直连，带图表。"),
+        "tools" => L("检测带宽、服务可用性和出口 IP。"),
+        _ => ""
+    };
 }

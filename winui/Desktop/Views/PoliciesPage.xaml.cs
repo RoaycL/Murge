@@ -41,6 +41,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         InitializeComponent();
         _groupIcon = new(GroupIcon);
+        EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
         Drawer.PaneClosing += (_, _) =>
         {
@@ -54,7 +55,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (_switch == null) _pending = null;
             if (_active != null && _tiles.TryGetValue(_active.Name, out var item))
                 item.Button.Focus(FocusState.Programmatic);
-            else GroupSearch.Focus(FocusState.Programmatic);
+            else if (GroupSearch.Visibility == Visibility.Visible) GroupSearch.Focus(FocusState.Programmatic);
+            else Management.Focus(FocusState.Programmatic);
         };
         if (Core.IsStandalone)
         {

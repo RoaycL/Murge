@@ -1,7 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using static Client.Views.SettingsLayout;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
@@ -24,37 +24,29 @@ internal sealed partial class ResourcesPage : EditorPage
         token.ThrowIfCancellationRequested();
         if (providersOnly && HasUnsavedChanges) return;
         ResetEditors();
-        Body.Children.Add(SettingsLayout.Hint(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。")));
+        Body.Spacing = 12;
+        Body.Children.Add(Hint(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。")));
         Body.Children.Add(catalog);
-        Body.Children.Add(new Border
-        {
-            Margin = new Thickness(0, 10, 0, 2), Height = 1,
-            Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
-        });
+        var divider = Divider();
+        divider.Margin = new Thickness(0, 14, 0, 6);
+        Body.Children.Add(divider);
         BuildGeodata(settings);
     }
 
     private void BuildGeodata(JsonElement original)
     {
-        static ToggleSwitch Toggle(string name, bool value)
+        var enabled = Switch(L("使用此处的地理数据设置"), original.Bool("enabled"));
+        var dat = Switch(L("使用 GeoData 数据格式"), original.Bool("geodataMode"));
+        var loader = new ComboBox
         {
-            TextBlock Caption() => new()
-            {
-                Text = name, Margin = new Thickness(8, 0, 0, 0), FontSize = Ui.Scale(12),
-                TextWrapping = TextWrapping.Wrap
-            };
-            var toggle = new ToggleSwitch
-            {
-                OnContent = Caption(), OffContent = Caption(), IsOn = value, MinWidth = 0
-            };
-            AutomationProperties.SetName(toggle, name);
-            return toggle;
-        }
-        var enabled = Toggle(L("使用此处的地理数据设置"), original.Bool("enabled"));
-        var dat = Toggle(L("使用 GeoData 数据格式"), original.Bool("geodataMode"));
-        var loader = Choice(L("加载方式"), new[] { "standard", "memconservative" }, original.Str("geoipMode"));
-        var auto = Toggle(L("自动更新地理数据库"), original.Bool("autoUpdate"));
+            Header = Hint(L("加载方式")), HorizontalAlignment = HorizontalAlignment.Stretch, FontSize = Ui.Scale(12),
+            ItemsSource = new[] { L("标准"), L("节省内存") },
+            SelectedIndex = original.Str("geoipMode") == "memconservative" ? 1 : 0
+        };
+        var auto = Switch(L("自动更新地理数据库"), original.Bool("autoUpdate"));
         var hours = Field(L("更新间隔（1 至 168 小时）"), original.Int("updateIntervalHours", 24).ToString());
+        hours.Header = Hint(L("更新间隔（1 至 168 小时）"));
+        hours.FontSize = Ui.Scale(12);
         string[] keys = ["geoip", "geosite", "mmdb", "asn"];
         var sources = keys.ToDictionary(k => k, k => Field(k.ToUpperInvariant(), original.Get("geoxUrls").Str(k)));
         var changes = Track();
@@ -69,7 +61,7 @@ internal sealed partial class ResourcesPage : EditorPage
                 throw new InvalidOperationException(L("请填写有效的 HTTP 或 HTTPS 地址。"));
             return new
             {
-                enabled = enabled.IsOn, geodataMode = dat.IsOn, geoipMode = (string)loader.SelectedItem,
+                enabled = enabled.IsOn, geodataMode = dat.IsOn, geoipMode = loader.SelectedIndex == 1 ? "memconservative" : "standard",
                 autoUpdate = auto.IsOn, updateIntervalHours = interval, geoxUrls = urls, geoxUrl = original.Str("geoxUrl")
             };
         }
@@ -86,7 +78,7 @@ internal sealed partial class ResourcesPage : EditorPage
         });
         save.IsEnabled = false;
         reset.Visibility = Visibility.Collapsed;
-        var unsaved = SettingsLayout.Hint(L("未保存"));
+        var unsaved = Hint(L("未保存"));
         unsaved.Visibility = Visibility.Collapsed;
         void Invalidate()
         {
@@ -97,11 +89,11 @@ internal sealed partial class ResourcesPage : EditorPage
         foreach (var control in new[] { enabled, dat, auto }) control.Toggled += (_, _) => Invalidate();
         foreach (var field in sources.Values.Append(hours)) field.TextChanged += (_, _) => Invalidate();
         loader.SelectionChanged += (_, _) => Invalidate();
-        Body.Children.Add(Dashboard.Line(SettingsLayout.SectionIntro(L("地理数据设置"),
+        Body.Children.Add(Dashboard.Line(SectionIntro(L("地理数据设置"),
             L("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。")), reset, 480));
-        Body.Children.Add(SettingsLayout.FieldGroup(L("启用"), enabled));
-        Body.Children.Add(SettingsLayout.FieldGroup(L("匹配模式"), Dashboard.Pair(dat, loader, 460)));
-        Body.Children.Add(SettingsLayout.FieldGroup(L("自动更新"), Dashboard.Pair(auto, hours, 460)));
+        Body.Children.Add(FieldGroup(L("启用"), enabled));
+        Body.Children.Add(FieldGroup(L("匹配模式"), Dashboard.Pair(dat, loader, 460)));
+        Body.Children.Add(FieldGroup(L("自动更新"), Dashboard.Pair(auto, hours, 460)));
         var upgrade = ActionButton(L("立即更新"), async () =>
         {
             await Call("mihomo:upgrade-geo");
@@ -117,16 +109,16 @@ internal sealed partial class ResourcesPage : EditorPage
             var label = Label(title);
             label.FontSize = Ui.Scale(12);
             var row = Dashboard.Line(label, field, 370);
-            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(135));
+            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(150));
             row.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
             row.SizeChanged += (_, args) => Grid.SetColumnSpan(field, args.NewSize.Width < 370 ? 2 : 1);
             return row;
         }
-        Body.Children.Add(SettingsLayout.FieldGroup(L("数据库来源"),
-            Dashboard.Line(SettingsLayout.Hint(L("留空时使用默认地址。")), upgrade),
-            Source("geoip", L("GeoIP-DAT 数据库")), SettingsLayout.Divider(),
-            Source("mmdb", L("GeoIP-MMDB 数据库")), SettingsLayout.Divider(),
-            Source("geosite", L("GeoSite 数据库")), SettingsLayout.Divider(),
+        Body.Children.Add(FieldGroup(L("数据库来源"),
+            Dashboard.Line(Hint(L("留空时使用默认地址。")), upgrade),
+            Source("geoip", L("GeoIP-DAT 数据库")), Divider(),
+            Source("mmdb", L("GeoIP-MMDB 数据库")), Divider(),
+            Source("geosite", L("GeoSite 数据库")), Divider(),
             Source("asn", L("IP-ASN 数据库"))));
         var inspect = ActionButton(L("查看生效配置"), async () =>
         {

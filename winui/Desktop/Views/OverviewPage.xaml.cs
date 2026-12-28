@@ -196,7 +196,7 @@ internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? h
         layout.Children.Add(footer);
         return new Border
         {
-            Child = layout, Style = StyleFor("PanelCard"), MinHeight = 118,
+            Child = layout, Style = StyleFor("PanelCard"), MinHeight = 118, CornerRadius = new CornerRadius(16),
             Padding = new Thickness(16, 13, 16, 12)
         };
     }
@@ -223,7 +223,9 @@ internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? h
             group.Children.Add(Dashboard.Line(heading, button));
         }
         else group.Children.Add(heading);
-        group.Children.Add(Dashboard.Pair(left, right, 575));
+        Elevate(left);
+        Elevate(right);
+        group.Children.Add(TileGrid([left, right], 280));
         return group;
     }
 

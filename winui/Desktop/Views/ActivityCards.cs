@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
@@ -200,11 +201,11 @@ internal sealed partial class ActivityPage
 
     private (double Up, double Down)[] RecentSpeeds(int count)
     {
-        // Refresh is normally every two seconds but can slip under load. Bin by elapsed time.
+        // The stream timestamps are milliseconds, independent of the UI refresh interval.
         if (samples.Count == 0) return [];
         var end = samples.Last().At;
         return samples.GroupBy(row => Math.Min(count - 1,
-                (int)(System.Diagnostics.Stopwatch.GetElapsedTime(row.At, end).TotalSeconds * count / 60)))
+                (int)((end - row.At) * count / 60_000)))
             .Select(group => (group.Average(row => row.Up), group.Average(row => row.Down))).ToArray();
     }
 
@@ -443,8 +444,9 @@ internal sealed partial class ActivityPage
         var description = Caption("");
         var panel = new StackPanel { Spacing = 6, Width = Math.Clamp(root.Size.Width - 260, 176, 272),
             Children = { preview, title, description } };
-        var picker = new Flyout { Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14,
-            Children = { ScrollContent(options, preview.Height + 80), panel } } };
+        var picker = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14,
+                Children = { ScrollContent(options, preview.Height + 80), panel } } };
         CancellationTokenSource? pending = null;
         bool closed = false;
 

@@ -1,7 +1,7 @@
-using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Client.Views;
 
@@ -26,7 +26,8 @@ internal sealed partial class ActivityPage : NativePage
     private readonly TextBlock directLatency = Label("—");
     private readonly TextBlock external = Dashboard.Heading("—");
     private string? externalIp;
-    private long nextLatency;
+    private int displayedVersion = -1;
+    private bool retestRequested;
     private Task? latencyInFlight;
     private readonly Button retest = new() { Style = StyleFor("SubtleButtonStyle"), MinWidth = 0, MinHeight = 0,
         Width = 22, Height = 22, Padding = new Thickness(0), Content = AppIcons.Create("RotateCw", 12) };
@@ -46,11 +47,11 @@ internal sealed partial class ActivityPage : NativePage
     private bool proxyOnly;
 
     private JsonElement[] active = [];
-    private long timestamp, upload, download;
     private string mode = "";
     private bool switching;
     private int generation, ipRequest, probeVersion;
     public override bool AutoRefresh => true;
+    internal void RequestRetest() => retestRequested = !Ui.Window.Activity.Probing;
 
     public ActivityPage()
     {
@@ -58,43 +59,45 @@ internal sealed partial class ActivityPage : NativePage
         service.SelectionChanged += (_, _) => services.Text = "";
         var (profileCell, profiles) = ContextAction(L("配置"), profile);
         var (modeCell, modes) = ContextAction(L("出站模式"), modeName);
+        var profileMenu = Picker(profiles, "ActivityProfile");
+        var modeMenu = Picker(modes, "ActivityMode");
         profiles.Click += async (_, _) =>
         {
             try
             {
                 var rows = (await Call("profiles:list")).Rows().ToArray();
-                if (!profiles.IsLoaded || switching) return;
-                var menu = new MenuFlyout();
+                if (!profiles.IsLoaded || switching || profileMenu.IsOpen) return;
+                profileMenu.Items.Clear();
                 foreach (var row in rows.OrderBy(p => p.Int("createdAt")))
                 {
                     var id = row.Str("id");
                     if (id.Length == 0) continue;
-                    menu.Items.Add(Option(row.Str("name"), () => SelectProfile(id), row.Bool("active")));
+                    profileMenu.Items.Add(Option(row.Str("name"), () => SelectProfile(id), row.Bool("active")));
                 }
-                if (menu.Items.Count != 0) menu.Items.Add(new MenuFlyoutSeparator());
-                menu.Items.Add(Option(L("管理配置"), () => Go("/profiles")));
-                menu.ShowAt(profiles);
+                if (profileMenu.Items.Count != 0) profileMenu.Items.Add(new MenuFlyoutSeparator());
+                profileMenu.Items.Add(Option(L("管理配置"), () => Go("/profiles")));
+                FlyoutBase.ShowAttachedFlyout(profiles);
             }
             catch (Exception e) { if (IsLoaded) Ui.Window.Report(e); }
         };
         modes.Click += (_, _) =>
         {
-            var picker = new MenuFlyout();
+            if (switching || modeMenu.IsOpen) return;
+            modeMenu.Items.Clear();
             foreach (var key in new[] { "rule", "global", "direct" })
-                picker.Items.Add(Option(ModeLabel(key), () => ChangeMode(key), mode == key));
-            picker.ShowAt(modes);
+                modeMenu.Items.Add(Option(ModeLabel(key), () => ChangeMode(key), mode == key));
+            FlyoutBase.ShowAttachedFlyout(modes);
         };
         var manage = new Button { Style = StyleFor("SubtleButtonStyle"), Content = AppIcons.Create("Ellipsis", 15),
             MinWidth = 0, Width = 26, MinHeight = 0, Height = 22, Margin = new Thickness(0, -4, 0, -4),
             Padding = new Thickness(0), Flyout = ActivityMenu() };
+        manage.Flyout.Placement = FlyoutPlacementMode.BottomEdgeAlignedRight;
         ToolTipService.SetToolTip(manage, L("排列卡片"));
         AutomationProperties.SetName(manage, L("活动选项"));
         var (ipCell, address) = ContextAction(L("外部 IP"), external, manage);
-        address.Click += async (_, _) =>
-        {
-            try { await ToggleIp(); }
-            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error); }
-        };
+        ipButton = address;
+        AutomationProperties.SetAutomationId(address, "ActivityIp");
+        address.Click += async (_, _) => await ToggleIp();
         var (networkCell, adapter) = ContextAction(L("网络"), networkName, arrow: false);
         adapter.Click += async (_, _) =>
         {
@@ -141,6 +144,17 @@ internal sealed partial class ActivityPage : NativePage
     }
 
     private static Task Go(string route) { Navigate(route); return Task.CompletedTask; }
+
+    private static MenuFlyout Picker(Button trigger, string id)
+    {
+        // The old plain picker started 8 DIPs before the text. Keep the text on the dashboard grid.
+        trigger.Margin = new Thickness(-8, 0, 0, 0);
+        trigger.Padding = new Thickness(8, 0, 0, 0);
+        AutomationProperties.SetAutomationId(trigger, id);
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        FlyoutBase.SetAttachedFlyout(trigger, menu);
+        return menu;
+    }
 
     private MenuFlyoutItem Option(string title, Func<Task> task, bool selected = false)
     {
@@ -239,33 +253,6 @@ internal sealed partial class ActivityPage : NativePage
         return parts.Length == 4 ? $"{parts[0]}.•••.•••.{parts[^1]}" : "•••";
     }
 
-    private Task ToggleIp()
-    {
-        if (ip.Text.Length != 0) return HideIp();
-        if (externalIp == null) return QueryIp();
-        RevealIp(externalIp, ++ipRequest);
-        return Task.CompletedTask;
-    }
-
-    // A tray selection can change the exit without changing the network, profile or mode.
-    // Only the eye toggle may reuse a masked address. Explicit queries always contact the core.
-    private async Task QueryIp()
-    {
-        ClearIp();
-        int current = ipRequest;
-        ip.Text = external.Text = L("正在查询出口 IP…");
-        JsonElement result;
-        try { result = await Call("runtime:get-external-ip"); }
-        catch { if (current == ipRequest) ClearIp(); throw; }
-        if (!IsLoaded || current != ipRequest) return;
-        if (result.ValueKind != JsonValueKind.String || result.GetString() is not { Length: > 0 } found)
-        {
-            ClearIp();
-            throw new InvalidOperationException(L("无法获取出口 IP，请检查内核与网络。"));
-        }
-        RevealIp(found, current);
-    }
-
     private void RevealIp(string address, int current)
     {
         ip.Text = external.Text = externalIp = address;
@@ -288,6 +275,7 @@ internal sealed partial class ActivityPage : NativePage
 
     private void ClearIp()
     {
+        displayedExit = null;
         geography.Text = "";
         externalIp = null;
         _ = HideIp();
@@ -318,67 +306,70 @@ internal sealed partial class ActivityPage : NativePage
     {
         if (switching) return;
         var version = ++generation;
+        var session = Ui.Window.Activity;
+        var routeVersion = session.Version;
         var kernel = await Call("kernel:get-status");
-        if (token.IsCancellationRequested || version != generation) return;
+        if (token.IsCancellationRequested || version != generation || routeVersion != session.Version) return;
         if (Unavailable(kernel) is { } message)
         {
             live.Visibility = context.Visibility = Visibility.Collapsed;
             UpdatePulse();
             offline.Visibility = Visibility.Visible;
             network.Text = message;
-            timestamp = 0;
+            session.Stop();
+            if (displayedVersion == session.Version) return;
+            displayedVersion = session.Version;
+            latencyInFlight = null;
+            retestRequested = false;
             samples.Clear();
             ResetWidgetSamples();
             probeVersion++;
             Plot();
             active = [];
             ClearIp();
-            nextLatency = 0;
             latency.Text = directLatency.Text = proxyDelay.Text = dnsDelay.Text = gateway.Text = "—";
             node.Text = L("当前策略");
             ResetTraffic();
             return;
         }
-        if (timestamp == 0) network.Text = L("内核正在运行，正在读取网络状态…");
-        var summary = await Call("runtime:get-summary");
+        if (displayedVersion < 0) network.Text = L("内核正在运行，正在读取网络状态…");
+        var summary = await Call("winui:activity");
         var config = await Call("mihomo:get-config");
         var snapshot = await Call("mihomo:get-connections");
-        if (token.IsCancellationRequested || version != generation) return;
+        if (token.IsCancellationRequested || version != generation || routeVersion != session.Version) return;
+        session.Bind(kernel, summary, config);
         live.Visibility = Visibility.Visible;
         UpdatePulse();
-        var previous = (networkName.Text, profile.Text, mode);
         mode = config.Str("mode");
         offline.Visibility = Visibility.Collapsed;
         context.Visibility = Visibility.Visible;
         networkName.Text = summary.Str("networkName", L("未识别网络"));
         profile.Text = summary.Str("profileName", L("管理配置"));
         modeName.Text = ModeLabel(mode);
-        if (previous != (networkName.Text, profile.Text, mode) && timestamp != 0)
+        if (displayedVersion != session.Version)
         {
             ++probeVersion;
-            ResetWidgetSamples();
-            ClearIp();
-            nextLatency = 0;
+            if (displayedVersion >= 0) ResetWidgetSamples();
+            displayedVersion = session.Version;
+            latencyInFlight = null;
+            retest.IsEnabled = true;
+            DisplayLatency();
         }
-        if ((order.Contains("latency") || order.Contains("dns") || order.Contains("network")) && Environment.TickCount64 >= nextLatency && !Smoke.Enabled)
+        RestoreIpFromSession();
+        if (!Smoke.Enabled && (order.Contains("latency") || order.Contains("dns") || order.Contains("network")) &&
+            (session.Due || session.Probing || retestRequested))
             _ = RefreshLatency();
-        var now = Stopwatch.GetTimestamp();
-        var seconds = Stopwatch.GetElapsedTime(timestamp, now).TotalSeconds;
-        string Speed(long current, long previous) => timestamp == 0 || seconds is <= 0 or >= 15 || current < previous
-            ? "—" : SizeText((current - previous) / seconds, true);
-        var up = snapshot.Int("uploadTotal");
-        var down = snapshot.Int("downloadTotal");
-        if (timestamp != 0 && seconds is > 0 and < 15 && up >= upload && down >= download)
-            samples.Enqueue((now, (up - upload) / seconds, (down - download) / seconds));
-        else samples.Clear();
-        while (samples.Count > 120 || samples.Count > 0 && Stopwatch.GetElapsedTime(samples.Peek().At, now).TotalSeconds > 60) samples.Dequeue();
+        retestRequested = false;
+        samples.Clear();
+        foreach (var row in summary.Get("rates").Rows())
+            samples.Enqueue((row.Int("timestamp"), row.Get("up").GetDouble(), row.Get("down").GetDouble()));
         Plot();
-        var upSpeed = Speed(up, upload);
-        var downSpeed = Speed(down, download);
-        upRate.Update(upSpeed, up);
-        downRate.Update(downSpeed, down);
+        var last = samples.LastOrDefault();
+        var upSpeed = samples.Count == 0 ? "—" : SizeText(last.Up, true);
+        var downSpeed = samples.Count == 0 ? "—" : SizeText(last.Down, true);
+        upRate.Update(upSpeed, snapshot.Int("uploadTotal"));
+        downRate.Update(downSpeed, snapshot.Int("downloadTotal"));
         memory.Text = LF($"内存 {Format.Bytes(snapshot.Int("memory"))}");
-        (timestamp, upload, download) = (now, up, down);
         active = snapshot.Get("connections").Rows().ToArray();
         TrafficHistory.Observe(active);
         ObserveTraffic();
@@ -402,7 +393,7 @@ internal sealed partial class ActivityPage : NativePage
             if (!(await Call("profiles:list")).Rows().Any(p => p.Str("id") == id && p.Bool("active")))
                 throw new InvalidOperationException(L("未能确认设置已保存，请刷新后检查。"));
             ClearIp();
-            nextLatency = 0;
+            Ui.Window.Activity.Reset();
             ++probeVersion;
         }
         finally { switching = false; }
@@ -439,32 +430,29 @@ internal sealed partial class ActivityPage : NativePage
 
     private async Task RefreshLatency()
     {
-        if (latencyInFlight != null) return;
-        nextLatency = Environment.TickCount64 + 60_000;
+        var session = Ui.Window.Activity;
+        int version = displayedVersion;
+        if (latencyInFlight != null || version != session.Version || live.Visibility != Visibility.Visible) return;
         retest.IsEnabled = false;
-        try { await (latencyInFlight = TestLatency()); }
-        catch (Exception error)
+        if (session.Latency.ValueKind == JsonValueKind.Undefined) latency.Text = "···";
+        try { await (latencyInFlight = session.Probe()); }
+        catch (Exception) when (session.LatencyError != null || version != session.Version)
         {
-            if (IsLoaded) ToolTipService.SetToolTip(retest, error.Message);
+            // The session also retains the error for a newly attached page.
         }
-        finally
+        if (IsLoaded && version == session.Version)
         {
             retest.IsEnabled = true;
             latencyInFlight = null;
+            DisplayLatency();
         }
     }
 
-    private async Task TestLatency()
+    private void DisplayLatency()
     {
-        var current = probeVersion;
-        latency.Text = directLatency.Text = proxyDelay.Text = dnsDelay.Text = gateway.Text = "—";
-        node.Text = L("当前策略");
-        latency.Text = "···";
-        JsonElement result;
-        try { result = await Call("mihomo:internet-latency"); }
-        catch { if (current == probeVersion) latency.Text = "—"; throw; }
-        if (!IsLoaded || current != probeVersion) return;
-        ToolTipService.SetToolTip(retest, L("重新测速"));
+        var session = Ui.Window.Activity;
+        var result = session.Latency;
+        ToolTipService.SetToolTip(retest, session.LatencyError ?? L("重新测速"));
         string Ms(string key, string unit = " ms") => result.Get(key) is { ValueKind: JsonValueKind.Number } value
             ? $"{value.GetDouble():0}{unit}" : "—";
         latency.Text = Ms("proxyMs", "");
@@ -474,12 +462,8 @@ internal sealed partial class ActivityPage : NativePage
         gateway.Text = Ms("gatewayMs");
         dnsDelay.Text = Ms("dnsMs");
         gatewayIp.Text = result.Str("gatewayIp", "—");
-        if (result.Get("dnsMs") is { ValueKind: JsonValueKind.Number } dns)
-        {
-            dnsSamples.Enqueue(dns.GetDouble());
-            if (dnsSamples.Count > 30) dnsSamples.Dequeue();
-            DrawDns();
-        }
+        DrawDns();
+        refreshNetworkLatency?.Invoke();
     }
 
     private async Task TestBandwidth()

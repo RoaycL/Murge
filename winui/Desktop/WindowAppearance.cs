@@ -58,6 +58,7 @@ public sealed partial class MainWindow
     internal bool TransparencyAvailable => !ContrastEnabled && _advancedEffects;
     internal bool MotionEnabled => !Appearance.ReduceMotion && _animations;
     internal string Material { get; private set; } = "";
+    internal Color PopoverColor { get; private set; }
     internal event Action? AppearanceChanged;
     internal bool BlurBehindDrawers => Appearance.Translucent && _advancedEffects &&
         !Appearance.HighContrast && !_themeSettings.HighContrast;
@@ -237,7 +238,8 @@ public sealed partial class MainWindow
             _customAccent is { } custom && (dark ? Luminance(custom) >= .32 : Luminance(custom) <= .14)
                 ? custom : Tone(0xFF1587F8, 0xFF71B8FF));
         var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
-        popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
+        PopoverColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
+        popover.TintColor = popover.FallbackColor = PopoverColor;
         popover.AlwaysUseFallback = !translucent || Smoke.Enabled;
         if (_customTitle)
         {

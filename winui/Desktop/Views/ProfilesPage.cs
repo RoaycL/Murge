@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Automation;
 using static Client.Views.LocalForms;
@@ -46,7 +47,7 @@ internal sealed partial class ProfilesPage : NativePage
         Grid.SetRow(footer, 2);
         Details.Pane = new Border
         {
-            Style = StyleFor("PanelCard"), Background = BrushFor("DesktopPopoverBrush"),
+            Style = StyleFor("PanelCard"),
             Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(18, 28, 18, 18), TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = sheet
         };
         PrepareDrawer(this, null, Details, close);
@@ -57,7 +58,7 @@ internal sealed partial class ProfilesPage : NativePage
             if (IsLoaded && _origin is { IsLoaded: true }) _origin.Focus(FocusState.Programmatic);
             _origin = null;
         };
-        var add = new MenuFlyout();
+        var add = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
         add.Items.Add(Option(L("订阅链接"), ImportUrl));
         add.Items.Add(Option(L("选择文件"), ImportFile));
         add.Items.Add(Option(L("编写 YAML"), () => DocumentEditor(default)));
@@ -172,7 +173,7 @@ internal sealed partial class ProfilesPage : NativePage
         string id = profile.Str("id"), name = profile.Str("name");
         var active = profile.Bool("active");
         var remote = source.Str("type") == "url";
-        var menu = new MenuFlyout();
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         var actions = menu.Items;
         var kind = Kind(profile);
         var updated = Updated(profile.Int("updatedAt"));

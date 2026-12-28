@@ -992,6 +992,8 @@ impl MihomoClient {
         }
         if source == "tray" {
             crate::winui::notify("tray-mode-changed");
+        } else {
+            crate::winui::notify("route-changed");
         }
         self.close_all_connections().await.map_err(|error| {
             let message = match crate::i18n::current() {
@@ -1075,6 +1077,9 @@ impl MihomoClient {
             .await
             .map(|_| Value::Null);
         crate::file_log::kernel_result("PUT /configs", &fields, started, &result);
+        if result.is_ok() {
+            crate::winui::notify("route-changed");
+        }
         result
     }
 
@@ -1798,6 +1803,9 @@ impl MihomoServices {
             None
         };
         client.select_proxy(group, name).await?;
+        if previous.as_deref() != Some(name) {
+            crate::winui::notify("route-changed");
+        }
         if let Some(profile_id) = active_profile_id {
             if let Err(error) = self.selections.set(&profile_id, group, name) {
                 crate::diag!(

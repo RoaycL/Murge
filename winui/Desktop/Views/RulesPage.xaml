@@ -55,7 +55,7 @@
                             AutomationProperties.Name="{lang:Local Text='更多规则操作'}" ToolTipService.ToolTip="{lang:Local Text='刷新、管理本地规则及规则集合'}">
                         <BitmapIcon UriSource="ms-appx:///Assets/Icons/Ellipsis.png" Width="16" Height="16" />
                         <Button.Flyout>
-                            <MenuFlyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
                                 <MenuFlyoutItem Text="{lang:Local Text='刷新规则'}" Click="RefreshRules" />
                                 <MenuFlyoutItem x:Name="LocalDetails" Text="{lang:Local Text='管理本地规则'}" Click="ManageLocal" />
                                 <MenuFlyoutItem x:Name="Providers" Text="{lang:Local Text='规则集合'}" Click="ManageProviders" />

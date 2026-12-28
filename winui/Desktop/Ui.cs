@@ -240,6 +240,9 @@ internal static class Ui
 
     internal static void ConfigureDrawer(SplitView drawer)
     {
+        var panel = (Border)drawer.Pane;
+        panel.Background = new DrawerBrush();
+        panel.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
         drawer.LightDismissOverlayMode = LightDismissOverlayMode.Off;
         drawer.Content = new DrawerShade();
         if (!Window.MotionEnabled || Smoke.Enabled)

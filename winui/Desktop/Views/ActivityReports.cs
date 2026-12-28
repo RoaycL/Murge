@@ -36,7 +36,6 @@ internal sealed partial class ActivityPage
 
     private void SetupReports()
     {
-        ConfigureDrawer(drawer);
         details.Content = report;
         var layout = new Grid
         {
@@ -46,11 +45,11 @@ internal sealed partial class ActivityPage
         Grid.SetRow(details, 1);
         drawer.Pane = new Border
         {
-            Style = StyleFor("PanelCard"), Background = Color("DesktopPopoverBrush"),
-            BorderBrush = Color("DividerStrokeColorDefaultBrush"), Padding = new Thickness(20, 28, 12, 20),
+            Style = StyleFor("PanelCard"), Padding = new Thickness(20, 28, 12, 20),
             Margin = new Thickness(0, 12, 12, 12),
             TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = layout
         };
+        ConfigureDrawer(drawer);
         drawer.PaneClosed += (_, _) => { if (!drawer.IsPaneOpen) DismissReport(); };
         Unloaded += (_, _) => DismissReport();
     }

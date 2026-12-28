@@ -108,4 +108,5 @@ services! {
     Arc<crate::network_detector::NetworkDetector>,
     Arc<crate::runtime_intent::RecoveryCoordinator>,
     Arc<Mutex<crate::winui::ConnectionHistory>>,
+    Arc<Mutex<crate::winui::ActivityRates>>,
 }

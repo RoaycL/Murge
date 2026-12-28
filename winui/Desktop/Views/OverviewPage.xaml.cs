@@ -30,7 +30,8 @@ public sealed partial class OverviewPage : Page, IRefreshPage
         };
         if (Core.IsStandalone)
         {
-            _runtime = new RuntimePanel(showSettings: true);
+            Monitor.Visibility = Visibility.Collapsed;
+            _runtime = new RuntimePanel(Monitor, RuntimeCommands);
             RuntimeArea.Children.Add(_runtime.View);
             RuntimeArea.Visibility = Visibility.Visible;
         }
@@ -79,8 +80,9 @@ public sealed partial class OverviewPage : Page, IRefreshPage
     }
 }
 
-internal sealed class RuntimePanel(bool showSettings = false)
+internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? host = null)
 {
+    private readonly ContentControl commandsHost = host ?? new();
     public StackPanel View { get; } = new() { Spacing = 16 };
     private int _request;
     public bool Busy { get; private set; }
@@ -128,8 +130,9 @@ internal sealed class RuntimePanel(bool showSettings = false)
         var toggle = new ToggleSwitch
         {
             IsOn = state.On, IsEnabled = state.Enabled, OnContent = "", OffContent = "",
-            Width = 40, MinWidth = 0, MinHeight = 40,
-            HorizontalAlignment = HorizontalAlignment.Right
+            Width = 40, MinWidth = 0, Height = 40, MinHeight = 40,
+            // The 20px track aligns with the title; the full 40px target remains clickable.
+            Margin = new Thickness(0, -10, 0, -10), HorizontalAlignment = HorizontalAlignment.Right
         };
         AutomationProperties.SetName(toggle, title);
         AutomationProperties.SetHelpText(toggle, $"{hint} {state.Status}");
@@ -148,8 +151,8 @@ internal sealed class RuntimePanel(bool showSettings = false)
         };
         var description = new StackPanel { Spacing = 4, Children =
         {
-            new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap }
+            new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), LineHeight = Ui.Scale(20), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), LineHeight = Ui.Scale(16), TextWrapping = TextWrapping.Wrap }
         }};
         FrameworkElement control = restore is null || state.Enabled ? toggle : restore;
         var header = Dashboard.Line(description, control);
@@ -164,7 +167,6 @@ internal sealed class RuntimePanel(bool showSettings = false)
         action.Margin = new Thickness(0, 0, -7, -5);
         AutomationProperties.SetName(action, LF($"打开{title}设置"));
         ToolTipService.SetToolTip(action, LF($"打开{title}设置"));
-        if (!showSettings) action.Visibility = Visibility.Collapsed;
 
         var dot = new Border
         {
@@ -177,16 +179,16 @@ internal sealed class RuntimePanel(bool showSettings = false)
         details.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         details.ColumnDefinitions.Add(new ColumnDefinition());
         details.Children.Add(dot);
-        var text = Label(state.Status);
-        text.FontSize = Ui.Scale(11);
-        if (!string.IsNullOrWhiteSpace(state.Detail)) ToolTipService.SetToolTip(text, state.Detail);
+        var text = new TextBlock { Text = state.Status, FontSize = Ui.Scale(11),
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        ToolTipService.SetToolTip(text, string.IsNullOrWhiteSpace(state.Detail) ? state.Status : $"{state.Status}\n{state.Detail}");
         Grid.SetColumn(text, 1);
         details.Children.Add(text);
         // After a failed restore the coordinator accepts both a fresh enable
         // and another restore. Keep both recovery paths available.
         var footer = Dashboard.Line(details, restore != null && state.Enabled ? Row(restore, action) : action);
         footer.MinHeight = 22;
-        var layout = new Grid { RowSpacing = 8 };
+        var layout = new Grid { RowSpacing = 6 };
         layout.RowDefinitions.Add(new RowDefinition());
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetRow(footer, 1);
@@ -199,11 +201,30 @@ internal sealed class RuntimePanel(bool showSettings = false)
         };
     }
 
-    private static StackPanel Section(string title, string brush, Border left, Border right)
+    private StackPanel Section(string title, string brush, Border left, Border right, bool management = false)
     {
         var heading = Dashboard.Heading(title, true);
         heading.Foreground = (Brush)Application.Current.Resources[brush];
-        return new StackPanel { Spacing = 12, Children = { heading, Dashboard.Pair(left, right, 575) } };
+        heading.FontSize = Ui.Scale(13);
+        var group = new StackPanel { Spacing = 12 };
+        if (management && monitor != null)
+        {
+            var button = new Button { Style = StyleFor("SubtleButtonStyle"), Content = AppIcons.Create("Ellipsis", 16),
+                MinHeight = 0, MinWidth = 0, Height = 26, Width = 32, Padding = new Thickness(0), Margin = new Thickness(0, -5, 0, -5) };
+            var name = L("内核服务与运行信息");
+            AutomationProperties.SetName(button, name);
+            ToolTipService.SetToolTip(button, name);
+            button.Click += (_, _) =>
+            {
+                monitor.Visibility = monitor.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                if (monitor.Visibility == Visibility.Visible)
+                    monitor.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+            };
+            group.Children.Add(Dashboard.Line(heading, button));
+        }
+        else group.Children.Add(heading);
+        group.Children.Add(Dashboard.Pair(left, right, 575));
+        return group;
     }
 
     private static async Task<Extras> ReadExtras(bool running, bool tunActive, bool tunSupported, bool unverified)
@@ -248,7 +269,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
         string status = !supported ? L("当前平台不支持网关模式") :
             !tunSupported ? L("当前平台不支持 TUN") :
             forwarding && error.Length > 0 ? LF($"网关状态异常 · {error}") :
-            !forwarding ? (tunActive ? L("未启用") : L("未启用 · 需同时开启 TUN 模式")) :
+            !forwarding ? L("未启用") :
             !hasTun ? L("已启用 · 等待 TUN 模式开启") :
             unverified ? L("TUN 已启用 · 连通性未确认") :
             service && forwarded.Count == 0 ? L("已启用 · 尚未检测到转发中的局域网网卡") :
@@ -259,7 +280,8 @@ internal sealed class RuntimePanel(bool showSettings = false)
             ? Unavailable(gateway)
             : new SwitchState(forwarding, supported && (tunSupported || forwarding), status,
                 supported && tunSupported && forwarding && hasTun && !unverified && gatewayHost.Length > 0 && error.Length == 0,
-                string.Join(Environment.NewLine, adapters.Prepend(error)).Trim());
+                string.Join(Environment.NewLine, adapters.Prepend(error)
+                    .Prepend(!tunActive && !forwarding ? L("未启用 · 需同时开启 TUN 模式") : "")).Trim());
         return new Extras(lan, route, Enhancement(data[3]), Enhancement(data[4]));
 
         static SwitchState Unavailable(JsonElement result) =>
@@ -337,7 +359,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
         var extra = _extras;
         // The forwarding service and network adapters change much less often
         // than traffic counters. A switch or kernel transition forces a re-read.
-        if (showSettings && (extra == null || snapshot != _snapshot || Environment.TickCount64 >= _nextRead))
+        if (extra == null || snapshot != _snapshot || Environment.TickCount64 >= _nextRead)
         {
             extra = await ReadExtras(running, tunOn, tunSupported, unverified);
             token.ThrowIfCancellationRequested();
@@ -398,34 +420,37 @@ internal sealed class RuntimePanel(bool showSettings = false)
             ShowMode(mode);
             body.Children.Add(Dashboard.Line(Dashboard.Heading(L("出站模式")), _modes));
         }
+        bool showRecovery = !running || monitor == null;
         foreach (var message in new[] { _installStatus, kernel.Str("lastError"), proxy.Str("conflictDetail", proxy.Str("errorMessage")),
                                       tun.Str("conflictDetail", tun.Str("errorMessage")) })
         {
-            if (!string.IsNullOrWhiteSpace(message))
-                body.Children.Add(Label(message == "TUN_DATA_PLANE_UNCONFIRMED" ? L("TUN 已开启，尚未确认网络可用。") : message));
+            if (string.IsNullOrWhiteSpace(message)) continue;
+            showRecovery = true;
+            body.Children.Add(Label(message == "TUN_DATA_PLANE_UNCONFIRMED" ? L("TUN 已开启，尚未确认网络可用。") : message));
         }
         View.Children.Clear();
-        var management = new StackPanel { Spacing = showSettings ? 24 : 12 };
-        if (extra != null)
-        {
-            management.Children.Add(Section(L("网络管理"), "SectionBrush", proxyCard, tunCard));
-            management.Children.Add(Section(L("局域网设备接管"), "UploadBrush",
-                SwitchCard(L("HTTP 与 SOCKS5 代理"), L("允许局域网内的其他设备把本机用作标准的 HTTP 与 SOCKS5 代理服务器。"),
-                    extra.Lan, "/kernel-settings", () => Execute("core-settings:set",
-                        extra.Lan.On ? null : L("将向局域网内的其他设备开放代理端口，请仅在可信网络中启用。"), !extra.Lan.On)),
-                SwitchCard(L("网关模式"), L("把其他设备的网关指向本机，由 TUN 接管它们的全部流量。"),
-                    extra.Gateway, "/network", () => Execute("lan-gateway:set-enabled",
-                        extra.Gateway.On ? null : L("将为本机局域网和 TUN 网卡启用 IPv4 转发，可能需要管理员权限。请确认你有权管理此网络。"),
-                        !extra.Gateway.On))));
-            management.Children.Add(Section(L("覆写"), "AccentFillColorDefaultBrush",
-                SwitchCard(L("嗅探覆写"), L("域名嗅探、端口与跳过/强制域名规则。"), extra.Sniffer, "/dns-sniffer",
-                    () => Execute("sniffer:set", null, !extra.Sniffer.On)),
-                SwitchCard(L("DNS 覆写"), L("Fake-IP、解析服务器与分流策略。"), extra.Dns, "/dns-sniffer",
-                    () => Execute("dns:set", null, !extra.Dns.On))));
-        }
-        else management.Children.Add(Dashboard.Pair(proxyCard, tunCard, 540));
+        var management = new StackPanel { Spacing = 24 };
+        // Keep recovery immediately accessible on failure. During normal operation the
+        // three switch groups stand alone, with diagnostics available from the header.
+        commandsHost.Content = null;
+        commandsHost.Visibility = showRecovery ? Visibility.Collapsed : Visibility.Visible;
+        if (showRecovery) management.Children.Add(Card("", body));
+        else commandsHost.Content = Card("", body);
+        management.Children.Add(Section(L("网络管理"), "SectionBrush", proxyCard, tunCard, management: true));
+        management.Children.Add(Section(L("局域网设备接管"), "UploadBrush",
+            SwitchCard(L("HTTP 与 SOCKS5 代理"), L("允许局域网内的其他设备把本机用作标准的 HTTP 与 SOCKS5 代理服务器。"),
+                extra.Lan, "/kernel-settings", () => Execute("core-settings:set",
+                    extra.Lan.On ? null : L("将向局域网内的其他设备开放代理端口，请仅在可信网络中启用。"), !extra.Lan.On)),
+            SwitchCard(L("网关模式"), L("把其他设备的网关指向本机，由 TUN 接管它们的全部流量。"),
+                extra.Gateway, "/network", () => Execute("lan-gateway:set-enabled",
+                    extra.Gateway.On ? null : L("将为本机局域网和 TUN 网卡启用 IPv4 转发，可能需要管理员权限。请确认你有权管理此网络。"),
+                    !extra.Gateway.On))));
+        management.Children.Add(Section(L("覆写"), "AccentFillColorDefaultBrush",
+            SwitchCard(L("嗅探覆写"), L("域名嗅探、端口与跳过/强制域名规则。"), extra.Sniffer, "/dns-sniffer",
+                () => Execute("sniffer:set", null, !extra.Sniffer.On)),
+            SwitchCard(L("DNS 覆写"), L("Fake-IP、解析服务器与分流策略。"), extra.Dns, "/dns-sniffer",
+                () => Execute("dns:set", null, !extra.Dns.On))));
         _extras = extra;
-        management.Children.Add(Card("", body));
         _controls.Content = management;
         View.Children.Add(_controls);
         _snapshot = snapshot;
@@ -437,7 +462,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
         if (Busy || !View.IsLoaded) return;
         Busy = true;
         ++_request;
-        _controls.IsEnabled = false;
+        _controls.IsEnabled = commandsHost.IsEnabled = false;
         var waiting = Label(L("正在处理，请稍候…"), true);
         View.Children.Add(waiting);
         try
@@ -484,7 +509,7 @@ internal sealed class RuntimePanel(bool showSettings = false)
             catch (Exception error) { if (View.IsLoaded) Ui.Window.Report(error); }
             finally
             {
-                _controls.IsEnabled = true;
+                _controls.IsEnabled = commandsHost.IsEnabled = true;
                 Busy = false;
             }
         }

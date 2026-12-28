@@ -7,9 +7,10 @@ namespace Client.Views;
 
 internal sealed partial class ActivityPage
 {
-    // Reports have their own refresh buttons. The live traffic timer never runs a probe or reloads history.
+    // The live timer never rebuilds open reports or changes their scroll position.
     private readonly StackPanel report = new() { Visibility = Visibility.Collapsed };
     private int reportId;
+    private Panel? countersPanel;
 
     // The recorder integrates rates over fractional seconds. Even large totals can have fractional bytes.
     private static long RecordedBytes(JsonElement row, string key)
@@ -21,13 +22,84 @@ internal sealed partial class ActivityPage
         return (long)decimal.Round(bytes, MidpointRounding.AwayFromZero);
     }
 
-    private Button CollapseReport() => Dashboard.Quiet(L("收起"), () =>
+    private readonly SplitView drawer = new()
     {
-        reportId++;
-        report.Visibility = Visibility.Collapsed;
+        DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
+        OpenPaneLength = 384, PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+    };
+    private readonly ScrollViewer details = new() { HorizontalScrollMode = ScrollMode.Disabled,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+
+    private void SetupReports()
+    {
+        drawer.Content = new Grid
+        {
+            IsHitTestVisible = false, Children = {
+                new Border { Background = Color("DrawerBackdrop"), Opacity = 0.55 },
+                new Border { Background = Ink(10, 13, 19, 107) } }
+        };
+        if (!Ui.Window.MotionEnabled || Smoke.Enabled)
+        {
+            drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
+            drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
+            drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
+        }
+        details.Content = report;
+        drawer.Pane = new Border { Style = StyleFor("PanelCard"), CornerRadius = new CornerRadius(19),
+            Background = Color("DesktopPopoverBrush"), Padding = new Thickness(18, 20, 10, 20),
+            Margin = new Thickness(0, 12, 12, 12), Child = details };
+        drawer.SizeChanged += (_, args) => drawer.OpenPaneLength = Math.Clamp(args.NewSize.Width - 28, 0, 404);
+        drawer.PaneClosed += (_, _) => { if (!drawer.IsPaneOpen) DismissReport(); };
+        drawer.KeyDown += (_, e) =>
+        {
+            if (e.Key != Windows.System.VirtualKey.Escape) return;
+            e.Handled = true;
+            drawer.IsPaneOpen = false;
+        };
+        Unloaded += (_, _) => DismissReport();
+    }
+
+    private void DismissReport()
+    {
+        ++reportId;
+        drawer.IsPaneOpen = false;
+        if (Ui.Window.Overlays.Children.Contains(drawer)) Ui.Window.Overlays.Children.Remove(drawer);
         report.Children.Clear();
+    }
+
+    private void OpenReport(string title, params UIElement[] controls)
+    {
+        var close = Dashboard.Quiet(L("收起"), () =>
+        {
+            drawer.IsPaneOpen = false;
+            return Task.CompletedTask;
+        }, "\uE711");
+        var heading = Dashboard.Heading(title, true);
+        heading.FontSize = Ui.Scale(18);
+        report.Children.Clear();
+        report.Visibility = Visibility.Visible;
+        report.Spacing = 14;
+        report.Padding = new Thickness(0, 0, 8, 0);
+        close.Loaded += (_, _) => close.Focus(FocusState.Programmatic);
+        report.Children.Add(Dashboard.Line(heading, close));
+        foreach (var control in controls) report.Children.Add(control);
+        if (!Ui.Window.Overlays.Children.Contains(drawer)) Ui.Window.Overlays.Children.Add(drawer);
+        drawer.IsPaneOpen = true;
+        details.ChangeView(null, 0, null, true);
+    }
+
+    private Task ShowTools()
+    {
+        var tools = cards["tools"].View;
+        if (order.Contains("tools"))
+            tools.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+        else
+        {
+            ++reportId;
+            OpenReport(L("网络检测"), tools);
+        }
         return Task.CompletedTask;
-    }, "\uE711");
+    }
 
     private async Task ShowUsage()
     {
@@ -115,19 +187,16 @@ internal sealed partial class ActivityPage
             finally { busy = false; window.IsEnabled = metric.IsEnabled = true; }
         }
 
-        report.Children.Clear();
-        report.Children.Add(Card("", Dashboard.Line(Dashboard.Heading(L("流量历史"), true), CollapseReport()),
-            Row(window, metric, ActionButton(L("查询"), () => Load(false), true)),
-            output, Dashboard.Quiet(L("清空全部历史"), () => Load(true))));
-        report.Visibility = Visibility.Visible;
-        report.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+        OpenReport(L("流量历史"), Row(window, metric, ActionButton(L("查询"), () => Load(false), true)),
+            output, Dashboard.Quiet(L("清空全部历史"), () => Load(true)));
         await Load(false);
     }
 
-    private static StackPanel CalendarUsage(JsonElement hourly, DateTime today, DateTime month)
+    private static StackPanel CalendarUsage(JsonElement hourly, DateTime today, DateTime month, int selected = 0, Action<int>? changed = null)
     {
         const long hour = 3_600_000;
         var period = LocalForms.Choice(L("用量分布"), new[] { L("最近 24 小时"), L("今天"), L("本月"), L("上月") });
+        period.SelectedIndex = selected;
         var chart = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var split = Label("", true);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -178,7 +247,7 @@ internal sealed partial class ActivityPage
         }
         period.SelectionChanged += (_, _) =>
         {
-            try { Render(); }
+            try { changed?.Invoke(period.SelectedIndex); Render(); }
             catch (Exception error)
             {
                 split.Text = "";
@@ -218,8 +287,6 @@ internal sealed partial class ActivityPage
     private async Task ShowNetwork()
     {
         var current = ++reportId;
-        report.Children.Clear();
-        report.Visibility = Visibility.Collapsed;
         var providers = (await Call("network-metadata:get-providers")).Rows().ToArray();
         var state = await Call("network-metadata:get-state");
         if (!IsLoaded || current != reportId) return;
@@ -272,7 +339,11 @@ internal sealed partial class ActivityPage
                     if (!IsLoaded || current != reportId) return;
                     results = [fetch ? await Call("network-metadata:resolve", true) : selected];
                 }
-                if (IsLoaded && current == reportId) Display();
+                if (IsLoaded && current == reportId)
+                {
+                    Display();
+                    if (!all && fetch) RememberIp(results[0]);
+                }
             }
             catch { output.Text = L("操作失败，请重试。"); throw; }
             finally { picker.IsEnabled = reveal.IsEnabled = true; }
@@ -282,11 +353,28 @@ internal sealed partial class ActivityPage
         reveal.Unchecked += (_, _) => Display();
         Describe();
         Display();
-        report.Children.Add(Card("", Dashboard.Line(Dashboard.Heading(L("网络信息"), true), CollapseReport()),
+        var delay = Label("", true);
+        void UpdateLatency()
+        {
+            delay.Text = $"{L("路由")} {gateway.Text}   ·   DNS {dnsDelay.Text}\n{node.Text} {proxyDelay.Text}   ·   {L("直连延迟")} {directLatency.Text}";
+        }
+        async Task Measure()
+        {
+            await RefreshLatency();
+            if (latencyInFlight != null) await latencyInFlight;
+            if (IsLoaded && current == reportId) UpdateLatency();
+        }
+        UpdateLatency();
+        OpenReport(L("网络信息"), Dashboard.Line(Dashboard.Heading(L("网络延迟")), Outline(L("重新测速"), Measure)), delay,
             Label(L("仅在手动查询时访问服务商。结果对应查询时的网络和出口。"), true),
             Row(picker, Dashboard.Quiet(L("选择服务"), () => Resolve(false, false)),
                 ActionButton(L("选择并查询"), () => Resolve(false, true), true), ActionButton(L("查询全部"), () => Resolve(true, true))),
-            summary, output, reveal));
-        report.Visibility = Visibility.Visible;
+            summary, output, reveal, countersPanel ??= Row(directCount, memory, upRate.Total, downRate.Total));
+        if (latencyInFlight != null)
+        {
+            try { await latencyInFlight; }
+            catch { /* The latency control already reports probe failures. */ }
+            if (IsLoaded && current == reportId) UpdateLatency();
+        }
     }
 }

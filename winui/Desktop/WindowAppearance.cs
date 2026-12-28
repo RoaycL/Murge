@@ -206,13 +206,16 @@ public sealed partial class MainWindow
         Paint("CardStrokeColorDefaultBrush", contrast ? ink : glass ? Tone(0xE6FFFFFF, 0x0FFFFFFF) : Tone(0xD1FFFFFF, 0x0DFFFFFF));
         Paint("DividerStrokeColorDefaultBrush", contrast ? ink : Tone(0x33828892, 0x29BEC4CE));
         Paint("TextFillColorPrimaryBrush", contrast ? ink : Tone(0xFF191A1D, 0xFFF1F3F6));
-        Paint("TextFillColorSecondaryBrush", contrast ? ink : Tone(0xFF68717E, 0xFF9CA3AE));
+        Paint("TextFillColorSecondaryBrush", contrast ? ink : Tone(0xFF858B95, 0xFF9CA3AE));
         Paint("SectionBrush", contrast ? ink : Argb(0xFFC32BBF));
         Paint("UploadBrush", contrast ? ink : Argb(0xFF6652ED));
         Paint("DownloadBrush", contrast ? accent : Argb(0xFF19BDD6));
         Paint("NavigationViewItemBackgroundSelected", contrast ? accent : Tone(0xC2D7DCE4, 0xB8444954));
         Paint("NavigationViewItemForegroundSelected", contrast ? onAccent : ink);
         Paint("NavigationViewSelectionIndicatorForeground", contrast ? onAccent : Colors.Transparent);
+        Paint("ProfileGreen", contrast ? ink : Argb(0xFF31C95A));
+        Paint("SwitchTrackOff", contrast ? ink : Tone(0xFFD6D9DE, 0xFF474952));
+        Paint("SwitchKnobBrush", contrast ? paper : Colors.White);
         Paint("ButtonBackground", contrast ? paper : Argb(0x207F7F7F));
         Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
         Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));
@@ -229,7 +232,7 @@ public sealed partial class MainWindow
         Paint("TextOnAccentFillColorPrimaryBrush", onAccent);
         Paint("AccentTextFillColorPrimaryBrush", contrast ? ink :
             _customAccent is { } custom && (dark ? Luminance(custom) >= .32 : Luminance(custom) <= .14)
-                ? custom : Tone(0xFF1164B9, 0xFF71B8FF));
+                ? custom : Tone(0xFF1587F8, 0xFF71B8FF));
         var popover = (AcrylicBrush)Application.Current.Resources["DesktopPopoverBrush"];
         popover.TintColor = popover.FallbackColor = contrast ? paper : Tone(0xFFFBFBFC, 0xFF292C34);
         popover.AlwaysUseFallback = !translucent;

@@ -6,7 +6,8 @@ internal sealed record Overview(string Version, string Mode, int MixedPort, int 
     bool Tun, int Connections, long Upload, long Download, long Memory);
 
 internal sealed record ConnectionRow(string Id, string Host, string Address, string Process,
-    string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "");
+    string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "", string[]? Hops = null);
+internal sealed record ConnectionSnapshot(ConnectionRow[] Rows, long Upload, long Download);
 
 public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits, bool Disabled = false);
 public sealed record PolicyGroup(string Name, string Type, string Current, string[] Members, string Icon = "", string Fixed = "")
@@ -73,6 +74,9 @@ internal static class Core
     public static string ProductName() => Call<string>(new { op = "brand" });
     public static Task<Overview> OverviewAsync(CancellationToken token) =>
         RunAsync<Overview>(new { op = "overview" }, token);
+    public static Task<ConnectionSnapshot> ConnectionSnapshotAsync(CancellationToken token) =>
+        RunAsync<ConnectionSnapshot>(new { op = "connectionSnapshot" }, token);
+
     public static Task<ConnectionRow[]> ConnectionsAsync(CancellationToken token) =>
         RunAsync<ConnectionRow[]>(new { op = "connections" }, token);
     public static Task<RuleRow[]> RulesAsync(CancellationToken token) =>

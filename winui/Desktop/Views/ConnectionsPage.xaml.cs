@@ -29,19 +29,35 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private CancellationTokenSource? _closing;
     private int _revision;
     private bool _history;
-    private int _sort;
+    private int _sort = 1;
+    private ConnectionSnapshot? _live;
+    private readonly TextBlock _totals = new() { Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(12) };
+    private readonly Button _topology;
 
     public ConnectionsPage()
     {
         InitializeComponent();
         Dismiss.Content = AppIcons.Create("PanelRightClose", 18);
+        _topology = ActionButton(L("路由拓扑"), OpenTopology);
+        _topology.IsEnabled = false;
+        _topology.Padding = new Thickness(10, 2, 10, 2);
+        _topology.MinHeight = 28;
+        _topology.Background = null;
+        _topology.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+        _topology.Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 5,
+            Children = { AppIcons.Create("Network", 14), new TextBlock { Text = L("路由拓扑"), FontSize = Ui.Scale(11) } }
+        };
+        var header = Row(_topology, _totals);
+        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(header);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
         ConnectionList.ItemContainerTransitions = new TransitionCollection();
         _processIcon = new(ProcessIcon);
         ConnectionList.ItemsSource = _visible;
         Filter.TextChanged += (_, _) => ApplyFilter();
         Order.ItemsSource = new[] { L("默认顺序"), L("开始时间"), L("流量最多"), L("进程名称"), L("目标地址") };
-        Order.SelectedIndex = 0;
+        Order.SelectedIndex = _sort;
         Order.SelectionChanged += (_, _) => { _sort = Order.SelectedIndex; ApplyFilter(); };
         Mode.SelectedItem = Active;
         SetTabColors();
@@ -75,16 +91,75 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             SaveRuleButton = null;
             ++_selection;
             var selected = Details.DataContext as ConnectionItem;
+            bool topology = TopologyScroll.Visibility == Visibility.Visible;
+            TopologyPanel.Children.Clear();
+            TopologyScroll.Visibility = Visibility.Collapsed;
+            DetailScroll.Visibility = Visibility.Visible;
             ConnectionList.SelectedItem = null;
             Details.DataContext = null;
             AddRule.Content = null;
             _processIcon.Clear();
             if (!IsLoaded) return;
-            if (selected != null && ConnectionList.ContainerFromItem(selected) is ListViewItem row)
+            if (topology) _topology.Focus(FocusState.Programmatic);
+            else if (selected != null && ConnectionList.ContainerFromItem(selected) is ListViewItem row)
                 row.Focus(FocusState.Programmatic);
             else if (_visible.Count > 0) ConnectionList.Focus(FocusState.Programmatic);
             else Filter.Focus(FocusState.Programmatic);
         };
+    }
+
+    private Task OpenTopology()
+    {
+        if (_live == null) return Task.CompletedTask;
+        SheetTitle.Text = L("路由拓扑");
+        SheetSubtitle.Visibility = DetailScroll.Visibility = Visibility.Collapsed;
+        Drawer.Visibility = TopologyScroll.Visibility = Visibility.Visible;
+        RenderTopology(_live.Rows);
+        TopologyScroll.ChangeView(null, 0, null, true);
+        Drawer.IsPaneOpen = true;
+        return Task.CompletedTask;
+    }
+
+    // Like the connection list, this is derived from one controller snapshot.
+    // Use raw hops: a policy name may itself contain the displayed arrow.
+    private void RenderTopology(ConnectionRow[] rows)
+    {
+        var children = TopologyPanel.Children;
+        children.Clear();
+        if (rows.Length == 0) { children.Add(Label(L("暂无活动连接"), true)); return; }
+        int direct = 0, unknown = 0;
+        var nodes = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            if (row.Hops is not { Length: > 0 } hops) { ++unknown; continue; }
+            if (hops.Contains("DIRECT")) ++direct;
+            foreach (var hop in hops) nodes[hop] = nodes.GetValueOrDefault(hop) + row.Upload + row.Download;
+        }
+        children.Add(Label(LF($"代理 {rows.Length - direct - unknown} · 直连 {direct} · 链路未知 {unknown}"), true));
+        var paths = rows.GroupBy(c => string.Join("\0", c.Hops ?? []))
+            .Select(g => (Row: g.First(), Bytes: g.Sum(c => c.Upload + c.Download), Count: g.Count()))
+            .OrderByDescending(p => p.Bytes).Take(6);
+        var routes = Stack();
+        foreach (var path in paths)
+        {
+            var name = Label(path.Row.Chain.Length == 0 ? L("链路未知") : path.Row.Chain);
+            name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            var meta = Label(LF($"{path.Count} 个连接 · {Format.Bytes(path.Bytes)}"), true);
+            meta.FontSize = Ui.Scale(11);
+            routes.Children.Add(new StackPanel { Spacing = 2, Children = { name, meta } });
+        }
+        children.Add(Card(L("主要链路"), routes));
+        if (nodes.Count == 0) return;
+        var rankings = Stack();
+        var maximum = Math.Max(1, nodes.Values.Max());
+        foreach (var (name, bytes) in nodes.OrderByDescending(pair => pair.Value).Take(8))
+        {
+            var caption = Label($"{name}   ·   {Format.Bytes(bytes)}");
+            caption.FontSize = Ui.Scale(12);
+            var bar = new ProgressBar { Minimum = 0, Maximum = maximum, Value = bytes };
+            rankings.Children.Add(new StackPanel { Spacing = 3, Children = { caption, bar } });
+        }
+        children.Add(Card(L("节点流量"), rankings));
     }
 
     private void SetTabColors()
@@ -313,14 +388,28 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         {
             if (revision != _revision) return;
             bool history = _history;
+            ConnectionSnapshot? live = null;
             async Task<ConnectionRow[]?> Read(bool closed)
             {
                 if (closed && !Core.IsStandalone) return null;
-                try { return closed ? await Core.ClosedConnectionsAsync(token) : await Core.ConnectionsAsync(token); }
+                try
+                {
+                    if (closed) return await Core.ClosedConnectionsAsync(token);
+                    live = await Core.ConnectionSnapshotAsync(token);
+                    return live.Rows;
+                }
                 catch (CoreException) when (closed != history) { return null; }
             }
             var snapshots = await Task.WhenAll(Read(false), Read(true));
             if (token.IsCancellationRequested || revision != _revision) return;
+            _live = live;
+            _topology.IsEnabled = live != null;
+            _totals.Text = live == null ? "—" : $"↑ {Format.Bytes(live.Upload)}    ↓ {Format.Bytes(live.Download)}";
+            if (Drawer.IsPaneOpen && TopologyScroll.Visibility == Visibility.Visible)
+            {
+                if (live != null) RenderTopology(live.Rows);
+                else Drawer.IsPaneOpen = false;
+            }
             _rows = snapshots[history ? 1 : 0]!;
             Active.Text = LF($"活动中   {snapshots[0]?.Length.ToString("N0") ?? "—"}");
             Closed.Text = LF($"已关闭   {snapshots[1]?.Length.ToString("N0") ?? "—"}");
@@ -364,11 +453,19 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 if (next.Remove(item.Id, out var row)) item.Update(row);
                 else _visible.RemoveAt(i);
             }
-            foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history) { CanClose = _closing == null });
-            if (order != null)
+            if (order == null)
+                foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history) { CanClose = _closing == null });
+            else
             {
                 for (int index = 0; index < order.Length; index++)
                 {
+                    // Insert new items in final order. Appending and then
+                    // searching/moving each row is quadratic on first load.
+                    if (next.ContainsKey(order[index].Id))
+                    {
+                        _visible.Insert(index, new ConnectionItem(order[index], _history) { CanClose = _closing == null });
+                        continue;
+                    }
                     if (_visible[index].Id == order[index].Id) continue;
                     int position = index + 1;
                     while (position < _visible.Count && _visible[position].Id != order[index].Id) position++;
@@ -404,6 +501,9 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         foreach (var previous in args.RemovedItems.OfType<ConnectionItem>()) previous.SetSelected(false);
         foreach (var current in args.AddedItems.OfType<ConnectionItem>()) current.SetSelected(true);
         if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
+        SheetTitle.Text = L("连接详情");
+        SheetSubtitle.Visibility = DetailScroll.Visibility = Visibility.Visible;
+        TopologyScroll.Visibility = Visibility.Collapsed;
         Details.DataContext = item;
         Drawer.Visibility = Visibility.Visible;
         Drawer.IsPaneOpen = true;
@@ -579,7 +679,8 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
 
     internal void Update(ConnectionRow row)
     {
-        if (_row == row)
+        // Hops are allocated anew on each read. The list only displays Chain.
+        if (_row == row || (_row.Hops != row.Hops && (_row with { Hops = row.Hops }) == row))
         {
             if (!IsClosed) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Elapsed)));
             return;

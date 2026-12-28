@@ -10,23 +10,54 @@ internal sealed partial class ProfilesPage : NativePage
 {
     private readonly TextBox search = new() { PlaceholderText = L("搜索配置"), Width = 150, CornerRadius = new CornerRadius(15) };
     private Action? _render;
+    internal SplitView Details { get; } = new()
+    {
+        DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
+        OpenPaneLength = 384, Visibility = Visibility.Collapsed,
+        PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+    };
+    private readonly StackPanel contents = new() { Spacing = 14 };
+    private readonly TextBlock drawerTitle = Dashboard.Heading("");
+    private readonly ScrollViewer drawerScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
     public ProfilesPage()
     {
+        var close = Dashboard.Quiet(L("关闭"), () => { Details.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
+        close.Content = AppIcons.Create("PanelRightClose", 18);
+        drawerTitle.FontSize = Ui.Scale(20);
+        drawerScroll.Content = contents;
+        var sheet = new Grid
+        {
+            RowSpacing = 14, RowDefinitions = { new() { Height = GridLength.Auto }, new() },
+            Children = { Dashboard.Line(drawerTitle, close), drawerScroll }
+        };
+        Grid.SetRow(drawerScroll, 1);
+        Details.Pane = new Border
+        {
+            Style = StyleFor("PanelCard"), Background = BrushFor("DesktopPopoverBrush"),
+            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(18), Child = sheet
+        };
+        PrepareDrawer(this, null, Details, close);
+        Details.PaneClosed += (_, _) =>
+        {
+            if (!Details.IsPaneOpen) Details.Visibility = Visibility.Collapsed;
+        };
         var add = new MenuFlyout();
         add.Items.Add(Option(L("订阅链接"), ImportUrl));
         add.Items.Add(Option(L("选择文件"), ImportFile));
         add.Items.Add(Option(L("编写 YAML"), () => DocumentEditor(default)));
+        add.Items.Add(new MenuFlyoutSeparator());
+        add.Items.Add(Option("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }));
         var import = new Button
         {
             Content = Row(AppIcons.Create("FilePlus2", 16), new TextBlock { Text = L("添加配置") }),
-            Style = StyleFor("AccentButtonStyle"), Flyout = add
+            Style = StyleFor("AccentButtonStyle"), Flyout = add, MinHeight = 30, Padding = new Thickness(12, 3, 12, 3)
         };
         AutomationProperties.SetName(import, L("添加配置"));
-        AutomationProperties.SetName(search, L("搜索配置"));
+        EnableSearch(this, search, L("搜索配置"));
         search.TextChanged += (_, _) => _render?.Invoke();
-        var toolbar = Row(search, Dashboard.Quiet("Sub-Store", () => { Ui.Navigate("/substore"); return Task.CompletedTask; }), import);
-        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(toolbar, keepRefresh: true);
+        var toolbar = Row(search, import);
+        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(toolbar);
     }
 
     protected override async Task LoadAsync(CancellationToken token)
@@ -35,6 +66,7 @@ internal sealed partial class ProfilesPage : NativePage
         var local = await Call("local:get-state");
         token.ThrowIfCancellationRequested();
         var airports = Strings(local.Get("settings").Get("airports")).ToHashSet();
+        Details.IsPaneOpen = false;
         Body.Children.Clear();
         var ordered = profiles.Rows().OrderByDescending(p => p.Bool("active")).ThenBy(p => p.Int("createdAt")).ToArray();
         var panel = new StackPanel { Spacing = 14 };
@@ -96,6 +128,20 @@ internal sealed partial class ProfilesPage : NativePage
         return (relative, timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    private static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
+
+    private static Brush ProfileColor(string id)
+    {
+        // Same unsigned UTF-16 hash as the original profile picker.
+        uint hash = 0;
+        foreach (char c in id) hash = unchecked(hash * 31 + c);
+        return BrushFor((hash % 5) switch
+        {
+            0 => "AccentFillColorDefaultBrush", 1 => "SectionBrush", 2 => "ProfileGreen",
+            3 => "DownloadBrush", _ => "UploadBrush"
+        });
+    }
+
     private Border ProfileActions(JsonElement profile, bool airport)
     {
         var source = profile.Get("source");
@@ -106,7 +152,38 @@ internal sealed partial class ProfilesPage : NativePage
         var kind = Kind(profile);
         var updated = Updated(profile.Int("updatedAt"));
         var details = LF($"更新时间  {updated.Local}\n文件大小  {Format.Bytes(profile.Int("size"))}");
-        actions.Add(Option(L("配置详情"), () => Notice(L("配置详情"), $"{name} · {kind.Description}\n{details}")));
+        Task Activate() => Mutate("profiles:activate", id);
+        Task ShowDetails()
+        {
+            drawerTitle.Text = name;
+            contents.Children.Clear();
+            contents.Children.Add(Label($"{kind.Description} · {updated.Relative}", true));
+            contents.Children.Add(Label(details));
+            if (active) contents.Children.Add(Badge(L("使用中"), BrushFor("UploadBrush")));
+            if (airport) contents.Children.Add(Badge(L("机场")));
+            var usage = source.Get("usage");
+            if (usage.ValueKind == JsonValueKind.Object)
+            {
+                var used = usage.Int("download") + usage.Int("upload");
+                var total = usage.Int("total");
+                if (total > 0) contents.Children.Add(new ProgressBar { Maximum = total, Value = Math.Min(used, total) });
+                contents.Children.Add(Label(total > 0 ? LF($"已用 {Format.Bytes(used)} / {Format.Bytes(total)}")
+                    : LF($"已用 {Format.Bytes(used)}，总量未知"), true));
+            }
+            var expires = source.Int("expire");
+            if (expires > 0) contents.Children.Add(Label(LF($"到期时间 {(expires <= 253402300799 ? Time(expires * 1000) : "—")}"), true));
+            var commands = Row();
+            if (!active) commands.Children.Add(ActionButton(L("使用此配置"), Activate, true));
+            commands.Children.Add(ActionButton(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
+            commands.Children.Add(new Button { Content = L("更多"), Flyout = menu, Style = StyleFor("SecondaryAction") });
+            contents.Children.Add(commands);
+            Details.Visibility = Visibility.Visible;
+            Details.IsPaneOpen = true;
+            drawerScroll.ChangeView(null, 0, null, true);
+            return Task.CompletedTask;
+        }
+        if (!active) actions.Add(Option(L("使用此配置"), Activate));
+        actions.Add(Option(L("配置详情"), ShowDetails));
         if (source.Str("type") == "url") actions.Add(Option(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
         if (active) actions.Add(Option(L("模式与端口"), () => EditScalars(id, name)));
         actions.Add(Option(L("重命名"), async () =>
@@ -173,7 +250,6 @@ internal sealed partial class ProfilesPage : NativePage
         AutomationProperties.SetName(primary, help);
         ToolTipService.SetToolTip(primary, help);
         primary.Content = AppIcons.Create(remote ? "RotateCw" : "Pencil", 15);
-        static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
         foreach (var button in new[] { primary, more })
         {
             button.Width = button.Height = button.MinWidth = button.MinHeight = 26;
@@ -184,7 +260,7 @@ internal sealed partial class ProfilesPage : NativePage
         }
         var title = Dashboard.Heading(name);
         title.FontSize = Ui.Scale(14);
-        title.Foreground = BrushFor("SectionBrush");
+        title.Foreground = ProfileColor(id);
         title.TextWrapping = TextWrapping.NoWrap;
         title.MaxLines = 1;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -201,21 +277,20 @@ internal sealed partial class ProfilesPage : NativePage
         footer.ColumnSpacing = 6;
         var info = Stack(header, footer);
         info.Spacing = 14;
-        var usage = source.Get("usage");
-        if (usage.ValueKind == JsonValueKind.Object)
+        title.IsHitTestVisible = footer.IsHitTestVisible = false;
+        var open = Dashboard.Quiet(L("配置详情"), ShowDetails);
+        open.Content = null;
+        open.HorizontalAlignment = HorizontalAlignment.Stretch;
+        open.VerticalAlignment = VerticalAlignment.Stretch;
+        open.CornerRadius = new CornerRadius(18);
+        AutomationProperties.SetName(open, $"{name} · {kind.Description} · {updated.Relative}");
+        ToolTipService.SetToolTip(open, $"{name} · {kind.Description}\n{details}");
+        info.Margin = new Thickness(14);
+        var card = new Border
         {
-            var used = usage.Int("download") + usage.Int("upload");
-            var total = usage.Int("total");
-            if (total > 0) info.Children.Add(new ProgressBar { Maximum = total, Value = Math.Min(used, total) });
-            info.Children.Add(Label(total > 0 ? LF($"已用 {Format.Bytes(used)} / {Format.Bytes(total)}")
-                : LF($"已用 {Format.Bytes(used)}，总量未知"), true));
-        }
-        var expires = source.Int("expire");
-        if (expires > 0) info.Children.Add(Label(LF($"到期时间 {(expires <= 253402300799 ? Time(expires * 1000) : "—")}"), true));
-        if (!active) info.Children.Add(ActionButton(L("使用此配置"), () => Mutate("profiles:activate", id), true));
-        var card = Card("", info);
-        card.CornerRadius = new CornerRadius(19);
-        card.Padding = new Thickness(14);
+            Style = StyleFor("PanelCard"), Padding = new Thickness(0),
+            Child = new Grid { Children = { open, info } }
+        };
         if (active) card.BorderBrush = selection;
         return card;
     }

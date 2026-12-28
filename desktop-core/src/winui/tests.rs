@@ -11,6 +11,34 @@ fn settings(server: &MockServer) -> Settings {
 }
 
 #[tokio::test]
+async fn snapshot_uses_controller_totals_and_preserves_hop_boundaries() {
+    let server = MockServer::start("fixture", |method, path, _| match (method, path) {
+        ("GET", "/connections") => (
+            200,
+            json!({
+                "uploadTotal": 5_000_000_000_i64, "downloadTotal": 401, "memory": 300,
+                "connections": [{"id":"a", "upload":2, "download":3,
+                    "metadata":{"host":"example.test"}, "chains":["A → B", "Group"]}]
+            })
+            .to_string(),
+        ),
+        _ => (404, String::new()),
+    });
+    let snapshot = execute(Request::ConnectionSnapshot {}, settings(&server))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["upload"], 5_000_000_000_i64);
+    assert_eq!(snapshot["download"], 401);
+    assert_eq!(snapshot["rows"][0]["hops"], json!(["Group", "A → B"]));
+    assert_eq!(
+        snapshot["rows"],
+        execute(Request::Connections {}, settings(&server))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn select_requires_a_visible_selector_and_confirmed_member() {
     for (kind, hidden, after, expected) in [
         ("Selector", false, "B", None),

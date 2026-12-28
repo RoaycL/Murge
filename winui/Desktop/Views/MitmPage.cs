@@ -7,9 +7,10 @@ using static Client.Views.LocalForms;
 namespace Client.Views;
 
 // Both pages show the same saved state and re-read it after a change.
-internal abstract partial class MitmStatusPage : NativePage
+internal abstract partial class MitmStatusPage : EditorPage
 {
     private bool _busy;
+    protected bool Applying => _busy;
     private int _generation;
     protected MitmStatusPage() => Unloaded += (_, _) => ++_generation;
 
@@ -19,7 +20,7 @@ internal abstract partial class MitmStatusPage : NativePage
         var snapshot = await Call("mitm:get-state");
         token.ThrowIfCancellationRequested();
         if (request != _generation) return;
-        Body.Children.Clear();
+        ResetEditors();
         Display(snapshot);
     }
 
@@ -41,6 +42,9 @@ internal abstract partial class MitmStatusPage : NativePage
     }
 
     protected void HeaderSwitch(bool enabled, string name, string message, string channel, string? blocked = null)
+        => Ui.Window.SetHeaderAccessory(Switch(enabled, name, message, () => Apply(channel, !enabled), blocked));
+
+    protected ToggleSwitch Switch(bool enabled, string name, string message, Func<Task> apply, string? blocked = null)
     {
         var toggle = new ToggleSwitch
         {
@@ -60,12 +64,12 @@ internal abstract partial class MitmStatusPage : NativePage
             toggle.IsEnabled = false;
             try
             {
-                if (await Confirm(action, message) && toggle.IsLoaded) await Apply(channel, !enabled);
+                if (await Confirm(action, message) && toggle.IsLoaded) await apply();
             }
             catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, LF($"{action}失败")); }
             finally { toggle.IsEnabled = true; }
         };
-        Ui.Window.SetHeaderAccessory(toggle, keepRefresh: true);
+        return toggle;
     }
 
     protected async Task Apply(string channel, params object?[] args)
@@ -102,6 +106,55 @@ internal sealed partial class MitmPage : MitmStatusPage
         };
     }
 
+    // Match the certificate artwork from the legacy page, including the trust seal.
+    private static Canvas CertificateIcon(bool trusted)
+    {
+        var icon = new Canvas { Width = 40, Height = 46, IsHitTestVisible = false };
+        void Shape(double x, double y, double width, double height, byte r, byte g, byte b, double radius)
+        {
+            var block = new Border
+            {
+                Width = width, Height = height, CornerRadius = new CornerRadius(radius),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b))
+            };
+            Canvas.SetLeft(block, x);
+            Canvas.SetTop(block, y);
+            icon.Children.Add(block);
+        }
+        Shape(2, 1, 34, 36, 29, 125, 235, 3);
+        Shape(2, 1, 34, 5, 13, 95, 201, 2);
+        Shape(8, 12, 22, 2.6, 255, 255, 255, 1.3);
+        Shape(8, 18, 16, 2.6, 255, 255, 255, 1.3);
+        Shape(8, 24, 12, 2.6, 255, 255, 255, 1.3);
+        Shape(24, 34, 8, 11, 226, 70, 59, 1);
+        if (trusted) Shape(20, 24, 16, 16, 255, 183, 39, 8);
+        else Shape(20, 24, 16, 16, 196, 200, 207, 8);
+        return icon;
+    }
+
+    private StackPanel Option(string title, string hint, bool enabled, string action, string message, string channel)
+    {
+        var check = new CheckBox
+        {
+            Content = title, IsChecked = enabled, MinHeight = 24, MinWidth = 0, FontSize = Ui.Scale(13)
+        };
+        AutomationProperties.SetHelpText(check, hint);
+        check.Click += async (_, _) =>
+        {
+            check.IsChecked = enabled;
+            check.IsEnabled = false;
+            try
+            {
+                if (await Confirm(action, message) && check.IsLoaded) await Apply(channel, !enabled);
+            }
+            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, LF($"{action}失败")); }
+            finally { check.IsEnabled = true; }
+        };
+        var caption = Note(hint);
+        caption.Margin = new Thickness(29, 0, 0, 0);
+        return new StackPanel { Spacing = 3, Children = { check, caption } };
+    }
+
     protected override void Display(JsonElement state)
     {
         var settings = state.Get("settings");
@@ -120,11 +173,12 @@ internal sealed partial class MitmPage : MitmStatusPage
             : $"{status}。{blocked ?? L("仅在开启后才会处理所选域名的 HTTPS 流量。")}"));
 
         var certificate = Stack(Section(L("CA 证书"), "SystemFillColorCautionBrush"));
-        var icon = AppIcons.Create("LockKeyhole", 29);
-        icon.Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
+        var icon = CertificateIcon(ca.Bool("trusted"));
+        var actions = new StackPanel { Spacing = 9, MaxWidth = 182, HorizontalAlignment = HorizontalAlignment.Left };
         var description = Stack();
         description.Spacing = 4;
         var banner = Dashboard.Line(icon, description);
+        banner.Margin = new Thickness(24, 4, 0, 0);
         banner.ColumnDefinitions[0].Width = GridLength.Auto;
         banner.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
         certificate.Children.Add(banner);
@@ -132,7 +186,7 @@ internal sealed partial class MitmPage : MitmStatusPage
         {
             description.Children.Add(Dashboard.Heading(L("尚未生成 CA 证书")));
             description.Children.Add(Note(L("本机尚无专用的本地根证书。")));
-            certificate.Children.Add(Manage(L("生成本地证书"), L("将在本机生成根证书。系统信任和 HTTPS 解密需要分别确认。"), "mitm:generate-ca"));
+            actions.Children.Add(Manage(L("生成本地证书"), L("将在本机生成根证书。系统信任和 HTTPS 解密需要分别确认。"), "mitm:generate-ca"));
         }
         else
         {
@@ -145,35 +199,51 @@ internal sealed partial class MitmPage : MitmStatusPage
             };
             description.Children.Add(Dashboard.Heading(ca.Str("commonName")));
             description.Children.Add(Note(trust));
-            certificate.Children.Add(Note($"SHA-256  {ca.Str("fingerprint")}"));
-            if (ca.Int("notAfter") is > 0 and <= 253402300799999)
-                certificate.Children.Add(Note(LF($"有效期至 {DateTimeOffset.FromUnixTimeMilliseconds(ca.Int("notAfter")).LocalDateTime:yyyy-MM-dd}")));
-            certificate.Children.Add(ActionButton(L("导出公有证书"), async () =>
-            {
-                if ((await Call("mitm:export-ca")).Bool("saved")) await Notice(L("导出完成"), L("已保存公有证书，不包含私钥。"));
-            }));
+            var fingerprint = $"SHA-256  {ca.Str("fingerprint")}";
+            ToolTipService.SetToolTip(banner, fingerprint);
+            var details = Link(L("证书详情"), () => Notice(ca.Str("commonName"), fingerprint));
+            description.Children.Add(ca.Int("notAfter") is > 0 and <= 253402300799999
+                ? Row(Note(LF($"有效期至 {DateTimeOffset.FromUnixTimeMilliseconds(ca.Int("notAfter")).LocalDateTime:yyyy-MM-dd}")), details)
+                : details);
             if (state.Bool("trustSupported") && trusted != JsonValueKind.False)
-                certificate.Children.Add(Manage(L("移除系统信任"), L("将从系统信任列表中移除此证书，保留本地证书文件。"), "mitm:uninstall-ca"));
+                actions.Children.Add(Manage(L("移除系统信任"), L("将从系统信任列表中移除此证书，保留本地证书文件。"), "mitm:uninstall-ca"));
             if (state.Bool("trustSupported") && trusted == JsonValueKind.False)
-                certificate.Children.Add(Manage(L("在当前账户中信任"), LF($"仅在自己的设备上继续。此操作会更改当前 Windows 用户的根证书信任列表，请先核对指纹。\n{ca.Str("fingerprint")}"), "mitm:install-ca"));
-            if (trusted == JsonValueKind.False)
-                certificate.Children.Add(Manage(L("删除本地证书"), L("将永久删除本地根证书及对应密钥，无法撤销。"), "mitm:delete-ca"));
+                actions.Children.Add(Manage(L("在当前账户中信任"), LF($"仅在自己的设备上继续。此操作会更改当前 Windows 用户的根证书信任列表，请先核对指纹。\n{ca.Str("fingerprint")}"), "mitm:install-ca"));
         }
-        foreach (var button in certificate.Children.OfType<Button>())
+        var export = ActionButton(L("导出公有证书"), async () =>
+        {
+            if ((await Call("mitm:export-ca")).Bool("saved")) await Notice(L("导出完成"), L("已保存公有证书，不包含私钥。"));
+        });
+        export.IsEnabled = ca.ValueKind == JsonValueKind.Object;
+        var delete = Manage(L("删除本地证书"), L("将永久删除本地根证书及对应密钥，无法撤销。"), "mitm:delete-ca");
+        delete.IsEnabled = ca.Get("trusted").ValueKind == JsonValueKind.False;
+        delete.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+        actions.Children.Add(export);
+        actions.Children.Add(delete);
+        foreach (var button in actions.Children.OfType<Button>())
         {
             button.Width = 182;
             button.FontSize = Ui.Scale(12);
-            button.MinHeight = 26;
-            button.Padding = new Thickness(6, 3, 6, 3);
-            button.HorizontalAlignment = HorizontalAlignment.Center;
+            button.MinHeight = 25;
+            button.Padding = new Thickness(6, 2, 6, 2);
         }
+        var operations = Dashboard.Line(Label(L("操作")), actions, 260);
+        operations.Margin = new Thickness(24, 8, 0, 0);
+        operations.ColumnDefinitions[0].Width = GridLength.Auto;
+        operations.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+        ((FrameworkElement)operations.Children[0]).VerticalAlignment = VerticalAlignment.Top;
+        certificate.Children.Add(operations);
 
         var hosts = Strings(settings.Get("hostnames"));
         var disabled = Strings(settings.Get("disabledHostnames")).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var edit = Link(L("编辑域名"), async () =>
+        async Task EditHosts(string? toggle = null, string? remove = null)
         {
-            var box = Field(L("手动配置，每行一个域名"), string.Join("\n", hosts), 8);
-            var off = Field(L("停用项，每行一个域名"), string.Join("\n", disabled), 4);
+            var draft = hosts.Where(host => host != remove);
+            var inactive = new HashSet<string>(disabled, StringComparer.OrdinalIgnoreCase);
+            if (remove != null) inactive.Remove(remove);
+            if (toggle != null && !inactive.Remove(toggle)) inactive.Add(toggle);
+            var box = Field(L("手动配置，每行一个域名"), string.Join("\n", draft), 8);
+            var off = Field(L("停用项，每行一个域名"), string.Join("\n", inactive), 4);
             await Edit(this, L("编辑域名范围"), L("保存"), async () =>
             {
                 var next = Lines(Document(box));
@@ -182,28 +252,85 @@ internal sealed partial class MitmPage : MitmStatusPage
                     throw new ArgumentException(L("停用项必须包含在手动配置列表中。"));
                 await Apply("mitm:set-hostnames", next, exclusions);
             }, box, off);
-        });
-        var entries = new ListView { ItemsSource = effective, SelectionMode = ListViewSelectionMode.None, MaxHeight = 330 };
+        }
+
+        var add = Dashboard.Quiet(L("编辑域名"), () => EditHosts(), "\uE710");
+        add.MinHeight = 24;
+        add.Padding = new Thickness(5, 1, 5, 1);
+        var entries = new StackPanel { Padding = new Thickness(12, 5, 6, 5) };
         AutomationProperties.SetName(entries, L("合并后的配置域名"));
+        var own = hosts.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = hosts.Concat(effective.Where(host => !own.Contains(host))).ToArray();
+        const int pageSize = 14;
+        void RenderHosts(int index)
+        {
+            entries.Children.Clear();
+            foreach (var host in all.Skip(index * pageSize).Take(pageSize))
+            {
+                bool manual = own.Contains(host);
+                var active = !manual || !disabled.Contains(host);
+                var name = new TextBlock
+                {
+                    Text = host, FontSize = Ui.Scale(13), TextTrimming = TextTrimming.CharacterEllipsis,
+                    Style = StyleFor(active && manual ? "BodyTextBlockStyle" : "SecondaryLabel")
+                };
+                var check = new CheckBox
+                {
+                    Content = name, IsChecked = active, IsEnabled = manual, MinHeight = 25,
+                    MinWidth = 0, Padding = new Thickness(5, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Stretch
+                };
+                AutomationProperties.SetName(check, host);
+                ToolTipService.SetToolTip(check, host);
+                if (manual)
+                {
+                    check.Click += async (_, _) =>
+                    {
+                        check.IsChecked = active;
+                        try { await EditHosts(toggle: host); }
+                        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("编辑域名")); }
+                    };
+                    var remove = Dashboard.Quiet(L("删除"), () => EditHosts(remove: host), "\uE711");
+                    AutomationProperties.SetName(remove, $"{L("删除")} · {host}");
+                    remove.MinHeight = 23;
+                    remove.Padding = new Thickness(4, 0, 4, 0);
+                    entries.Children.Add(Dashboard.Line(check, remove));
+                }
+                else entries.Children.Add(Dashboard.Line(check, Note(L("模块"))));
+            }
+            if (all.Length == 0)
+            {
+                var empty = Note(L("暂无配置域名"));
+                empty.HorizontalAlignment = HorizontalAlignment.Center;
+                empty.Margin = new Thickness(0, 20, 0, 0);
+                entries.Children.Add(empty);
+            }
+            if (all.Length > pageSize)
+            {
+                var previous = Link(L("上一页"), () => { RenderHosts(index - 1); return Task.CompletedTask; });
+                var next = Link(L("下一页"), () => { RenderHosts(index + 1); return Task.CompletedTask; });
+                previous.IsEnabled = index > 0;
+                next.IsEnabled = (index + 1) * pageSize < all.Length;
+                entries.Children.Add(Row(previous, Note($"{index + 1} / {(all.Length + pageSize - 1) / pageSize}"), next));
+            }
+        }
+        RenderHosts(0);
+        var title = Note(L("MitM 主机名"));
+        title.FontSize = Ui.Scale(13);
         var domains = new Border
         {
             BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
-            Child = Stack(new Border
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Child = new StackPanel { Children = { new Border
             {
-                Child = Dashboard.Line(Dashboard.Heading(L("MitM 主机名")), edit),
-                Background = (Brush)Application.Current.Resources["ButtonBackground"],
-                Padding = new Thickness(12, 3, 8, 3)
-            }, effective.Length > 0 ? entries : new TextBlock
-            {
-                Text = L("暂无配置域名"), Style = StyleFor("ColumnLabel"), HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 20, 0, 20)
-            })
+                Child = Dashboard.Line(title, add), Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+                Padding = new Thickness(14, 1, 7, 1)
+            }, entries } }
         };
         var domainPanel = Stack(domains, Note(LF($"手动配置 {hosts.Length} 项，停用 {disabled.Count} 项。列表包含来自模块的域名。")),
             Row(Link(L("查看合并结果"), () => View(this, L("合并后的配置域名"),
                 effective.Length == 0 ? L("没有配置域名。") : string.Join("\n", effective))),
                 Link(L("管理模块"), () => { Navigate("rewrite"); return Task.CompletedTask; })));
+        domainPanel.Spacing = 7;
         var options = Stack(Section(L("选项"), "SystemFillColorSuccessBrush"));
         if (skip)
         {
@@ -213,13 +340,16 @@ internal sealed partial class MitmPage : MitmStatusPage
         else options.Children.Add(Note(L("已开启服务器证书验证。")));
         var http2 = settings.Bool("http2");
         var quic = settings.Bool("blockQuic");
-        options.Children.Add(Dashboard.Line(Label(quic ? L("已屏蔽 QUIC") : L("已允许 QUIC")),
-            Manage(quic ? L("允许 QUIC") : L("禁用 QUIC"), L("更改此设置可能影响域名范围内的连接。"), "mitm:set-block-quic", !quic)));
-        options.Children.Add(Dashboard.Line(Label(http2 ? L("HTTP/2 已启用") : L("HTTP/2 已停用")),
-            Manage(http2 ? L("停用 HTTP/2") : L("启用 HTTP/2"), L("仅影响新建连接。"), "mitm:set-http2", !http2)));
-        var layout = Dashboard.Pair(Stack(certificate, options), domainPanel);
+        options.Children.Add(Option(L("屏蔽 QUIC"), L("更改此设置可能影响域名范围内的连接。"), quic,
+            quic ? L("允许 QUIC") : L("禁用 QUIC"), L("更改此设置可能影响域名范围内的连接。"), "mitm:set-block-quic"));
+        options.Children.Add(Option("MitM over HTTP/2", L("仅影响新建连接。"), http2,
+            http2 ? L("停用 HTTP/2") : L("启用 HTTP/2"), L("仅影响新建连接。"), "mitm:set-http2"));
+        var left = Stack(certificate, options);
+        left.Spacing = 18;
+        var layout = Dashboard.Pair(left, domainPanel, 660);
         layout.ColumnSpacing = 24;
-        layout.SizeChanged += (_, args) => domains.MinHeight = args.NewSize.Width < 660 ? 130 : 390;
+        layout.Margin = new Thickness(0, 6, 0, 0);
+        layout.SizeChanged += (_, args) => domains.MinHeight = args.NewSize.Width < 660 ? 130 : 420;
         Body.Children.Add(layout);
         Body.Children.Add(Row(Link(L("最近解密的请求…"), async () =>
         {

@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
@@ -22,15 +24,13 @@ internal sealed partial class ResourcesPage : EditorPage
         token.ThrowIfCancellationRequested();
         if (providersOnly && HasUnsavedChanges) return;
         ResetEditors();
-        Body.Children.Add(Label(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。"), true));
+        Body.Children.Add(SettingsLayout.Hint(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。")));
         Body.Children.Add(catalog);
         Body.Children.Add(new Border
         {
-            Margin = new Thickness(0, 24, 0, 0), Height = 1,
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+            Margin = new Thickness(0, 10, 0, 2), Height = 1,
+            Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
         });
-        Body.Children.Add(Stack(Dashboard.Heading(L("地理数据设置")),
-            Label(L("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。"), true)));
         BuildGeodata(settings);
     }
 
@@ -38,8 +38,16 @@ internal sealed partial class ResourcesPage : EditorPage
     {
         static ToggleSwitch Toggle(string name, bool value)
         {
-            var toggle = new ToggleSwitch { OnContent = name, OffContent = name, IsOn = value };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, name);
+            TextBlock Caption() => new()
+            {
+                Text = name, Margin = new Thickness(8, 0, 0, 0), FontSize = Ui.Scale(12),
+                TextWrapping = TextWrapping.Wrap
+            };
+            var toggle = new ToggleSwitch
+            {
+                OnContent = Caption(), OffContent = Caption(), IsOn = value, MinWidth = 0
+            };
+            AutomationProperties.SetName(toggle, name);
             return toggle;
         }
         var enabled = Toggle(L("使用此处的地理数据设置"), original.Bool("enabled"));
@@ -65,59 +73,68 @@ internal sealed partial class ResourcesPage : EditorPage
                 autoUpdate = auto.IsOn, updateIntervalHours = interval, geoxUrls = urls, geoxUrl = original.Str("geoxUrl")
             };
         }
-        var preview = Field(L("覆写预览（启用后应用）"), "", 9);
-        preview.IsReadOnly = true;
-        preview.Visibility = Visibility.Collapsed;
-        var show = new Button { Content = L("预览 YAML") };
-        int generation = 0;
+        var show = ActionButton(L("预览 YAML"), async () =>
+        {
+            var result = await Call("geodata-settings:preview", Read());
+            if (IsLoaded) await View(this, L("覆写预览（启用后应用）"), result.GetString() ?? "");
+        });
         var save = ActionButton(L("保存"), SaveChanges, true);
         var reset = ActionButton(L("还原"), async () =>
         {
             if (!await Confirm(L("还原地理数据设置"), L("放弃本页未保存的修改并重新读取设置？"))) return;
             await LoadAsync(default);
         });
-        save.IsEnabled = reset.IsEnabled = false;
+        save.IsEnabled = false;
+        reset.Visibility = Visibility.Collapsed;
+        var unsaved = SettingsLayout.Hint(L("未保存"));
+        unsaved.Visibility = Visibility.Collapsed;
         void Invalidate()
         {
             if (!show.IsLoaded) return;
-            generation++;
-            save.IsEnabled = reset.IsEnabled = changes.Changed;
-            preview.Visibility = Visibility.Collapsed;
+            save.IsEnabled = changes.Changed;
+            reset.Visibility = unsaved.Visibility = save.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         }
         foreach (var control in new[] { enabled, dat, auto }) control.Toggled += (_, _) => Invalidate();
         foreach (var field in sources.Values.Append(hours)) field.TextChanged += (_, _) => Invalidate();
         loader.SelectionChanged += (_, _) => Invalidate();
-        show.Click += async (_, _) =>
-        {
-            int request = generation;
-            show.IsEnabled = false;
-            try
-            {
-                var result = await Call("geodata-settings:preview", Read());
-                if (request == generation) preview.Text = result.GetString() ?? "";
-            }
-            catch (Exception error) { if (request == generation) preview.Text = error.Message; }
-            finally { show.IsEnabled = true; }
-            if (request != generation || !show.IsLoaded) return;
-            preview.Visibility = Visibility.Visible;
-            preview.StartBringIntoView();
-        };
-        Body.Children.Add(Card(L("启用"), enabled));
-        Body.Children.Add(Card(L("匹配模式"), Dashboard.Pair(dat, loader, 530)));
-        Body.Children.Add(Card(L("自动更新"), Dashboard.Pair(auto, hours, 530)));
-        Body.Children.Add(Card(L("数据库来源"), Label(L("留空时使用默认地址。"), true),
-            Dashboard.Pair(sources["geoip"], sources["geosite"], 530),
-            Dashboard.Pair(sources["mmdb"], sources["asn"], 530), Row(show, reset, save), preview));
-        Body.Children.Add(Row(ActionButton(L("立即更新"), async () =>
+        Body.Children.Add(Dashboard.Line(SettingsLayout.SectionIntro(L("地理数据设置"),
+            L("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。")), reset, 480));
+        Body.Children.Add(SettingsLayout.FieldGroup(L("启用"), enabled));
+        Body.Children.Add(SettingsLayout.FieldGroup(L("匹配模式"), Dashboard.Pair(dat, loader, 460)));
+        Body.Children.Add(SettingsLayout.FieldGroup(L("自动更新"), Dashboard.Pair(auto, hours, 460)));
+        var upgrade = ActionButton(L("立即更新"), async () =>
         {
             await Call("mihomo:upgrade-geo");
             await Notice(L("地理数据库"), L("内核已完成更新请求。"));
-        }), ActionButton(L("查看生效配置"), async () =>
+        });
+        Grid Source(string key, string title)
+        {
+            var field = sources[key];
+            field.Header = null;
+            field.IsSpellCheckEnabled = false;
+            field.FontSize = Ui.Scale(12);
+            AutomationProperties.SetName(field, title);
+            var label = Label(title);
+            label.FontSize = Ui.Scale(12);
+            var row = Dashboard.Line(label, field, 370);
+            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(135));
+            row.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+            row.SizeChanged += (_, args) => Grid.SetColumnSpan(field, args.NewSize.Width < 370 ? 2 : 1);
+            return row;
+        }
+        Body.Children.Add(SettingsLayout.FieldGroup(L("数据库来源"),
+            Dashboard.Line(SettingsLayout.Hint(L("留空时使用默认地址。")), upgrade),
+            Source("geoip", L("GeoIP-DAT 数据库")), SettingsLayout.Divider(),
+            Source("mmdb", L("GeoIP-MMDB 数据库")), SettingsLayout.Divider(),
+            Source("geosite", L("GeoSite 数据库")), SettingsLayout.Divider(),
+            Source("asn", L("IP-ASN 数据库"))));
+        var inspect = ActionButton(L("查看生效配置"), async () =>
         {
             var inspection = await Call("profiles:inspect-active-config");
             var geo = inspection.Get("sections").Get("geodata");
             await View(this, L("地理数据库"), LF($"原始配置\n{geo.Str("profileYaml")}\n\n运行配置\n{geo.Str("effectiveYaml")}\n{string.Join("\n", Strings(geo.Get("notes")))}"));
-        })));
+        });
+        Body.Children.Add(Dashboard.Line(inspect, Row(show, unsaved, save), 440));
 
         async Task SaveChanges()
         {

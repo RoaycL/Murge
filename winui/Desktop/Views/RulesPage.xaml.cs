@@ -70,9 +70,9 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private readonly HashSet<Button> _actions = [];
     private LocalRulesPage.RuntimeSources? _sources;
     private bool _editing;
+    private readonly SolidColorBrush _editedTint = new();
+    private readonly SolidColorBrush _localTint = new();
     private readonly string[] Columns = ["ID", L("类型"), L("值"), L("策略"), L("使用计数")];
-    private readonly SolidColorBrush _localTint = new(Windows.UI.Color.FromArgb(36, 21, 135, 248));
-    private readonly SolidColorBrush _editedTint = new(Windows.UI.Color.FromArgb(255, 231, 154, 53));
 
     public RulesPage()
     {
@@ -85,6 +85,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
             RefreshActions();
         };
         Filter.TextChanged += (_, _) => ApplyFilter();
+        UpdateSortHeaders();
         if (Core.IsStandalone)
         {
             LocalHeading.Visibility = LocalCard.Visibility = Visibility.Visible;
@@ -108,16 +109,23 @@ public sealed partial class RulesPage : Page, IRefreshPage
         int column = Grid.GetColumn((Button)sender);
         _descending = column == _sort && !_descending;
         _sort = column;
+        UpdateSortHeaders();
+        ApplyFilter();
+        if (_visible.Count > 0) RuleList.ScrollIntoView(_visible[0]);
+    }
+
+    private void UpdateSortHeaders()
+    {
         foreach (var button in ColumnHeaders.Children.OfType<Button>())
         {
             int i = Grid.GetColumn(button);
             if (i >= Columns.Length) continue;
-            var direction = i != column ? "" : _descending ? " ↓" : " ↑";
+            string direction = i != _sort ? "" : _descending ? " ↓" : " ↑";
             button.Content = Columns[i] + direction;
-            AutomationProperties.SetName(button, Columns[i] + (i != column ? "" : _descending ? L("，降序") : L("，升序")));
+            button.Foreground = (Brush)Application.Current.Resources[i == _sort
+                ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+            AutomationProperties.SetName(button, Columns[i] + (i != _sort ? "" : _descending ? L("，降序") : L("，升序")));
         }
-        ApplyFilter();
-        if (_visible.Count > 0) RuleList.ScrollIntoView(_visible[0]);
     }
 
     internal void InvalidateSources() => _nextLocalRead = 0;
@@ -142,6 +150,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
 
     private void RefreshActions()
     {
+        var accent = ((SolidColorBrush)Application.Current.Resources["AccentFillColorDefaultBrush"]).Color;
+        _localTint.Color = Windows.UI.Color.FromArgb(36, accent.R, accent.G, accent.B);
         _editedTint.Color = ActualTheme == ElementTheme.Dark ? Windows.UI.Color.FromArgb(255, 231, 154, 53)
             : Windows.UI.Color.FromArgb(255, 153, 80, 11);
         foreach (var button in _actions) ShowAction(button);
@@ -187,10 +197,12 @@ public sealed partial class RulesPage : Page, IRefreshPage
         UpdateActionVisibility(button);
         button.IsEnabled = origin is not (Origin.Managed or Origin.Unconfirmed);
         bool local = origin is Origin.Local or Origin.Tailnet;
-        if (local && !Ui.Window.ContrastEnabled) button.Background = _localTint;
+        var resources = Application.Current.Resources;
+        if (!Ui.Window.ContrastEnabled && origin is not Origin.Subscription)
+            button.Background = local ? _localTint : (Brush)resources["ButtonBackground"];
         else button.ClearValue(Control.BackgroundProperty);
         button.Foreground = origin is (Origin.Edited or Origin.Override) && !Ui.Window.ContrastEnabled
-            ? _editedTint : (Brush)Application.Current.Resources[local ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"];
+            ? _editedTint : (Brush)resources[local ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"];
         string hint = origin switch
         {
             Origin.Managed => L("应用自动管理"), Origin.Local => L("编辑本地规则"), Origin.Tailnet => L("在本地节点中管理 Tailscale 规则"),

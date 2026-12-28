@@ -14,21 +14,13 @@
         </Style>
     </Page.Resources>
     <Grid x:Name="PageRoot">
-        <ScrollViewer SizeChanged="ResizeGroups" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-            <Grid x:Name="Sections" RowSpacing="10" Padding="0,0,12,16" VerticalAlignment="Top">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Grid x:Name="PolicyTools" Visibility="Collapsed" ColumnSpacing="12" Margin="0,0,0,18">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Padding="0,0,12,24">
+                <Grid x:Name="PolicyTools" Visibility="Collapsed" Margin="0,0,0,34">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" MaxWidth="510" />
                     </Grid.ColumnDefinitions>
-                    <Border MaxWidth="510" CornerRadius="18" Padding="2" Background="{ThemeResource ButtonBackground}">
+                    <Border CornerRadius="18" Padding="2" Background="{ThemeResource ButtonBackground}">
                         <Grid x:Name="Modes">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -37,94 +29,68 @@
                             </Grid.ColumnDefinitions>
                         </Grid>
                     </Border>
-                    <StackPanel x:Name="Management" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
                 </Grid>
-                <Grid Grid.Row="1" ColumnSpacing="12">
+                <Grid Margin="0,0,0,10" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="1.2*" MaxWidth="270" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="GroupHeading" Text="{lang:Local Text='策略组'}" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" />
-                    <TextBox Grid.Column="1" x:Name="GroupSearch" PlaceholderText="{lang:Local Text='搜索策略组'}"
-                             AutomationProperties.Name="{lang:Local Text='搜索策略组'}" TextChanged="SearchChanged" />
-                </Grid>
-                <Grid Grid.Row="2" x:Name="Shelf" MinHeight="58" SizeChanged="FitShelf">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" MaxWidth="205" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="NewGroup" Grid.Column="1" Margin="5,4" Width="168" Height="86"
-                            VerticalAlignment="Top" CornerRadius="10" Padding="0" Visibility="Collapsed"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            Style="{StaticResource SubtleButtonStyle}" Click="CreateGroup"
-                            AutomationProperties.Name="{lang:Local Text='新建策略组'}" ToolTipService.ToolTip="{lang:Local Text='新建策略组'}">
-                        <Grid>
-                            <Rectangle Stroke="{ThemeResource DividerStrokeColorDefaultBrush}" StrokeDashArray="4,3"
-                                       RadiusX="10" RadiusY="10" />
-                            <FontIcon Glyph="&#xE710;" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Grid>
+                    <TextBlock x:Name="GroupHeading" Text="{lang:Local Text='策略组'}" Style="{StaticResource SectionHeading}"
+                               FontWeight="Normal" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBox Grid.Column="1" x:Name="GroupSearch" PlaceholderText="{lang:Local Text='搜索策略组'}"
+                             FontSize="{ThemeResource DetailFontSize}" MinHeight="27" CornerRadius="14" Padding="12,3,8,3"
+                             AutomationProperties.Name="{lang:Local Text='搜索策略组'}" TextChanged="SearchChanged" />
+                    <Button x:Name="Management" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource SubtleButtonStyle}"
+                            AutomationProperties.Name="{lang:Local Text='本地节点与策略组'}" MinWidth="28" MinHeight="28" Padding="5">
+                        <BitmapIcon UriSource="ms-appx:///Assets/Icons/Ellipsis.png" Width="16" Height="16" />
+                        <Button.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem Text="{lang:Local Text='本地节点与策略组'}" Tag="/local-nodes" Click="Manage" />
+                                <MenuFlyoutItem Text="{lang:Local Text='代理集合'}" Tag="/providers" Click="Manage" />
+                            </MenuFlyout>
+                        </Button.Flyout>
                     </Button>
-                    <ListView x:Name="GroupList" MaxHeight="206" ItemContainerStyle="{StaticResource TileContainer}"
-                              AutomationProperties.Name="{lang:Local Text='策略组'}" SelectionMode="Single" SelectionChanged="GroupChanged"
-                              IsItemClickEnabled="True" ItemClick="GroupClicked"
-                              SizeChanged="ResizeTiles" ScrollViewer.HorizontalScrollMode="Disabled">
-                        <ListView.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemHeight="94" ItemWidth="180" />
-                            </ItemsPanelTemplate>
-                        </ListView.ItemsPanel>
-                        <ListView.ItemTemplate>
-                            <DataTemplate>
-                                <Border Style="{StaticResource PanelCard}" Padding="11,9" Margin="4" CornerRadius="10"
-                                        Loaded="TileLoaded" Unloaded="TileUnloaded" DataContextChanged="TileChanged">
-                                    <Grid RowSpacing="2" ColumnSpacing="6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock x:Name="Kind" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Row="1" Text="{Binding}" ToolTipService.ToolTip="{Binding}"
-                                                   Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Row="2" x:Name="Using" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
-                                        <FontIcon Grid.Column="1" Grid.RowSpan="3" Glyph="&#xE76C;" FontSize="11" HorizontalAlignment="Right"
-                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <TextBlock x:Name="EmptyGroups" Visibility="Collapsed" VerticalAlignment="Center" TextAlignment="Center"
-                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
-                <StackPanel Grid.Row="3" x:Name="LocalPanel" Visibility="Collapsed" Spacing="12" Margin="0,24,0,0">
-                    <TextBlock Text="{lang:Local Text='本地节点'}" Style="{StaticResource SectionHeading}" />
-                    <ContentControl x:Name="NodeTiles" HorizontalContentAlignment="Stretch" />
+                <TextBlock x:Name="EmptyGroups" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,10"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <ContentControl x:Name="GroupList" IsTabStop="False" HorizontalContentAlignment="Stretch"
+                                AutomationProperties.Name="{lang:Local Text='策略组'}" />
+                <StackPanel x:Name="LocalPanel" Visibility="Collapsed" Spacing="12" Margin="0,54,0,0">
+                    <TextBlock Text="{lang:Local Text='本地节点'}" Style="{StaticResource SectionHeading}" FontWeight="Normal" />
+                    <ContentControl x:Name="NodeTiles" IsTabStop="False" HorizontalContentAlignment="Stretch" />
                     <TextBlock Text="{lang:Local Text='本地节点保存在订阅之外。更新或切换订阅时仍会保留，可将节点加入已有策略组。'}"
                                Style="{StaticResource ColumnLabel}" TextWrapping="Wrap" />
                 </StackPanel>
-            </Grid>
+            </StackPanel>
         </ScrollViewer>
         <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
                    LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
             <SplitView.Pane>
                 <Border Background="{ThemeResource DesktopPopoverBrush}" CornerRadius="19" Margin="0,12,12,12"
                         BorderThickness="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                        Padding="18,30,8,16" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel Spacing="14" Margin="0,0,10,0">
+                        Padding="19,25,9,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
+                    <Grid RowSpacing="10" Margin="0,0,10,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Spacing="10">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <Image x:Name="GroupIcon" Visibility="Collapsed" Width="22" Height="22" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="ParentGroup" Style="{StaticResource SubtleButtonStyle}" Padding="4"
+                                            Visibility="Collapsed" Click="BackToGroup" MinWidth="26" MinHeight="26">
+                                        <BitmapIcon UriSource="ms-appx:///Assets/Icons/ChevronLeft.png" Width="16" Height="16" />
+                                    </Button>
+                                    <Image x:Name="GroupIcon" Visibility="Collapsed" Width="22" Height="22" />
+                                </StackPanel>
                                 <StackPanel Grid.Column="1" Spacing="4">
                                     <TextBlock x:Name="MemberHeading" Style="{StaticResource SubtitleTextBlockStyle}"
                                                FontWeight="Bold" TextTrimming="CharacterEllipsis" />
@@ -137,64 +103,76 @@
                             </Grid>
                             <TextBox x:Name="MemberSearch" PlaceholderText="{lang:Local Text='搜索节点'}" CornerRadius="16"
                                      AutomationProperties.Name="{lang:Local Text='搜索节点'}" TextChanged="SearchChanged" />
-                            <Grid RowSpacing="10">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <Grid ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{lang:Local Text='节点列表'}" Style="{StaticResource SectionHeading}" />
-                                    <StackPanel Grid.Column="1" MaxWidth="220" Margin="4,0">
-                                        <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
-                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                        <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis"
-                                                   Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
-                                    </StackPanel>
-                                </Grid>
-                                <ListView Grid.Row="1" x:Name="MemberList" AutomationProperties.Name="{lang:Local Text='可用节点'}"
-                                          MinHeight="76" MaxHeight="324" VerticalAlignment="Top"
-                                          SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
-                                          ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled">
-                                    <ListView.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <ItemsWrapGrid Orientation="Horizontal" ItemHeight="76" ItemWidth="152" />
-                                        </ItemsPanelTemplate>
-                                    </ListView.ItemsPanel>
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border BorderThickness="1" CornerRadius="10" Margin="4" Padding="12,2"
-                                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                                    Background="{ThemeResource ButtonBackground}">
-                                                <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}" VerticalAlignment="Center"
-                                                           Style="{StaticResource BodyStrongTextBlockStyle}"
-                                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                                            </Border>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                                <TextBlock Grid.Row="1" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
-                                           VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Grid.Row="2" x:Name="SelectionHint" Margin="4,0" TextWrapping="Wrap"
-                                           TextTrimming="CharacterEllipsis" MaxLines="2" Style="{StaticResource ColumnLabel}" />
-                                <Grid Grid.Row="3" ColumnSpacing="6">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel x:Name="MemberTools" />
-                                    <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
-                                            Content="{lang:Local Text='切换节点'}" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
-                                </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{lang:Local Text='节点列表'}" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" FontWeight="Normal" />
+                                <TextBlock x:Name="GroupProgress" Grid.Column="1" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
+                                <ContentControl x:Name="MemberTools" Grid.Column="2" IsTabStop="False" />
                             </Grid>
-                            <InfoBar x:Name="SelectionError" Severity="Error" Title="{lang:Local Text='未能确认节点切换'}" IsOpen="False" />
                         </StackPanel>
-                    </ScrollViewer>
+                        <ListView Grid.Row="1" x:Name="MemberList" AutomationProperties.Name="{lang:Local Text='可用节点'}"
+                                  SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
+                                  ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled">
+                            <ListView.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <ItemsWrapGrid Orientation="Horizontal" ItemHeight="104" ItemWidth="158" />
+                                </ItemsPanelTemplate>
+                            </ListView.ItemsPanel>
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderThickness="2" CornerRadius="7" Margin="4" Padding="10,8"
+                                            Loaded="MemberLoaded" Unloaded="MemberUnloaded" DataContextChanged="MemberDataChanged"
+                                            Background="{ThemeResource ButtonBackground}">
+                                        <Grid RowSpacing="2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock x:Name="NestedType" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Row="1" Text="{Binding}" ToolTipService.ToolTip="{Binding}"
+                                                       FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+                                            <Button Grid.Column="1" Grid.RowSpan="2" x:Name="EnterGroup" Click="EnterNestedGroup"
+                                                    Visibility="Collapsed" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Top"
+                                                    Padding="3" MinWidth="22" MinHeight="22">
+                                                <BitmapIcon UriSource="ms-appx:///Assets/Icons/ChevronRight.png" Width="14" Height="14" />
+                                            </Button>
+                                            <Button Grid.Row="2" Grid.ColumnSpan="2" x:Name="TestNode" Style="{StaticResource SubtleButtonStyle}"
+                                                    MinHeight="24" MinWidth="0" Padding="0" Click="TestClicked"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                                                <TextBlock FontSize="{ThemeResource DetailFontSize}" TextTrimming="CharacterEllipsis" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock Grid.Row="1" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Grid Grid.Row="2" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
+                                           Style="{StaticResource ColumnLabel}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis" Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
+                                <TextBlock x:Name="SelectionHint" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" Style="{StaticResource ColumnLabel}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
+                                    Content="{lang:Local Text='切换节点'}" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
+                        </Grid>
+                        <InfoBar Grid.Row="3" x:Name="SelectionError" Severity="Error" Title="{lang:Local Text='未能确认节点切换'}" IsOpen="False" />
+                    </Grid>
                 </Border>
             </SplitView.Pane>
         </SplitView>

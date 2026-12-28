@@ -47,8 +47,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4">
-                                <TextBlock Text="{lang:Local Text='连接详情'}" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="20" FontWeight="Bold" />
-                                <TextBlock Text="{Binding Subtitle}" ToolTipService.ToolTip="{Binding Subtitle}"
+                                <TextBlock x:Name="SheetTitle" Text="{lang:Local Text='连接详情'}" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="20" FontWeight="Bold" />
+                                <TextBlock x:Name="SheetSubtitle" Text="{Binding Subtitle}" ToolTipService.ToolTip="{Binding Subtitle}"
                                            Style="{StaticResource ColumnLabel}" FontSize="11" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <Button x:Name="Dismiss" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="CollapseClicked"
@@ -115,11 +115,15 @@
                                 <InfoBar x:Name="DetailError" IsOpen="False" Severity="Error" />
                             </StackPanel>
                         </ScrollViewer>
+                        <ScrollViewer Grid.Row="1" x:Name="TopologyScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="TopologyPanel" Spacing="14" Margin="0,0,10,0" />
+                        </ScrollViewer>
                     </Grid>
                 </Border>
             </SplitView.Pane>
         </SplitView>
-        <Grid RowSpacing="12" Margin="0,0,12,12">
+        <Grid RowSpacing="10" Margin="0,0,12,12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -140,7 +144,7 @@
                            Style="{StaticResource ColumnLabel}" />
             </Grid>
             <StackPanel Grid.Row="1" Spacing="6">
-                <Grid ColumnSpacing="10">
+                <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -152,8 +156,9 @@
                         <BitmapIcon UriSource="ms-appx:///Assets/Icons/Search.png" Width="15" Height="15" HorizontalAlignment="Left" Margin="12,0,0,0"
                                   IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
-                    <ComboBox x:Name="Order" Grid.Column="1" Width="132" AutomationProperties.Name="{lang:Local Text='连接排序'}" />
-                    <Button x:Name="BulkClose" Grid.Column="2" Click="BulkClicked" IsEnabled="False"
+                    <ComboBox x:Name="Order" Grid.Column="1" Width="132" FontSize="{ThemeResource DetailFontSize}" AutomationProperties.Name="{lang:Local Text='连接排序'}" />
+                    <Button x:Name="BulkClose" Grid.Column="2" Click="BulkClicked" IsEnabled="False" MinWidth="118" MinHeight="32"
+                            Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
                             Foreground="{ThemeResource SystemFillColorCriticalBrush}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <BitmapIcon UriSource="ms-appx:///Assets/Icons/X.png" Width="14" Height="14" />
@@ -197,9 +202,9 @@
                                                 Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     <Image Width="44" Height="44" Visibility="Collapsed" />
                                 </Grid>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="7">
                                     <TextBlock Text="{Binding Identity}" ToolTipService.ToolTip="{Binding Identity}"
-                                               Style="{StaticResource Cell}" FontWeight="SemiBold" FontSize="14" />
+                                               Style="{StaticResource Cell}" FontWeight="Bold" FontSize="{ThemeResource SectionFontSize}" />
                                     <Grid ColumnSpacing="6" HorizontalAlignment="Left">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" MaxWidth="66" />
@@ -229,7 +234,7 @@
                                         IsEnabled="{Binding CanClose}" ToolTipService.ToolTip="{lang:Local Text='关闭连接'}"
                                         AutomationProperties.Name="{Binding CloseDescription}">
                                     <BitmapIcon UriSource="ms-appx:///Assets/Icons/X.png" Width="17" Height="17"
-                                                Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                                Foreground="{ThemeResource SystemFillColorCautionBrush}" />
                                 </Button>
                             </Grid>
                         </Grid>

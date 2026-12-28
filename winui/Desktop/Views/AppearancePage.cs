@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using Windows.System;
@@ -73,7 +74,7 @@ internal sealed partial class AppearancePage : EditorPage
         Block(154, 29, 70, 34, 6, 0xf2f5f9, 0x1b1f27, true);
         Block(84, 37, 28, 5, 2.5, 0x1587f8, 0x3d9bff);
         Block(162, 37, 34, 5, 2.5, 0xc9d3df, 0x3a414e);
-        return new Viewbox { Child = canvas, MaxHeight = 100, IsHitTestVisible = false };
+        return new Viewbox { Child = canvas, Height = 75, Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
     }
 
     private static Grid Preference(string name, TextBlock description, FrameworkElement control)
@@ -112,8 +113,8 @@ internal sealed partial class AppearancePage : EditorPage
         var style = await Call("ui-style:get");
         token.ThrowIfCancellationRequested();
         ResetEditors();
-        Body.Spacing = 25;
-        var choices = new Grid { ColumnSpacing = 12, MaxWidth = 804 };
+        Body.Spacing = 27;
+        var choices = new Grid { ColumnSpacing = 12, MaxWidth = 804, HorizontalAlignment = HorizontalAlignment.Left };
         var ticks = new Dictionary<string, FontIcon>();
         var themes = new[] { ("system", L("跟随系统"), L("自动匹配 Windows 的浅色或深色外观。")), ("light", L("浅色"), L("始终使用浅色界面。")),
             ("dark", L("深色"), L("始终使用深色界面。")) };
@@ -125,7 +126,7 @@ internal sealed partial class AppearancePage : EditorPage
             var name = Dashboard.Heading(title);
             name.FontSize = Ui.Scale(13);
             name.Margin = new Thickness(0, 6, 0, 0);
-            var illustration = new Border { CornerRadius = new CornerRadius(7), Child = PreviewWindow(theme),
+            var illustration = new Border { Height = 75, CornerRadius = new CornerRadius(7), Child = PreviewWindow(theme),
                 BorderThickness = new Thickness(1), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush") };
             var button = new Button
             {
@@ -144,7 +145,10 @@ internal sealed partial class AppearancePage : EditorPage
             choices.ColumnDefinitions.Add(new ColumnDefinition());
             choices.Children.Add(button);
         }
-        Body.Children.Add(Stack(new TextBlock { Text = L("主题"), Style = StyleFor("SectionHeading") }, choices));
+        var themePanel = Stack(Dashboard.Heading(L("主题"), true), choices);
+        themePanel.Spacing = 11;
+        themePanel.SizeChanged += (_, e) => choices.Width = Math.Min(e.NewSize.Width, 804);
+        Body.Children.Add(themePanel);
         var glass = new ToggleSwitch();
         var contrast = new ToggleSwitch();
         var motion = new ToggleSwitch();
@@ -186,36 +190,75 @@ internal sealed partial class AppearancePage : EditorPage
         motion.Toggled += (_, _) => { if (!syncing) Save(Ui.Window.Appearance with { ReduceMotion = motion.IsOn }); };
         Body.Children.Add(Stack(Dashboard.Heading(L("窗口"), true), Group(Preference(L("磨砂半透明背景"), material, glass))));
         string[] scales = ["small", "default", "large", "larger"];
-        var size = new SelectorBar();
-        foreach (var name in new[] { L("小"), L("标准"), L("大"), L("特大") }) size.Items.Add(new SelectorBarItem { Text = name });
-        size.SelectedItem = size.Items[Math.Max(0, Array.IndexOf(scales, style.Str("fontScale", "default")))];
-        int SizeIndex() => size.SelectedItem == null ? -1 : size.Items.IndexOf(size.SelectedItem);
-        var font = new TextBox { Text = style.Str("fontFamily"), PlaceholderText = L("系统默认"), Width = 260 };
+        int scale = Math.Max(0, Array.IndexOf(scales, style.Str("fontScale", "default")));
+        var size = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        var sizes = new Border
+        {
+            Background = BrushFor("ButtonBackground"), CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(3), Child = size
+        };
+        var font = new AutoSuggestBox { Text = style.Str("fontFamily"), PlaceholderText = L("系统默认"), Width = 260 };
         var accent = new TextBox { Header = L("自定义强调色"), Text = style.Str("accent"), PlaceholderText = "#1587F8", IsSpellCheckEnabled = false };
         AutomationProperties.SetName(accent, L("强调色十六进制值"));
         var palette = AccentPalette(accent);
         var edits = Track();
-        edits.Watch(() => (SizeIndex(), font.Text.Trim(), accent.Text.Trim().ToLowerInvariant()));
+        edits.Watch(() => (scale, font.Text.Trim(), accent.Text.Trim().ToLowerInvariant()));
         var validation = Label("", true);
         validation.Visibility = Visibility.Collapsed;
         var preview = Label(L("显示效果预览  ·  Windows  123"));
         void Preview()
         {
-            preview.FontSize = SizeIndex() switch { 0 => 13, 2 => 15, 3 => 16, _ => 14 };
+            preview.FontSize = scale switch { 0 => 13, 2 => 15, 3 => 16, _ => 14 };
             preview.FontFamily = DisplayFont(font.Text);
         }
-        size.SelectionChanged += (_, _) => Preview();
-        font.TextChanged += (_, _) => Preview();
-        Preview();
+        void SelectScale(int index, bool focus = false)
+        {
+            scale = index;
+            for (int i = 0; i < size.Children.Count; i++)
+            {
+                var choice = (ToggleButton)size.Children[i];
+                choice.IsChecked = choice.IsTabStop = i == scale;
+                if (focus && i == scale) choice.Focus(FocusState.Keyboard);
+            }
+            Preview();
+        }
+        foreach (var name in new[] { L("小"), L("标准"), L("大"), L("特大") })
+        {
+            int index = size.Children.Count;
+            var choice = new ToggleButton
+            {
+                Content = name, MinWidth = 48, MinHeight = 24, FontSize = Ui.Scale(12),
+                CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 2, 8, 2),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0)
+            };
+            choice.Resources["ToggleButtonBackgroundChecked"] = BrushFor("CardBackgroundFillColorDefaultBrush");
+            choice.Resources["ToggleButtonForegroundChecked"] = BrushFor("TextFillColorPrimaryBrush");
+            choice.Click += (_, _) => SelectScale(index);
+            choice.KeyDown += (_, e) =>
+            {
+                if (e.Key is not (VirtualKey.Left or VirtualKey.Right)) return;
+                e.Handled = true;
+                SelectScale(Math.Clamp(index + (e.Key == VirtualKey.Left ? -1 : 1), 0, scales.Length - 1), true);
+            };
+            size.Children.Add(choice);
+        }
+        SelectScale(scale);
+        string[] fonts = ["Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans",
+            "Inter", "Noto Sans SC", "Cascadia Code", "Consolas"];
+        font.TextChanged += (_, e) =>
+        {
+            if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+                font.ItemsSource = fonts.Where(name => name.Contains(font.Text.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+            Preview();
+        };
         var apply = new ContentControl
         {
             Content = ActionButton(L("应用样式"), async () =>
             {
                 var color = accent.Text.Trim().ToLowerInvariant();
-                if (SizeIndex() < 0) throw new ArgumentException(L("请选择字号。"));
                 var requestedFont = font.Text.Trim();
                 var savedStyle = edits.Checkpoint();
-                var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[SizeIndex()] });
+                var saved = await Call("ui-style:set", new { accent = color, fontFamily = requestedFont, fontScale = scales[scale] });
                 ApplyStyle(saved);
                 if (!IsLoaded) return;
                 if (accent.Text.Trim().Equals(color, StringComparison.OrdinalIgnoreCase)) accent.Text = saved.Str("accent");
@@ -236,26 +279,176 @@ internal sealed partial class AppearancePage : EditorPage
         ValidateAccent();
         var reset = ActionButton(L("填入默认值"), () =>
         {
-            size.SelectedItem = size.Items[1];
+            SelectScale(1);
             accent.Text = font.Text = "";
             return Task.CompletedTask;
         });
         Body.Children.Add(Stack(Dashboard.Line(Dashboard.Heading(L("样式"), true), reset),
             Group(Preference(L("强调色"), Label(L("按钮、开关和选中项的颜色。"), true), palette),
                 Preference(L("字体"), Label(L("填写已安装的字体名，留空使用系统默认字体。"), true), font),
-                Preference(L("字号"), Label(L("调整界面文字的大小。"), true), size)),
+                Preference(L("字号"), Label(L("调整界面文字的大小。"), true), sizes)),
             validation, Dashboard.Line(preview, apply),
-            Label(L("网页自定义 CSS 会保留，原生控件不加载 CSS。"), true)));
+            SettingsLayout.Hint(L("网页自定义 CSS 会保留，原生控件不加载 CSS。"))));
         Body.Children.Add(Stack(Dashboard.Heading(L("辅助功能"), true),
             Group(Preference(L("高对比度"), Label(L("加强文字与边框对比，始终遵循 Windows 对比度主题。"), true), contrast),
                 Preference(L("减少动态效果"), Label(L("关闭页面切换动效，系统控件动画由 Windows 管理。"), true), motion)),
             Row(ActionButton(L("对比度主题"), () => OpenSettings("easeofaccess-highcontrast")),
                 ActionButton(L("视觉效果"), () => OpenSettings("easeofaccess-visualeffects")))));
-        Body.Children.Add(Card(L("导航"), ActionButton(L("自定义侧栏"), () =>
+        Body.Children.Add(SidebarEditor());
+    }
+
+    private static StackPanel SidebarEditor()
+    {
+        var layout = Ui.Window.Layout;
+        var left = new StackPanel { Spacing = 16 };
+        var right = new StackPanel { Spacing = 16 };
+        var columns = Dashboard.Columns(left, right);
+        var reset = new Button { Content = L("恢复默认布局") };
+        var groups = new List<FrameworkElement>();
+        bool compact = true;
+
+        void Arrange()
+        {
+            left.Children.Clear();
+            right.Children.Clear();
+            Grid.SetColumnSpan(left, compact ? 2 : 1);
+            for (int i = 0; i < groups.Count; i++)
+                (compact || i % 2 == 0 ? left : right).Children.Add(groups[i]);
+        }
+
+        void SaveLayout(List<SidebarEntry> next, string? focus = null, bool onGrip = false)
+        {
+            try
+            {
+                SidebarEntry.Save(next);
+                Ui.Window.UpdateSidebar(next);
+                layout = next;
+            }
+            catch (Exception error) { Ui.Window.Report(error, L("无法保存侧边栏")); }
+            Render(focus, onGrip);
+        }
+
+        void Render(string? focus = null, bool onGrip = false)
+        {
+            groups.Clear();
+            reset.IsEnabled = !layout.SequenceEqual(SidebarEntry.Defaults());
+            foreach (var group in layout.GroupBy(entry => entry.Group))
+            {
+                var list = new StackPanel();
+                int first = layout.IndexOf(group.First()), last = layout.IndexOf(group.Last());
+                foreach (var entry in group)
+                {
+                    var index = layout.IndexOf(entry);
+                    var route = Route.Find(entry.Id);
+                    void Move(int offset)
+                    {
+                        int target = Math.Clamp(index + offset, first, last);
+                        if (target == index) return;
+                        var next = layout.ToList();
+                        next.RemoveAt(index);
+                        next.Insert(target, entry);
+                        SaveLayout(next, entry.Id, true);
+                    }
+                    var toggle = new ToggleSwitch
+                    {
+                        IsOn = entry.Visible, MinWidth = 0, Width = 42, OnContent = "", OffContent = ""
+                    };
+                    AutomationProperties.SetName(toggle, LF($"在侧边栏显示{route.Title}"));
+                    toggle.Toggled += (_, _) =>
+                    {
+                        if (!toggle.IsLoaded || toggle.IsOn == entry.Visible) return;
+                        var next = layout.ToList();
+                        next[index] = entry with { Visible = toggle.IsOn };
+                        SaveLayout(next, entry.Id);
+                    };
+                    var grip = new Thumb
+                    {
+                        Width = 24, Height = 30, IsTabStop = true, UseSystemFocusVisuals = true,
+                        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0)
+                    };
+                    var help = LF($"拖动调整「{route.Title}」的位置，或用上下方向键移动");
+                    AutomationProperties.SetName(grip, help);
+                    ToolTipService.SetToolTip(grip, help);
+                    var handle = new Grid
+                    {
+                        Children = { grip, new FontIcon { Glyph = "\uE700", FontSize = 14, IsHitTestVisible = false,
+                            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] } }
+                    };
+                    var icon = new Border
+                    {
+                        Width = 26, Height = 26, CornerRadius = new CornerRadius(7), Child = AppIcons.Create(route.Icon, 16),
+                        Background = (Brush)Application.Current.Resources["ButtonBackground"]
+                    };
+                    var name = Label(route.Title, !entry.Visible);
+                    name.IsTextSelectionEnabled = false;
+                    name.FontSize = Ui.Scale(13);
+                    var row = Dashboard.Line(name, entry.Visible ? toggle : Row(SettingsLayout.Hint(L("在「更多」中")), toggle));
+                    var line = Dashboard.Line(new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 8, Children = { handle, icon }
+                    }, row);
+                    line.ColumnDefinitions[0].Width = GridLength.Auto;
+                    line.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+                    line.Padding = new Thickness(6, 0, 14, 0);
+                    line.MinHeight = 46;
+                    if (index > first) line.BorderThickness = new Thickness(0, 1, 0, 0);
+                    line.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+                    list.Children.Add(line);
+                    var offset = new TranslateTransform();
+                    line.RenderTransform = offset;
+                    grip.DragStarted += (_, _) =>
+                    {
+                        Canvas.SetZIndex(line, 1);
+                        line.Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+                    };
+                    grip.DragDelta += (_, e) => offset.Y = Math.Clamp(offset.Y + e.VerticalChange,
+                        (first - index) * line.ActualHeight, (last - index) * line.ActualHeight);
+                    grip.DragCompleted += (_, e) =>
+                    {
+                        int move = (int)Math.Round(offset.Y / Math.Max(1, line.ActualHeight));
+                        offset.Y = 0;
+                        line.Background = null;
+                        Canvas.SetZIndex(line, 0);
+                        if (!e.Canceled && grip.IsLoaded) Move(move);
+                    };
+                    grip.KeyDown += (_, e) =>
+                    {
+                        if (e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
+                        e.Handled = true;
+                        Move(e.Key == VirtualKey.Up ? -1 : 1);
+                    };
+                    if (focus == entry.Id)
+                    {
+                        Control target = onGrip ? grip : toggle;
+                        target.Loaded += (_, _) => target.Focus(FocusState.Programmatic);
+                    }
+                }
+                var section = Stack(SettingsLayout.Hint(L(group.Key)), new Border
+                {
+                    Style = StyleFor("PanelCard"), Padding = new Thickness(0), CornerRadius = new CornerRadius(10), Child = list
+                });
+                section.Spacing = 7;
+                groups.Add(section);
+            }
+            Arrange();
+        }
+        reset.Click += (_, _) => SaveLayout(SidebarEntry.Defaults());
+        Render();
+        columns.SizeChanged += (_, args) =>
+        {
+            bool narrow = args.NewSize.Width < 620;
+            if (narrow == compact) return;
+            compact = narrow;
+            Arrange();
+        };
+        var open = Dashboard.Quiet(L("自定义侧栏"), () =>
         {
             Navigate("/sidebar");
             return Task.CompletedTask;
-        })));
+        });
+        return Stack(Dashboard.Line(Dashboard.Heading(L("侧边栏布局"), true), Row(open, reset), 470),
+            SettingsLayout.Hint(L("拖动左侧把手可在同一分组内调整顺序，分组之间不能互相移动。关闭开关的页面会收进「更多」，「更多」始终固定在侧边栏底部。")),
+            columns);
     }
 
     private static Panel AccentPalette(TextBox field)

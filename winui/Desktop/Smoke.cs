@@ -259,6 +259,12 @@ public sealed partial class MainWindow
                                 Overlays.Children[0] != policies.MemberDrawer)
                                 throw new InvalidOperationException("The policy shelf must start with only its own drawer, closed.");
                         }
+                        else if (page is Views.ProcessesPage or Views.ProfilesPage)
+                        {
+                            if (Overlays.Children.Count != 1 || Overlays.Children[0] is not SplitView { IsPaneOpen: false } sheet ||
+                                (page is Views.ProfilesPage profiles && sheet != profiles.Details))
+                                throw new InvalidOperationException("Expected only the current page's closed detail drawer.");
+                        }
                         else if (Overlays.Children.Count != 0)
                             throw new InvalidOperationException("A previous page left its drawer attached.");
                         if (page is Views.OverviewPage overviewPage)
@@ -301,7 +307,17 @@ public sealed partial class MainWindow
                                 !tools.Children.OfType<ComboBox>().Any())
                                 throw new InvalidOperationException("The sort controls are missing from the header.");
                         }
-                        else if (page is not Views.ProfilesPage && HeaderAccessory.Child != null)
+                        else if (page is Views.ProfilesPage or Views.ConnectionsPage)
+                        {
+                            if (HeaderAccessory.Child is not Panel { IsLoaded: true, ActualWidth: > 0 })
+                                throw new InvalidOperationException("Page actions are missing from the header.");
+                        }
+                        else if (page is Views.OverridesPage)
+                        {
+                            if (HeaderAccessory.Child is not BitmapIcon { IsLoaded: true })
+                                throw new InvalidOperationException("The override header icon is missing.");
+                        }
+                        else if (HeaderAccessory.Child != null)
                             throw new InvalidOperationException("Header action remained after navigation.");
                         if (page is Views.MitmStatusPage)
                         {
@@ -686,10 +702,8 @@ public sealed partial class MainWindow
                     throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");
                 break;
             case Views.PoliciesPage policy:
-                var groups = (ListView)page.FindName("GroupList");
-                groups.SelectedItem = "Smoke";
-                if (groups.SelectedItem as string != "Smoke" ||
-                    policy.SelectedMember != "DIRECT")
+                policy.OpenMembers("Smoke");
+                if (!policy.MemberDrawer.IsPaneOpen || policy.SelectedMember != "DIRECT")
                     throw new InvalidOperationException("Missing live selector or current member.");
                 break;
             case Views.RulesPage:

@@ -23,7 +23,7 @@ internal sealed partial class GeneralPage : EditorPage
         ResetEditors();
         _webDavChanges = null;
         Body.Children.Add(Preferences(settings, startup));
-        Body.Children.Add(Card(L("打开目录"), Row(
+        Body.Children.Add(Card(L("打开目录"), ActionRow(
             ActionButton(L("应用目录"), () => Call("app:open-directory", "application")),
             ActionButton(L("工作目录"), () => Call("app:open-directory", "working")),
             ActionButton(L("内核目录"), () => Call("app:open-directory", "kernel")),
@@ -185,14 +185,14 @@ internal sealed partial class GeneralPage : EditorPage
             PreferencesList(L("语言"), Setting(L("界面、托盘和通知语言"), language)),
             startupGroup, trayGroup,
             Card(L("配置文件"), Label(L("配置页「外部编辑」使用的程序。未选择时用系统默认应用打开 .yaml 文件。"), true),
-                editor, Row(ActionButton(L("选择编辑器"), async () =>
+                editor, ActionRow(ActionButton(L("选择编辑器"), async () =>
                 {
                     var path = await Call("profiles:pick-editor");
                     if (path.ValueKind == JsonValueKind.String) editor.Text = path.GetString()!;
                 }), ActionButton(L("使用系统默认"), () => { editor.Text = ""; return Task.CompletedTask; }))),
             PreferencesList(L("更新"), Setting(L("自动检查更新"), update)),
             PreferencesList(L("系统代理"), Setting(L("守护系统代理"), guard)),
-            delay, save);
+            delay, ActionRow(save));
         preferences.Spacing = 24;
         save.KeyboardAccelerators.Add(new KeyboardAccelerator
         {
@@ -201,36 +201,39 @@ internal sealed partial class GeneralPage : EditorPage
         return preferences;
     }
 
-    private Button BackupAction(string title, Func<Task> action) =>
+    private Button BackupAction(string title, Func<Task> action, bool primary = false) =>
         ActionButton(title, async () =>
         {
             if (backingUp) throw new InvalidOperationException(L("另一个备份操作仍在进行，请稍候。"));
             backingUp = true;
             try { await action(); }
             finally { backingUp = false; }
-        });
+        }, primary);
 
     private Border LocalBackup()
     {
         var pass = new PasswordBox { Header = L("加密口令"), PlaceholderText = L("8 至 256 个字符"), Width = 210, MaxLength = 256 };
         var verify = new PasswordBox { Header = L("再次输入口令"), Width = 210, MaxLength = 256 };
-        var restore = new PasswordBox { Header = L("备份文件口令"), Width = 210, MaxLength = 256 };
-        return Card(L("本地配置备份"), Label(L("请妥善保管口令。丢失后无法恢复加密备份。"), true),
-            Row(pass, verify), BackupAction(L("导出加密备份"), async () =>
-            {
-                if (pass.Password.Length < 8 || pass.Password != verify.Password)
-                    throw new ArgumentException(L("请输入至少 8 位的口令，且两次输入必须一致。"));
-                if (!(await Call("backup:create", pass.Password)).Bool("saved")) return;
-                pass.Password = verify.Password = "";
-                await Notice(L("备份已导出"), L("请将加密口令与备份文件分开存放。"));
-            }),
-            Row(restore, BackupAction(L("选择备份并预览"), async () =>
-            {
-                if (restore.Password.Length < 8) throw new ArgumentException(L("请输入备份文件的加密口令。"));
-                var preview = await Call("backup:preview", restore.Password);
-                restore.Password = "";
-                await Restore(preview);
-            })));
+        var restore = new PasswordBox { Header = L("备份文件口令"), Width = 210, MaxLength = 256, HorizontalAlignment = HorizontalAlignment.Left };
+        var export = BackupAction(L("导出加密备份"), async () =>
+        {
+            if (pass.Password.Length < 8 || pass.Password != verify.Password)
+                throw new ArgumentException(L("请输入至少 8 位的口令，且两次输入必须一致。"));
+            if (!(await Call("backup:create", pass.Password)).Bool("saved")) return;
+            pass.Password = verify.Password = "";
+            await Notice(L("备份已导出"), L("请将加密口令与备份文件分开存放。"));
+        });
+        var preview = BackupAction(L("选择备份并预览"), async () =>
+        {
+            if (restore.Password.Length < 8) throw new ArgumentException(L("请输入备份文件的加密口令。"));
+            var result = await Call("backup:preview", restore.Password);
+            restore.Password = "";
+            await Restore(result);
+        });
+        var exportRow = Dashboard.Line(Row(pass, verify), export, stackBelow: 650);
+        var restoreRow = Dashboard.Line(restore, preview, stackBelow: 650);
+        export.VerticalAlignment = preview.VerticalAlignment = VerticalAlignment.Bottom;
+        return Card(L("本地配置备份"), Label(L("请妥善保管口令。丢失后无法恢复加密备份。"), true), exportRow, restoreRow);
     }
 
     private static async Task Restore(JsonElement preview)
@@ -253,7 +256,7 @@ internal sealed partial class GeneralPage : EditorPage
         if (await dialog.ShowAsync()) await Call("backup:restore", preview.Str("token"));
     }
 
-    private Border WebDav(JsonElement settings)
+    private StackPanel WebDav(JsonElement settings)
     {
         var address = new TextBox { Header = L("服务器地址"), PlaceholderText = "https://example.com/dav/", IsSpellCheckEnabled = false };
         var path = new TextBox { Header = L("远程文件路径"), PlaceholderText = $"backup/backup{Extension}", IsSpellCheckEnabled = false };
@@ -338,16 +341,18 @@ internal sealed partial class GeneralPage : EditorPage
             }
             else throw new InvalidOperationException(L("未能确认远程备份已保存，请检查 WebDAV 目录。"));
         }
-        return Card(L("WebDAV 备份"), summary, address, path, destination, Row(account, pass, key),
+        var fields = Card(L("WebDAV 备份"), summary, address, path, destination, Row(account, pass, key),
             Label(L("仅支持 HTTPS。保存设置时会将凭据保存在本机。定时备份会覆盖同名文件。"), true),
-            Row(auto, hours), Row(BackupAction(L("保存设置"), () => Perform("backup:webdav-save")),
-                BackupAction(L("立即上传"), () => Perform("backup:webdav-upload")),
-                BackupAction(L("下载并预览"), () => Perform("backup:webdav-preview")),
-                BackupAction(L("清除凭据"), async () =>
-                {
-                    if (await Confirm(L("清除凭据"), L("将移除本机保存的 WebDAV 密码与加密口令，并停用定时备份。确定继续吗？")))
-                        Display(await Call("backup:webdav-forget"));
-                })));
+            Row(auto, hours));
+        return Stack(fields, ActionRow(
+            BackupAction(L("清除凭据"), async () =>
+            {
+                if (await Confirm(L("清除凭据"), L("将移除本机保存的 WebDAV 密码与加密口令，并停用定时备份。确定继续吗？")))
+                    Display(await Call("backup:webdav-forget"));
+            }),
+            BackupAction(L("立即上传"), () => Perform("backup:webdav-upload")),
+            BackupAction(L("下载并预览"), () => Perform("backup:webdav-preview")),
+            BackupAction(L("保存设置"), () => Perform("backup:webdav-save"), true)));
     }
 
     private static string WebDavUrl(string address, string path)

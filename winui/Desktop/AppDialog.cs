@@ -39,8 +39,7 @@ internal sealed partial class AppDialog : Grid
         cancel = ActionButton(action.Length == 0 ? L("关闭") : L("取消"), Cancel);
         Accept = ActionButton(action, SubmitAsync, true);
         Accept.Visibility = action.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var footer = Row(cancel, Accept);
-        footer.HorizontalAlignment = HorizontalAlignment.Right;
+        var footer = ActionRow(cancel, Accept);
         var layout = new Grid
         {
             RowSpacing = 18,

@@ -174,7 +174,7 @@ internal sealed partial class MitmPage : MitmStatusPage
 
         var certificate = Stack(Section(L("CA 证书"), "SystemFillColorCautionBrush"));
         var icon = CertificateIcon(ca.Bool("trusted"));
-        var actions = new StackPanel { Spacing = 9, MaxWidth = 182, HorizontalAlignment = HorizontalAlignment.Left };
+        var actions = new StackPanel { Spacing = 9, MaxWidth = 182, HorizontalAlignment = HorizontalAlignment.Right };
         var description = Stack();
         description.Spacing = 4;
         var banner = Dashboard.Line(icon, description);
@@ -229,8 +229,6 @@ internal sealed partial class MitmPage : MitmStatusPage
         }
         var operations = Dashboard.Line(Label(L("操作")), actions, 260);
         operations.Margin = new Thickness(24, 8, 0, 0);
-        operations.ColumnDefinitions[0].Width = GridLength.Auto;
-        operations.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
         ((FrameworkElement)operations.Children[0]).VerticalAlignment = VerticalAlignment.Top;
         certificate.Children.Add(operations);
 
@@ -335,7 +333,7 @@ internal sealed partial class MitmPage : MitmStatusPage
         if (skip)
         {
             options.Children.Add(Label(L("当前已跳过服务器证书验证。")));
-            options.Children.Add(Manage(L("恢复证书验证"), L("恢复后将拒绝服务器证书无效的连接。"), "mitm:set-skip-verify", false));
+            options.Children.Add(ActionRow(Manage(L("恢复证书验证"), L("恢复后将拒绝服务器证书无效的连接。"), "mitm:set-skip-verify", false)));
         }
         else options.Children.Add(Note(L("已开启服务器证书验证。")));
         var http2 = settings.Bool("http2");
@@ -351,7 +349,7 @@ internal sealed partial class MitmPage : MitmStatusPage
         layout.Margin = new Thickness(0, 6, 0, 0);
         layout.SizeChanged += (_, args) => domains.MinHeight = args.NewSize.Width < 660 ? 130 : 420;
         Body.Children.Add(layout);
-        Body.Children.Add(Row(Link(L("最近解密的请求…"), async () =>
+        Body.Children.Add(ActionRow(Link(L("最近解密的请求…"), async () =>
         {
             var rows = (await Call("mitm:recent-requests")).Rows().ToArray();
             await View(this, L("最近请求"), rows.Length == 0 ? L("暂无请求记录。") : string.Join("\n", rows.Select(r =>

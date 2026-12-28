@@ -215,7 +215,7 @@ internal sealed partial class ActivityPage
         countersPanel = Row(directCount, memory, upRate.Total, downRate.Total);
         var more = new Expander { Header = L("更多选项"), HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = Stack(picker, summary, Row(choose, query), Dashboard.Heading(L("网络延迟")), delay, countersPanel) };
+            Content = Stack(picker, summary, ActionRow(choose, query), Dashboard.Heading(L("网络延迟")), delay, countersPanel) };
         var body = Stack(Dashboard.Line(Caption(L("出口网络信息")), Row(refresh, reveal)), table, error,
             new Border { Height = 1, Background = Color("DividerStrokeColorDefaultBrush") }, tests);
         var auto = SettingsLayout.Switch(L("自动查询外部 IP"), session.AutoIp);

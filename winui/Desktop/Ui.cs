@@ -116,11 +116,18 @@ internal static class Ui
         return stack;
     }
 
-    public static Panel Row(params UIElement[] children)
+    public static ButtonRow Row(params UIElement[] children)
     {
         var row = new ButtonRow();
         foreach (var child in children) row.Children.Add(child);
         return row;
+    }
+
+    public static ButtonRow ActionRow(params UIElement[] children)
+    {
+        var actions = Row(children);
+        actions.Trailing = true;
+        return actions;
     }
 
     internal static Grid TileGrid(IEnumerable<FrameworkElement> tiles, double minWidth, double gap = 15)
@@ -303,52 +310,66 @@ internal static class Ui
 // Toolbar controls keep their natural widths, wrapping as the user narrows the window.
 internal sealed partial class ButtonRow : Panel
 {
+    private const double Gap = 8;
+    private readonly List<(int Start, int End, double Width, double Height)> lines = [];
+    internal bool Trailing { get; set; }
+    internal double NaturalWidth { get; private set; }
+
     protected override Size MeasureOverride(Size availableSize)
     {
-        foreach (var child in Children)
+        // Auto columns and fractional display scales can round the arranged width
+        // down. Only measurement may add lines, since it reserves their height.
+        lines.Clear();
+        NaturalWidth = 0;
+        // Pack action rows from the right so Preview and Save stay together.
+        int count = Children.Count;
+        int start = -1;
+        double width = 0, height = 0, widest = 0, total = 0;
+        void Finish(int end)
+        {
+            lines.Add(Trailing ? (count - end, count - start, width, height) : (start, end, width, height));
+            widest = Math.Max(widest, width);
+            total += height + (lines.Count == 1 ? 0 : Gap);
+        }
+        for (int i = 0; i < count; ++i)
+        {
+            var child = Children[Trailing ? count - 1 - i : i];
             child.Measure(new Size(availableSize.Width, double.PositiveInfinity));
-        return Layout(availableSize.Width, false);
+            if (child.Visibility == Visibility.Collapsed) continue;
+            var size = child.DesiredSize;
+            NaturalWidth += size.Width + (start < 0 ? 0 : Gap);
+            if (start >= 0 && width + Gap + size.Width > availableSize.Width)
+            {
+                Finish(i);
+                start = -1;
+                width = height = 0;
+            }
+            if (start < 0) start = i;
+            else width += Gap;
+            width += size.Width;
+            height = Math.Max(height, size.Height);
+        }
+        if (start >= 0) Finish(count);
+        if (Trailing) lines.Reverse();
+        return new Size(widest, total);
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        Layout(finalSize.Width, true);
-        return finalSize;
-    }
-
-    private Size Layout(double width, bool arrange)
-    {
-        const int gap = 8;
-        double x = 0, y = 0, height = 0, used = 0;
-        int start = 0;
-        for (int i = 0; i <= Children.Count; ++i)
+        double y = 0;
+        foreach (var line in lines)
         {
-            bool end = i == Children.Count;
-            if (!end && Children[i].Visibility == Visibility.Collapsed) continue;
-            var size = end ? default : Children[i].DesiredSize;
-            if (end || (x > 0 && x + gap + size.Width > width))
+            double x = Trailing ? Math.Max(0, finalSize.Width - line.Width) : 0;
+            for (int i = line.Start; i < line.End; ++i)
             {
-                if (arrange)
-                {
-                    double offset = 0;
-                    for (int j = start; j < i; ++j)
-                    {
-                        var child = Children[j];
-                        if (child.Visibility == Visibility.Collapsed) continue;
-                        child.Arrange(new Rect(offset, y, child.DesiredSize.Width, height));
-                        offset += child.DesiredSize.Width + gap;
-                    }
-                }
-                used = Math.Max(used, x);
-                y += height;
-                if (end) break;
-                y += gap;
-                start = i;
-                height = x = 0;
+                var child = Children[i];
+                if (child.Visibility == Visibility.Collapsed) continue;
+                var size = child.DesiredSize;
+                child.Arrange(new Rect(x, y, size.Width, line.Height));
+                x += size.Width + Gap;
             }
-            x += (x > 0 ? gap : 0) + size.Width;
-            height = Math.Max(height, size.Height);
+            y += line.Height + Gap;
         }
-        return new Size(used, y);
+        return finalSize;
     }
 }

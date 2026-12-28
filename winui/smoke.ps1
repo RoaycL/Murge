@@ -125,7 +125,7 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup|resume)$' })
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup|resume|pending|actions|local)$' })
         if ('activity-resume' -notin $shots.BaseName) { throw "Missing activity navigation evidence" }
         if ($pages.Count -ne 108) { throw "Expected all 27 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
         foreach ($theme in @('', '-dark')) {
@@ -136,7 +136,9 @@ try {
                 $suffix = "${size}${theme}"
                 foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "profile-proxy${suffix}",
                     "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
-                    "profiles${suffix}-modal", "resources${suffix}-health")) {
+                    "profiles${suffix}-modal", "resources${suffix}-health", "resources${suffix}-pending",
+                    "resources${suffix}-actions", "network${suffix}-actions", "dns-sniffer${suffix}-actions",
+                    "kernel-settings${suffix}-actions", "devices${suffix}-drawer")) {
                     if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
                 }
             }

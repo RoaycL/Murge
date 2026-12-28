@@ -25,12 +25,12 @@ internal sealed partial class LocalRulesPage : NativePage
         Body.Children.Clear();
         Body.Children.Add(Card(L("本地规则"),
             Label(L("保存在订阅之外，按列表顺序优先匹配。更新订阅后仍会保留。"), true),
-            Row(ActionButton(L("添加规则"), () => EditRule(default), true),
-                ActionButton(L("运行规则"), () => { Ui.Navigate("/rules"); return Task.CompletedTask; })),
+            Dashboard.Line(ActionButton(L("运行规则"), () => { Ui.Navigate("/rules"); return Task.CompletedTask; }),
+                ActionButton(L("添加规则"), () => EditRule(default), true)),
             Browse(rules, L("搜索本地规则"), r =>
                 $"{(!r.Bool("enabled") ? L("已停用") : skipped.Contains(r.Str("id")) ? L("策略不存在，已跳过") : L("已启用"))}    {r.Str("rule")}",
                 r => Stack(Label(r.Str("rule")),
-                    Row(ActionButton(L("编辑"), () => EditRule(r)),
+                    ActionRow(ActionButton(L("编辑"), () => EditRule(r)),
                         ActionButton(r.Bool("enabled") ? L("停用") : L("启用"), () => ChangeRule(r, "toggle")),
                         Move(r, true), Move(r, false),
                         ActionButton(L("删除"), () => ChangeRule(r, "delete")))), L("尚未添加本地规则。"))));
@@ -46,7 +46,7 @@ internal sealed partial class LocalRulesPage : NativePage
                     "disable" => L("已停用"),
                     "replace" => LF($"替换为 {e.Str("replacement")}"),
                     _ => LF($"改用 {e.Str("newTarget")}")
-                }), Row(ActionButton(L("修改"), async () =>
+                }), ActionRow(ActionButton(L("修改"), async () =>
                 {
                     await EditSubscription(this, state, e.Str("ruleType"), e.Str("payload"), e.Str("target"), e);
                     await LoadAsync(default);

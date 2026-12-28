@@ -77,7 +77,7 @@
                                                 <TextBlock Text="{Binding Chain}" Style="{StaticResource DetailValue}" />
                                             </StackPanel>
                                         </StackPanel>
-                                        <ContentControl x:Name="Diagnose" />
+                                        <ContentControl x:Name="Diagnose" HorizontalContentAlignment="Right" />
                                     </StackPanel>
                                 </Border>
                                 <ContentControl x:Name="AddRule" HorizontalContentAlignment="Stretch" />
@@ -107,7 +107,7 @@
                                             <TextBlock Grid.Row="3" Text="{lang:Local Text='开始时间'}" Style="{StaticResource ColumnLabel}" />
                                             <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Start}" Style="{StaticResource DetailValue}" />
                                         </Grid>
-                                        <Button x:Name="CloseConnection" Content="{lang:Local Text='关闭连接'}" Click="CloseClicked"
+                                        <Button x:Name="CloseConnection" Content="{lang:Local Text='关闭连接'}" Click="CloseClicked" HorizontalAlignment="Right"
                                                 Visibility="{Binding CloseVisibility}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
                                     </StackPanel>
                                 </Border>

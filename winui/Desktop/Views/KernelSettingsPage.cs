@@ -173,9 +173,8 @@ internal sealed partial class KernelSettingsPage : EditorPage
         Body.Children.Add(FieldGroup(L("功能开关"),
             Fields(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", L("TCP 并发连接")), form.Flag("unifiedDelay", L("统一延迟")),
                 form.Flag("storeSelected", L("记住策略组选择")), form.Flag("storeFakeIp", L("保留 Fake-IP 映射")))));
-        submit.HorizontalAlignment = HorizontalAlignment.Right;
         Body.Children.Add(submit);
-        Body.Children.Add(Card(L("相关配置"), Row(SettingsForm.Inspect("core", L("内核")),
+        Body.Children.Add(Card(L("相关配置"), ActionRow(SettingsForm.Inspect("core", L("内核")),
             ActionButton(L("地理数据库"), () => { Navigate("/resources"); return Task.CompletedTask; }))));
     }
 
@@ -235,9 +234,7 @@ internal sealed partial class KernelSettingsPage : EditorPage
         var specific = new StackPanel { Visibility = Visibility.Collapsed };
         manage.Checked += (_, _) => specific.Visibility = Visibility.Visible;
         manage.Unchecked += (_, _) => specific.Visibility = Visibility.Collapsed;
-        var commands = Row(channel, change, manage);
-        commands.HorizontalAlignment = HorizontalAlignment.Right;
-        versionArea.Children.Add(commands);
+        versionArea.Children.Add(ActionRow(channel, change, manage));
         var install = ActionButton(L("安装并切换"), async () =>
         {
             if (versions.SelectedItem is not string tag) return;
@@ -246,7 +243,7 @@ internal sealed partial class KernelSettingsPage : EditorPage
         });
         install.IsEnabled = false;
         versions.SelectionChanged += (_, _) => install.IsEnabled = versions.SelectedIndex >= 0;
-        specific.Children.Add(Row(versions, ActionButton(L("获取版本列表"), () => Update("kernel-manager:list-versions")), install));
+        specific.Children.Add(ActionRow(versions, ActionButton(L("获取版本列表"), () => Update("kernel-manager:list-versions")), install));
         versionArea.Children.Add(specific);
         Display(initial);
         var current = new StackPanel { Spacing = 5, Children = { Hint(L("当前内核")), summary } };
@@ -388,6 +385,7 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
         }
         var feedback = Label("", true);
         feedback.Visibility = Visibility.Collapsed;
+        feedback.TextAlignment = TextAlignment.Right;
         var button = ActionButton(L("保存设置"), async () =>
         {
             feedback.Visibility = Visibility.Collapsed;
@@ -397,18 +395,8 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
             feedback.Text = message;
             feedback.Visibility = Visibility.Visible;
         }, true);
-        var controls = Row(button);
-        if (preview != null)
-            controls.Children.Add(ActionButton(L("预览配置"), async () =>
-            {
-                var model = Read();
-                // The core preview echoes a supplied controller secret verbatim.
-                model.Remove("controllerSecret");
-                var text = (await Call(preview, model)).GetString() ?? "";
-                if (preview == "core-settings:preview")
-                    text = string.Join("\n", text.Split('\n').Where(line => !line.StartsWith("secret:", StringComparison.Ordinal)));
-                await Notice(L("配置预览"), string.IsNullOrWhiteSpace(text) ? L("当前设置没有附加配置。") : SafePreview(text));
-            }));
+        var controls = ActionRow();
+        if (inspect != null) controls.Children.Add(inspect);
         controls.Children.Add(ActionButton(L("恢复默认"), async () =>
         {
             if (!await Confirm(L("恢复默认设置"), L("将立即重置此项配置并刷新本页。其他区域尚未保存的编辑也会丢失。"))) return;
@@ -423,7 +411,18 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
             await Call(save, defaults);
             if (page.IsLoaded) await page.RefreshAsync(CancellationToken.None);
         }));
-        if (inspect != null) controls.Children.Add(inspect);
+        if (preview != null)
+            controls.Children.Add(ActionButton(L("预览配置"), async () =>
+            {
+                var model = Read();
+                // The core preview echoes a supplied controller secret verbatim.
+                model.Remove("controllerSecret");
+                var text = (await Call(preview, model)).GetString() ?? "";
+                if (preview == "core-settings:preview")
+                    text = string.Join("\n", text.Split('\n').Where(line => !line.StartsWith("secret:", StringComparison.Ordinal)));
+                await Notice(L("配置预览"), string.IsNullOrWhiteSpace(text) ? L("当前设置没有附加配置。") : SafePreview(text));
+            }));
+        controls.Children.Add(button);
         return Stack(controls, feedback);
     }
 }

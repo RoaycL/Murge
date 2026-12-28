@@ -454,7 +454,7 @@ internal sealed partial class ProfilesPage : NativePage
         editor.TextChanged += (_, _) => status.Text = "";
         var fields = new List<UIElement>();
         if (create) fields.Add(name);
-        fields.AddRange(new UIElement[] { editor, validate, status });
+        fields.AddRange(new UIElement[] { editor, ActionRow(validate), status });
         if (create) fields.Add(activate);
         JsonElement imported = default;
         if (await Edit(this, create ? L("导入配置") : LF($"编辑 · {name.Text}"), create ? L("导入") : L("保存"), async () =>

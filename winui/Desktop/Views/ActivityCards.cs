@@ -13,6 +13,8 @@ internal static class Dashboard
 {
     internal static Grid Line(FrameworkElement content, FrameworkElement action, int stackBelow = 0)
     {
+        if (action is ButtonRow row) row.Trailing = true;
+        else if (action is Button or HyperlinkButton) action.HorizontalAlignment = HorizontalAlignment.Right;
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -413,7 +415,7 @@ internal sealed partial class ActivityPage
             Display(items.Count - 1);
             list.ScrollIntoView(list.SelectedItem);
         });
-        var controls = Row(add, Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
+        var controls = ActionRow(add, Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
         {
             items = InitialLayout().ToList();
             Display(0);

@@ -1,51 +1,79 @@
 using System.Net;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
 
-internal sealed partial class DevicesPage : NativePage
+internal sealed partial class DevicesPage : Page, IRefreshPage
 {
     private readonly ActiveConnections groups;
-    private readonly TextBlock adapters = Label("", true);
+    private readonly FrameworkElement hint;
+    private string adapters = "";
     private bool closing;
     private int generation;
-    public override bool AutoRefresh => true;
 
     public DevicesPage()
     {
-        groups = new ActiveConnections(false, L("断开所选设备的连接"), CloseDevice);
-        Body.Children.Add(groups.View);
-        var hint = Label(L("设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。"), true);
-        hint.FontSize = Ui.Scale(11);
         var overview = new HyperlinkButton { Content = L("前往概览"), FontSize = Ui.Scale(11) };
         overview.Click += (_, _) => Navigate("/overview");
-        var local = Dashboard.Quiet(L("本机地址"), () => Notice(L("本机地址"), adapters.Text));
-        local.FontSize = Ui.Scale(11);
-        Body.Spacing = 4;
-        Body.Children.Add(Dashboard.Line(hint, Row(overview, local), stackBelow: 450));
+        var local = Dashboard.Quiet(L("本机地址"), () => Notice(L("本机地址"), adapters), "\uE968");
+        local.Content = AppIcons.Create("Laptop", 16);
+        local.Padding = new Thickness(6);
+        var text = SettingsLayout.Hint(L("设备按来源 IP 区分。其他设备需通过本机的局域网代理或网关接入，才能在此显示。"));
+        hint = Dashboard.Line(text, overview, 420);
+        hint.Margin = new Thickness(14, 8, 14, 8);
+        hint.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(hint, "DeviceLanHint");
+        groups = new ActiveConnections(false, L("关闭该地址的全部连接"), CloseDevice, this, local, hint);
+        Content = groups.View;
     }
 
-    protected override async Task LoadAsync(CancellationToken token)
+    public async Task RefreshAsync(CancellationToken token)
     {
         if (closing) return;
         var version = ++generation;
+        if (!await groups.Ready(token)) return;
+        var snapshot = await Call("mihomo:get-connections");
         var local = await Call("app:list-local-addresses");
         if (token.IsCancellationRequested || version != generation) return;
         var addresses = local.Rows().Select(a => a.Str("address")).ToHashSet();
-        adapters.Text = addresses.Count == 0 ? L("未发现本机网卡地址。") :
+        adapters = addresses.Count == 0 ? L("未发现本机网卡地址。") :
             string.Join("\n", local.Rows().Select(a => $"{a.Str("name")}   {a.Str("address")}"));
-        if (!await groups.Ready(token)) return;
-        var snapshot = await Call("mihomo:get-connections");
-        if (token.IsCancellationRequested || version != generation) return;
-        groups.Update(snapshot, address =>
+
+        bool localOnly = true;
+        groups.Update(snapshot, (address, connections) =>
         {
-            if (!IPAddress.TryParse(address, out var ip)) return L("未知地址");
-            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-            if (IPAddress.IsLoopback(ip)) return L("本机 · 回环地址");
-            if (ip.GetAddressBytes() is [198, 18 or 19, _, _]) return L("本机 · TUN");
-            return addresses.Contains(ip.ToString()) ? L("本机 · 网卡地址") : L("来源地址");
+            var device = Classify(address, addresses,
+                connections.Any(c => c.Get("metadata").Str("type").Equals("tun", StringComparison.OrdinalIgnoreCase)));
+            localOnly &= device.Local;
+            return device.Kind;
         });
+        // Only the running core knows what it actually exposes. A missing or
+        // unreadable setting must not imply that the LAN proxy is disabled.
+        bool needsHint = false;
+        if (localOnly)
+        {
+            try { needsHint = (await Call("mihomo:get-config")).Get("allow-lan").ValueKind == JsonValueKind.False; }
+            catch (CoreException) { /* Optional hint. Keep the live device list available. */ }
+        }
+        if (!token.IsCancellationRequested && version == generation)
+            hint.Visibility = needsHint ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // The controller reports an address and inbound, not the client's hardware or OS.
+    internal static (bool Local, string Kind) Classify(string address, HashSet<string> local, bool tun)
+    {
+        if (!IPAddress.TryParse(address, out var ip)) return (false, L("未知地址"));
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip)) return (true, L("本机 · 回环地址"));
+        var bytes = ip.GetAddressBytes();
+        if (bytes is [198, 18 or 19, _, _]) return (true, L("本机 · TUN"));
+        if (local.Contains(ip.ToString())) return (true, tun ? L("本机 · TUN") : L("本机"));
+        if (bytes is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _] or [169, 254, _, _]
+            || ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal)
+            return (false, tun ? L("局域网设备 · 网关") : L("局域网设备 · 代理"));
+        return (false, L("其他地址"));
     }
 
     private async Task CloseDevice(ActiveConnections.Group group)

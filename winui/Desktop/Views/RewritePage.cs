@@ -74,8 +74,8 @@ internal sealed partial class RewritePage : MitmStatusPage
         categories.Spacing = 12;
         if (!enabled && !Ui.Window.ContrastEnabled) categories.Opacity = 0.55;
         var countHint = Note(enabled ? L("计数包含模块中的规则。") : L("重写已关闭，已保存的配置仍可查看和编辑。"));
-        var note = Row(countHint, Link(L("查看配置规则"), () => ShowRules(rules)),
-            Link(L("编辑全部本地规则…"), () => EditLocal(original)));
+        var note = Dashboard.Line(countHint, ActionRow(Link(L("查看配置规则"), () => ShowRules(rules)),
+            Link(L("编辑全部本地规则…"), () => EditLocal(original))), 460);
         note.Margin = new Thickness(14, 0, 0, 0);
         var column = Stack(categories, note);
         var modules = ModuleList(state.Get("modules").Rows().ToArray(), summary.Int("scriptStoreKeys"));

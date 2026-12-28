@@ -169,6 +169,7 @@ internal sealed partial class ProvidersPage : NativePage
             VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetName(pending, L("仅显示未就绪"));
+        AutomationProperties.SetAutomationId(pending, "ResourcePending");
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
         root.Spacing = 0;
@@ -235,6 +236,12 @@ internal sealed partial class ProvidersPage : NativePage
         update.MinHeight = 28;
         update.MinWidth = 0;
         update.Padding = new Thickness(11, 1, 11, 1);
+        // Keep the button, switch and search icon at the same positions for all
+        // filter states. Measure the localized count label with the live font.
+        var reserve = new TextBlock { Text = LF($"更新所选范围（{entries.Count}）"), Opacity = 0, IsHitTestVisible = false };
+        AutomationProperties.SetAccessibilityView(reserve, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var updateText = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center };
+        update.Content = new Grid { Children = { reserve, updateText } };
         update.Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
         update.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
         var scope = L("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。");
@@ -272,8 +279,7 @@ internal sealed partial class ProvidersPage : NativePage
             });
         }
         onlyPending.Tapped += (_, _) => pending.IsOn = !pending.IsOn;
-        var actions = Row(find, onlyPending, pending, update);
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        var actions = ActionRow(find, onlyPending, pending, update);
         AutomationProperties.SetAutomationId(actions, "ResourceActions");
         var toolbar = Dashboard.Line(tabs, actions);
         AutomationProperties.SetAutomationId(toolbar, "ResourceToolbar");
@@ -284,8 +290,7 @@ internal sealed partial class ProvidersPage : NativePage
         // with the navigation pane open leaves roughly 680 DIP inside this card.
         void Fit(object sender, SizeChangedEventArgs args)
         {
-            static double Width(Panel row) => row.Children.Sum(c => c.DesiredSize.Width) + 8 * (row.Children.Count - 1);
-            bool split = Width(tabs) + Width(actions) + 10 > toolbar.ActualWidth;
+            bool split = tabs.NaturalWidth + actions.NaturalWidth + toolbar.ColumnSpacing > toolbar.ActualWidth;
             Grid.SetColumnSpan(tabs, split ? 2 : 1);
             Grid.SetColumn(actions, split ? 0 : 1);
             Grid.SetColumnSpan(actions, split ? 2 : 1);
@@ -313,7 +318,8 @@ internal sealed partial class ProvidersPage : NativePage
             filters.Pending = pending.IsOn;
             var matching = Filtered().ToArray();
             int count = matching.Count(e => e.Remote);
-            update.Content = filters.Type == "all" && !filters.Pending ? L("全部更新") : LF($"更新所选范围（{count}）");
+            updateText.Text = filters.Type == "all" && !filters.Pending ? L("全部更新") : LF($"更新所选范围（{count}）");
+            AutomationProperties.SetName(update, updateText.Text);
             update.IsEnabled = read == null && count > 0;
             var query = filters.Search.Trim();
             var rows = query.Length == 0 ? matching : matching.Where(e =>

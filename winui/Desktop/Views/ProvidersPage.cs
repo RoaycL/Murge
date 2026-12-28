@@ -378,7 +378,7 @@ internal sealed partial class ProvidersPage : NativePage
                 }
                 if (entry.Remote)
                 {
-                    var refresh = IconButton(L("更新"), AppIcons.Create("RotateCw", 15), () => Update([entry]), entry.Name);
+                    var refresh = IconButton(L("更新"), AppIcons.Create("RotateCw", 15), () => Update(new[] { entry }), entry.Name);
                     refresh.IsEnabled = read == null;
                     tools.Children.Add(refresh);
                 }

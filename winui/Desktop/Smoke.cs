@@ -520,7 +520,7 @@ public sealed partial class MainWindow
     private static void InvokeSmokeButton(Button button)
     {
         if (!button.IsLoaded || !button.IsEnabled || button.ActualWidth <= 0)
-            throw new InvalidOperationException($"Cannot activate '{AutomationProperties.GetName(button)}'.");
+            throw new InvalidOperationException($"Cannot activate '{AutomationProperties.GetName(button)}' loaded={button.IsLoaded} enabled={button.IsEnabled} width={button.ActualWidth}.");
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
     }
@@ -680,6 +680,8 @@ public sealed partial class MainWindow
             Surface.UpdateLayout();
             T Find<T>(string id) where T : FrameworkElement =>
                 Descendants<T>(page).Single(item => AutomationProperties.GetAutomationId(item) == id);
+            await WaitForViewAsync(() => Descendants<Grid>(page).Any(g => AutomationProperties.GetAutomationId(g) == "ResourceToolbar" && g.IsLoaded && g.ActualWidth > 0),
+                "The resource toolbar did not load.");
             var toolbar = Find<Grid>("ResourceToolbar");
             var tabs = Find<Panel>("ResourceTabs");
             var actions = Find<Panel>("ResourceActions");
@@ -698,11 +700,15 @@ public sealed partial class MainWindow
                 (!compact && (split || !singleLine)) || (split ? actionOrigin.Y < tabOrigin.Y + tabs.ActualHeight - 1 :
                     actionOrigin.X < tabOrigin.X + tabs.ActualWidth - 1))
                 throw new InvalidOperationException($"Resource toolbar layout failed: width {toolbar.ActualWidth}, split={split}, singleLine={singleLine}.");
-            var health = Descendants<Button>(table).Single(button =>
+            Button? Health() => Descendants<Button>(table).FirstOrDefault(button =>
                 AutomationProperties.GetAutomationId(button) == "ResourceHealthButton" &&
                 AutomationProperties.GetName(button) == $"{L("健康检查")} · Edge");
-            InvokeSmokeButton(health);
-            await WaitForViewAsync(() => Descendants<TextBlock>(table).Any(t => t.Text == "29 ms"),
+            // A SizeChanged or pending filter callback may replace the row
+            // between insertion and Loaded. Always query the live table.
+            await WaitForViewAsync(() => Health() is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0 },
+                "The health button was not ready after the catalog loaded.");
+            InvokeSmokeButton(Health()!);
+            await WaitForViewAsync(() => Descendants<TextBlock>(table).Any(t => t is {Text: "29 ms", IsLoaded: true, ActualWidth: > 0}),
                 "The resource health action did not show the latest measurement.");
             var details = Find<ContentControl>("ResourceHealth");
             var values = Descendants<TextBlock>(details).ToArray();

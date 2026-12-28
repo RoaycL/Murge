@@ -39,6 +39,7 @@ internal sealed partial class ResourcesPage : EditorPage
     private void BuildGeodata(JsonElement original)
     {
         var enabled = Switch(L("使用此处的地理数据设置"), original.Bool("enabled"));
+        AutomationProperties.SetAutomationId(enabled, "GeodataEnabled");
         var dat = Switch(L("使用 GeoData 数据格式"), original.Bool("geodataMode"));
         var loader = new ComboBox
         {

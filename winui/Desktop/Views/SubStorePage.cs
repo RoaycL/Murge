@@ -42,6 +42,10 @@ internal sealed partial class SubStorePage : NativePage
         Grid.SetRow(frame, 1);
         Content = grid;
         SizeChanged += (_, e) => toolbar.MaxWidth = Math.Max(200, e.NewSize.Width - Ui.Scale(200));
+        ActualThemeChanged += (_, _) =>
+        {
+            if (frame.Child is WebView2 { CoreWebView2: { } core }) ApplyTheme(core);
+        };
         Loaded += (_, _) => Ui.Window.SetHeaderAccessory(toolbar);
         Unloaded += (_, _) => CloseLocalPage();
         Body.Spacing = 22;
@@ -68,6 +72,9 @@ internal sealed partial class SubStorePage : NativePage
         var origin = $"http://127.0.0.1:{port}";
         return new Uri($"{origin}/?api={origin}");
     }
+
+    private void ApplyTheme(CoreWebView2 core) => core.Profile.PreferredColorScheme = ActualTheme == ElementTheme.Dark
+        ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
 
     internal static bool SameService(Uri origin, string target) =>
         Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp &&
@@ -98,6 +105,7 @@ internal sealed partial class SubStorePage : NativePage
             await view.EnsureCoreWebView2Async(environment);
             if (frame.Child != view) return;
             var core = view.CoreWebView2;
+            ApplyTheme(core);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
             core.NavigationStarting += (_, e) => e.Cancel = !SameService(url, e.Uri);

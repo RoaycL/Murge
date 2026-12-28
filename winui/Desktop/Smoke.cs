@@ -367,6 +367,7 @@ public sealed partial class MainWindow
                             Back.TransformToVisual(Surface).TransformPoint(new(0, Back.ActualHeight)).Y >
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
+                        if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
                         if (page is Views.DevicesPage devices)
                             await CheckDeviceDrawerAsync(devices, suffixName);

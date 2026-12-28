@@ -125,7 +125,7 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup|resume|pending|actions)$' })
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup|resume|pending|actions|local)$' })
         if ('activity-resume' -notin $shots.BaseName) { throw "Missing activity navigation evidence" }
         if ($pages.Count -ne 108) { throw "Expected all 27 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
         foreach ($theme in @('', '-dark')) {

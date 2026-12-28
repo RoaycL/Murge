@@ -30,6 +30,18 @@ public sealed partial class MainWindow
         if (bars.Length != expected)
             throw new InvalidOperationException($"Expected {expected} save bars on {screenshot}, found {bars.Length}.");
         var scroll = (ScrollViewer)page.Content;
+        ToggleSwitch? edited = null;
+        if (geo)
+        {
+            // Revealing the unsaved label and reset action must not displace Save.
+            var save = bars[0].Children.OfType<Button>().Last();
+            var original = save.TransformToVisual(page).TransformPoint(new(0, 0)).X;
+            edited = Descendants<ToggleSwitch>(page).Single(t => AutomationProperties.GetAutomationId(t) == "GeodataEnabled");
+            edited.IsOn = !edited.IsOn;
+            Surface.UpdateLayout();
+            if (!save.IsEnabled || Math.Abs(original - save.TransformToVisual(page).TransformPoint(new(0, 0)).X) > 1)
+                throw new InvalidOperationException("The unsaved marker displaced or disabled the geodata save action.");
+        }
         foreach (var row in bars)
         {
             var buttons = row.Children.OfType<Button>().ToArray();
@@ -46,12 +58,25 @@ public sealed partial class MainWindow
         scroll.ChangeView(null, top, null, true);
         await WaitForViewAsync(() => Math.Abs(scroll.VerticalOffset - top) < 2, $"Could not reach {screenshot} actions.");
         await CaptureAsync(Smoke.ScreenshotPath(screenshot + "-actions"));
+        if (edited != null) edited.IsOn = !edited.IsOn;
         scroll.ChangeView(null, 0, null, true);
         await WaitForViewAsync(() => scroll.VerticalOffset < 1, "Form did not return to the top.");
     }
 
     private async Task CheckDeviceDrawerAsync(Views.DevicesPage page, string suffix)
     {
+        if (suffix.Length == 0)
+        {
+            var addresses = new HashSet<string> { "192.168.1.2" };
+            foreach (var (ip, tun, own, expected) in new[]
+            {
+                ("::ffff:127.0.0.1", false, true, "本机 · 回环地址"), ("198.19.1.1", false, true, "本机 · TUN"),
+                ("192.168.1.2", false, true, "本机"), ("172.31.2.7", true, false, "局域网设备 · 网关"),
+                ("fd00::3", false, false, "局域网设备 · 代理"), ("172.32.0.1", false, false, "其他地址")
+            })
+                if (Views.DevicesPage.Classify(ip, addresses, tun) != (own, L(expected)))
+                    throw new InvalidOperationException($"Incorrect source classification for {ip}.");
+        }
         var list = Descendants<ListView>(page).Single(v => AutomationProperties.GetAutomationId(v) == "DeviceList");
         var drawer = Overlays.Children.OfType<SplitView>().Single();
         if (list.Items.Count == 0) throw new InvalidOperationException("No device for the live loopback connections.");

@@ -3,11 +3,37 @@ using System.Net.Sockets;
 using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
 
 namespace Client.Views;
 
 internal sealed partial class SubStorePage
 {
+    // RenderTargetBitmap only captures the XAML shell. Capture the browser's
+    // separate surface before switching the shell to its service controls.
+    internal async Task CaptureLocalAsync(string suffix)
+    {
+        if (!Smoke.Enabled || Smoke.Command != "--smoke-host" || frame.Child is not WebView2 view) return;
+        var core = view.CoreWebView2;
+        if (core == null) throw new InvalidOperationException("The local service has no WebView2.");
+        for (int attempt = 0; attempt < 60; attempt++)
+        {
+            if (loadError.IsOpen) throw new InvalidOperationException(loadError.Message);
+            if (await core.ExecuteScriptAsync("document.readyState === 'complete' && !!document.querySelector('#app')?.innerText.trim()") == "true")
+            {
+                await Task.Delay(250);
+                using var file = File.Create(Smoke.ScreenshotPath($"substore{suffix}-local"));
+                using var stream = file.AsRandomAccessStream();
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                ShowService(true);
+                UpdateLayout();
+                return;
+            }
+            await Task.Delay(100);
+        }
+        throw new InvalidOperationException("The running local Sub-Store frontend did not render any content.");
+    }
+
     // Only the local HTTP response is simulated. Use the installed app's real
     // WebView2, data directory, service URL and view switching code.
     internal async Task CheckLocalPageAsync()

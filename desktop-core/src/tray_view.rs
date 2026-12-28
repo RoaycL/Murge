@@ -1,6 +1,8 @@
 //! Windows notification-area icon. The shell and popup menu live on a single
 //! message thread. No lock is held while a popup runs its nested message loop.
-use crate::tray::{TrayMenuItem, TrayView};
+use crate::error::IpcError;
+use crate::tray::{MenuKind, TrayMenuItem};
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -9,6 +11,68 @@ struct Snapshot {
     tooltip: String,
     accent: String,
     dark: bool,
+    popup: Popup,
+}
+
+// The shell thread owns native menus. A WinUI read acknowledges a right click,
+// while an explicit rendering failure can still claim its original anchor.
+#[derive(Default)]
+struct Popup {
+    ready: bool,
+    anchor: Option<(i32, i32)>,
+    waiting: bool,
+}
+
+impl Popup {
+    #[cfg(any(windows, test))]
+    fn begin(&mut self, point: (i32, i32)) -> bool {
+        if !self.ready {
+            return false;
+        }
+        self.anchor = Some(point);
+        self.waiting = true;
+        true
+    }
+
+    fn acknowledge(&mut self) -> bool {
+        self.waiting = false;
+        self.anchor.is_some()
+    }
+
+    fn fallback(&mut self, timeout: bool) -> Option<(i32, i32)> {
+        if timeout && !self.waiting {
+            return None;
+        }
+        self.waiting = false;
+        self.anchor.take()
+    }
+}
+
+fn item_json(item: &TrayMenuItem) -> Value {
+    let kind = match item.kind {
+        MenuKind::Separator => "separator",
+        MenuKind::Checkbox => "checkbox",
+        MenuKind::Radio => "radio",
+        MenuKind::Normal if !item.children.is_empty() => "submenu",
+        MenuKind::Normal => "normal",
+    };
+    json!({
+        "id": item.id, "label": item.label, "enabled": item.enabled,
+        "checked": item.checked, "kind": kind,
+        "children": item.children.iter().map(item_json).collect::<Vec<_>>(),
+    })
+}
+
+fn enabled_leaf(items: &[TrayMenuItem], id: &str) -> bool {
+    items.iter().any(|item| {
+        item.enabled
+            && item.kind != MenuKind::Separator
+            && if item.children.is_empty() {
+                item.id == id && !id.is_empty()
+            } else {
+                enabled_leaf(&item.children, id)
+            }
+    })
 }
 
 #[derive(Default)]
@@ -18,22 +82,59 @@ impl NativeTrayView {
     fn state(&self) -> std::sync::MutexGuard<'_, Snapshot> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
-}
 
-impl TrayView for NativeTrayView {
-    fn set_menu(&self, items: Vec<TrayMenuItem>) {
-        self.state().items = Arc::new(items);
-    }
-
-    fn set_tooltip(&self, text: &str) {
+    pub(crate) fn set_menu(&self, tooltip: String, items: Vec<TrayMenuItem>) {
         let mut state = self.state();
-        if state.tooltip != text {
-            text.clone_into(&mut state.tooltip);
+        state.items = Arc::new(items);
+        if state.tooltip != tooltip {
+            state.tooltip = tooltip;
             update();
         }
     }
 
-    fn set_runtime_appearance(&self, accent: &str, dark: bool) {
+    pub(crate) fn ready(&self) {
+        self.state().popup.ready = true;
+    }
+
+    pub(crate) fn model(&self) -> Value {
+        let (items, tooltip, accent, dark, open) = {
+            let mut state = self.state();
+            (
+                state.items.clone(),
+                state.tooltip.clone(),
+                state.accent.clone(),
+                state.dark,
+                state.popup.acknowledge(),
+            )
+        };
+        // Serialize outside the lock. A large subscription must not block the shell thread.
+        let (title, status) = tooltip.rsplit_once(" · ").unwrap_or((&tooltip, ""));
+        json!({
+            "title": title, "status": status,
+            "accent": if accent.is_empty() { "idle" } else { &accent },
+            "theme": if dark { "dark" } else { "light" },
+            "items": items.iter().map(item_json).collect::<Vec<_>>(),
+            "open": open,
+        })
+    }
+
+    pub(crate) fn can_activate(&self, id: &str) -> bool {
+        let items = self.state().items.clone();
+        enabled_leaf(&items, id)
+    }
+
+    pub(crate) fn fallback(&self) -> Result<(), IpcError> {
+        let point = self.state().popup.fallback(false);
+        #[cfg(windows)]
+        if let Some((x, y)) = point {
+            platform::post_native(x, y)?;
+        }
+        #[cfg(not(windows))]
+        let _ = point;
+        Ok(())
+    }
+
+    pub(crate) fn set_runtime_appearance(&self, accent: &str, dark: bool) {
         let mut state = self.state();
         if state.accent != accent || state.dark != dark {
             accent.clone_into(&mut state.accent);
@@ -64,6 +165,39 @@ pub(crate) fn dark_theme() -> bool {
     false
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unacknowledged_click_falls_back_once_and_late_model_does_not_reopen() {
+        let view = NativeTrayView::default();
+        let point = (-1360, -220);
+        assert!(!view.state().popup.begin(point));
+        assert_eq!(view.model()["open"], false);
+        view.ready();
+        assert!(view.state().popup.begin(point));
+        assert_eq!(view.state().popup.fallback(true), Some(point));
+        assert_eq!(view.model()["open"], false);
+        assert_eq!(view.state().popup.fallback(false), None);
+    }
+
+    #[test]
+    fn polling_cancels_watchdog_but_render_failure_keeps_the_latest_screen_position() {
+        let view = NativeTrayView::default();
+        view.ready();
+        assert!(view.state().popup.begin((16, 24)));
+        assert_eq!(view.model()["open"], true);
+        assert_eq!(view.state().popup.fallback(true), None);
+        assert!(view.state().popup.begin((-50, 300)));
+        assert_eq!(view.model()["open"], true);
+        assert_eq!(view.model()["open"], true);
+        assert_eq!(view.state().popup.fallback(false), Some((-50, 300)));
+        assert_eq!(view.state().popup.fallback(true), None);
+        assert_eq!(view.model()["open"], false);
+    }
+}
+
 #[cfg(windows)]
 use platform::update;
 #[cfg(windows)]
@@ -72,7 +206,6 @@ pub(crate) use platform::{dark_theme, shutdown};
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use crate::tray::MenuKind;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{mpsc, OnceLock};
     use std::time::Duration;
@@ -90,6 +223,9 @@ mod platform {
     const PAINT: u32 = WM_APP + 1;
     const ICON_EVENT: u32 = WM_APP + 2;
     const STOP: u32 = WM_APP + 3;
+    const NATIVE_MENU: u32 = WM_APP + 4;
+    const ICON_RETRY: usize = 1;
+    const POPUP_TIMEOUT: usize = 2;
     const KEY_SELECT: u32 = NIN_SELECT + 1;
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
     static TRAY: OnceLock<Tray> = OnceLock::new();
@@ -136,6 +272,22 @@ mod platform {
             unsafe {
                 let _ = PostMessageW(HWND(hwnd as _), PAINT, WPARAM(0), LPARAM(0));
             }
+        }
+    }
+
+    pub(super) fn post_native(x: i32, y: i32) -> Result<(), IpcError> {
+        let hwnd = WINDOW.load(Ordering::Acquire);
+        if hwnd == 0 {
+            return Err(IpcError::internal("托盘窗口不可用"));
+        }
+        unsafe {
+            PostMessageW(
+                HWND(hwnd as _),
+                NATIVE_MENU,
+                WPARAM(x as usize),
+                LPARAM(y as isize),
+            )
+            .map_err(|error| IpcError::internal(error.to_string()))
         }
     }
 
@@ -280,14 +432,25 @@ mod platform {
             success
         }
 
-        unsafe fn popup(&self, hwnd: HWND, position: Option<POINT>) -> windows::core::Result<()> {
-            let items = self.view.state().items.clone();
-            let mut ids = Vec::new();
-            let menu = Menu::build(&items, &mut ids)?;
+        unsafe fn open(&self, hwnd: HWND, position: Option<POINT>) -> windows::core::Result<()> {
             let mut point = position.unwrap_or_default();
             if position.is_none() || (point.x == -1 && point.y == -1) {
                 GetCursorPos(&mut point)?;
             }
+            if self.view.state().popup.begin((point.x, point.y)) {
+                if SetTimer(hwnd, POPUP_TIMEOUT, 2000, None) != 0 {
+                    crate::winui::notify(&format!("tray-open:{},{}", point.x, point.y));
+                    return Ok(());
+                }
+                self.view.state().popup.fallback(false);
+            }
+            self.popup(hwnd, point)
+        }
+
+        unsafe fn popup(&self, hwnd: HWND, point: POINT) -> windows::core::Result<()> {
+            let items = self.view.state().items.clone();
+            let mut ids = Vec::new();
+            let menu = Menu::build(&items, &mut ids)?;
             let _ = SetForegroundWindow(hwnd);
             let command = TrackPopupMenu(
                 menu.0,
@@ -317,14 +480,32 @@ mod platform {
             return DefWindowProcW(hwnd, message, wp, lp);
         };
         match message {
+            WM_TIMER if wp.0 == POPUP_TIMEOUT => {
+                let _ = KillTimer(hwnd, POPUP_TIMEOUT);
+                let point = tray.view.state().popup.fallback(true);
+                if let Some((x, y)) = point {
+                    if let Err(error) = tray.popup(hwnd, POINT { x, y }) {
+                        crate::diag!("[tray] timed-out fallback failed: {error}");
+                    }
+                }
+            }
+            NATIVE_MENU => {
+                let point = POINT {
+                    x: wp.0 as i32,
+                    y: lp.0 as i32,
+                };
+                if let Err(error) = tray.popup(hwnd, point) {
+                    crate::diag!("[tray] native fallback failed: {error}");
+                }
+            }
             PAINT | WM_TIMER => {
                 if tray.paint(hwnd, false) {
-                    let _ = KillTimer(hwnd, 1);
+                    let _ = KillTimer(hwnd, ICON_RETRY);
                     crate::lifecycle::set_tray_ready(true);
                 } else if message != WM_TIMER {
                     crate::diag!("[tray] lost notification-area icon, retrying");
                     crate::lifecycle::set_tray_ready(false);
-                    SetTimer(hwnd, 1, 2000, None);
+                    SetTimer(hwnd, ICON_RETRY, 2000, None);
                 }
             }
             msg if msg != 0 && msg == tray.taskbar_created => {
@@ -343,7 +524,7 @@ mod platform {
                             x: wp.0 as i16 as i32,
                             y: (wp.0 >> 16) as i16 as i32,
                         });
-                        if let Err(error) = tray.popup(hwnd, point) {
+                        if let Err(error) = tray.open(hwnd, point) {
                             crate::diag!("[tray] open menu failed: {error}");
                         }
                     }

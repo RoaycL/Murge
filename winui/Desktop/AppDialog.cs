@@ -1,0 +1,110 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+
+namespace Client;
+
+// In-window dialogs share the same typography, surface and right-aligned
+// actions as the profile editor. The body scrolls independently of the footer.
+internal sealed partial class AppDialog : Grid
+{
+    private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Button close;
+    private readonly Button cancel;
+    private bool pending;
+    internal Button Accept { get; }
+    internal Border Panel { get; }
+    internal Control? InitialFocus { get; set; }
+    internal Func<bool>? CanCancel { get; set; }
+    internal Func<Task<bool>>? Apply { get; set; }
+    internal string CloseButtonText { set => cancel.Content = value; }
+
+    internal AppDialog(string title, FrameworkElement content, string action, double width)
+    {
+        Language = Locale.LanguageTag;
+        TabFocusNavigation = KeyboardNavigationMode.Cycle;
+        var shade = new Border { Background = (Brush)Application.Current.Resources["DialogShade"] };
+        shade.Tapped += (_, e) => { e.Handled = true; Hide(); };
+        Children.Add(shade);
+
+        var heading = Views.Dashboard.Heading(title);
+        heading.FontSize = Ui.Scale(20);
+        close = Views.Dashboard.Quiet(L("关闭"), Cancel, "\uE711");
+        close.Width = close.Height = 28;
+        close.MinWidth = close.MinHeight = 0;
+        close.Padding = new Thickness(0);
+        cancel = ActionButton(action.Length == 0 ? L("关闭") : L("取消"), Cancel);
+        Accept = ActionButton(action, SubmitAsync, true);
+        Accept.Visibility = action.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var footer = Row(cancel, Accept);
+        footer.HorizontalAlignment = HorizontalAlignment.Right;
+        var layout = new Grid
+        {
+            RowSpacing = 18,
+            RowDefinitions = { new() { Height = GridLength.Auto }, new(), new() { Height = GridLength.Auto } },
+            Children = { Views.Dashboard.Line(heading, close), content, footer }
+        };
+        Grid.SetRow(content, 1);
+        Grid.SetRow(footer, 2);
+        Panel = new Border
+        {
+            Background = (Brush)Application.Current.Resources["DesktopPopoverBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16),
+            Margin = new Thickness(24), Padding = new Thickness(20), MaxWidth = width,
+            VerticalAlignment = VerticalAlignment.Center, Child = layout
+        };
+        AutomationProperties.SetName(Panel, title);
+        AutomationProperties.SetIsDialog(Panel, true);
+        Ui.Elevate(Panel);
+        Children.Add(Panel);
+        Loaded += (_, _) => (InitialFocus ?? cancel).Focus(FocusState.Programmatic);
+        KeyDown += (_, e) =>
+        {
+            if (e.Key != VirtualKey.Escape) return;
+            e.Handled = true;
+            Hide();
+        };
+    }
+
+    private Task Cancel() { Hide(); return Task.CompletedTask; }
+
+    internal void Hide()
+    {
+        if (!pending && CanCancel?.Invoke() != false) result.TrySetResult(false);
+    }
+
+    internal async Task SubmitAsync()
+    {
+        if (pending || result.Task.IsCompleted || !Accept.IsEnabled || Accept.Visibility != Visibility.Visible) return;
+        pending = true;
+        close.IsEnabled = cancel.IsEnabled = false;
+        try
+        {
+            if (Apply == null || await Apply()) result.TrySetResult(true);
+        }
+        finally
+        {
+            pending = false;
+            close.IsEnabled = cancel.IsEnabled = true;
+        }
+    }
+
+    internal async Task<bool> ShowAsync()
+    {
+        if (Ui.Window.ActiveDialog != null)
+            throw new InvalidOperationException(L("请先关闭当前对话框。"));
+        var owner = Ui.Window.Overlays;
+        var origin = FocusManager.GetFocusedElement(owner.XamlRoot) as Control;
+        owner.Children.Add(this);
+        try { return await result.Task; }
+        finally
+        {
+            owner.Children.Remove(this);
+            if (origin is { IsLoaded: true, IsEnabled: true }) origin.Focus(FocusState.Programmatic);
+        }
+    }
+}

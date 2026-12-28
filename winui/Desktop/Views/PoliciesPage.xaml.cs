@@ -19,7 +19,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private readonly HashSet<Border> _members = [];
     private readonly HashSet<string> _testing = new(StringComparer.Ordinal);
     private readonly Stack<string> _parents = new();
-    private readonly Dictionary<string, string> _delays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DelayResult> _delays = new(StringComparer.Ordinal);
+    private bool _testingGroup;
     private readonly Dictionary<string, GroupTile> _tiles = new(StringComparer.Ordinal);
     private string[]? _visibleGroups;
     private string? _mode;
@@ -66,55 +67,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (Core.IsStandalone)
         {
             PolicyTools.Visibility = Management.Visibility = Visibility.Visible;
-            var test = Dashboard.Quiet(L("测试当前组"), ProbeGroup);
-            test.FontSize = Ui.Scale(12);
-            test.Foreground = Tint("TextFillColorSecondaryBrush");
-            test.Padding = new Thickness(6, 1, 6, 1);
-            test.MinHeight = 24;
-            MemberTools.Content = test;
-
-            async Task ProbeGroup()
-            {
-                if (_active is not { } group || group.Members.Length == 0)
-                    throw new InvalidOperationException(L("请先选择含有节点的策略组。"));
-                // The controller's group-delay endpoint clears URLTest/Fallback pins.
-                // Give each member its own timeout without flooding the controller.
-                int revision = ++_probe, next = 0, completed = 0;
-                var results = new string[group.Members.Length];
-                async Task Worker()
-                {
-                    while (revision == _probe && next < results.Length)
-                    {
-                        int index = next++;
-                        string member = group.Members[index];
-                        string status;
-                        try { status = await Probe(group.Name, member); }
-                        catch (Exception error) { status = error.Message; }
-                        if (revision != _probe) return;
-                        results[index] = $"{member}    {status}";
-                        _delays[member] = status;
-                        foreach (var tile in _members)
-                            if (tile.DataContext as string == member) DisplayMember(tile);
-                        GroupProgress.Text = LF($"测速 {++completed}/{results.Length}");
-                    }
-                }
-                GroupProgress.Text = L("测速中…");
-                foreach (var tile in _members) DisplayMember(tile);
-                try
-                {
-                    await Task.WhenAll(Enumerable.Range(0, Math.Min(8, results.Length)).Select(_ => Worker()));
-                    if (revision == _probe && Drawer.IsPaneOpen && IsLoaded)
-                        await LocalForms.View(this, group.Name, string.Join("\n", results));
-                }
-                finally
-                {
-                    if (revision == _probe)
-                    {
-                        GroupProgress.Text = "";
-                        foreach (var tile in _members) DisplayMember(tile);
-                    }
-                }
-            }
+            MemberTools.Visibility = Visibility.Visible;
+            MemberTools.FontSize = Ui.Scale(12);
         }
         Unloaded += (_, _) =>
         {
@@ -202,10 +156,21 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private static Brush Tint(string key) => (Brush)Application.Current.Resources[key];
 
-    private static Button Tile(string title, Func<Task> click, UIElement content)
+    // Same bands as the original policy latency chart. Nonpositive values have no valid measurement.
+    private static readonly Brush GoodLatency = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x68, 0xD2, 0x1D));
+    private static readonly Brush FairLatency = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xD8, 0x88, 0x1E));
+    private static readonly Brush PoorLatency = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xD6, 0x4F, 0x4F));
+    internal static Brush LatencyBrush(long ms) => Ui.Window.ContrastEnabled ? Tint("TextFillColorPrimaryBrush") : ms switch
+    {
+        > 0 and < 200 => GoodLatency,
+        >= 200 and < 500 => FairLatency,
+        _ => PoorLatency
+    };
+
+    private Button Tile(string title, Func<Task> click, UIElement content)
     {
         var button = ActionButton(title, click);
-        button.Style = StyleFor("SubtleButtonStyle");
+        button.Style = (Style)Resources["PolicyButton"];
         button.CornerRadius = new CornerRadius(10);
         button.Padding = new Thickness(0);
         button.BorderThickness = new Thickness(0);
@@ -243,7 +208,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         Foreground = Tint("TextFillColorSecondaryBrush")
     };
 
-    private static GroupTile CardTile(string name, Func<Task> click, bool local = false)
+    private GroupTile CardTile(string name, Func<Task> click, bool local = false)
     {
         var kind = Caption("");
         var current = Caption("");
@@ -368,6 +333,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void ResetProbes()
     {
         ++_probe;
+        _testingGroup = false;
         _testing.Clear();
         _delays.Clear();
         GroupProgress.Text = "";
@@ -402,42 +368,101 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (tile.FindName("TestNode") is not Button test) return;
         test.Visibility = Core.IsStandalone ? Visibility.Visible : Visibility.Collapsed;
         bool testing = _testing.Contains(name);
-        test.IsEnabled = !testing && GroupProgress.Text.Length == 0;
-        var status = testing ? L("测速中…") : _delays.GetValueOrDefault(name, L("选择测试"));
+        test.IsEnabled = !testing && !_testingGroup;
+        var result = _delays.GetValueOrDefault(name);
+        var status = testing ? L("测速中…") : result?.Text ?? L("选择测试");
         var latency = (TextBlock)test.Content;
         latency.Text = status;
         latency.FontSize = Ui.Scale(15);
-        latency.Opacity = testing || _delays.ContainsKey(name) ? 1 : 0.72;
-        AutomationProperties.SetName(test, $"{name} · {L("节点测速")}");
-        ToolTipService.SetToolTip(test, status);
+        latency.Opacity = testing || result != null || Ui.Window.ContrastEnabled ? 1 : 0.72;
+        latency.Foreground = testing || result == null ? Tint("TextFillColorSecondaryBrush") : LatencyBrush(result.Delay);
+        var detail = testing ? status : result?.Detail ?? L("节点测速");
+        AutomationProperties.SetName(test, $"{name} · {L("节点测速")} · {status}");
+        AutomationProperties.SetHelpText(test, detail);
+        ToolTipService.SetToolTip(test, detail);
     }
 
-    private async void TestClicked(object sender, RoutedEventArgs args)
+    private sealed record DelayResult(string Text, long Delay, string Detail);
+
+    private static async Task<DelayResult> MeasureAsync(string group, string member, Func<string, Task<long>>? fixture)
     {
-        if (sender is not Button { DataContext: string name } || _active is not { } group ||
-            GroupProgress.Text.Length != 0 || !_testing.Add(name)) return;
-        int revision = _probe;
-        MemberTools.IsEnabled = false;
-        foreach (var tile in _members)
-            if (tile.DataContext as string == name) DisplayMember(tile);
         try
         {
-            var text = await Probe(group.Name, name);
-            if (revision != _probe || !Drawer.IsPaneOpen || !IsLoaded) return;
-            _delays[name] = text;
+            var delay = fixture == null
+                ? (await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 })).Int("delay")
+                : await fixture(member);
+            if (delay <= 0) return new(L("不可用"), 0, L("未测得有效延迟。"));
+            return new($"{delay} ms", delay, LF($"{member}延迟 {delay} 毫秒"));
         }
         catch (Exception error)
         {
-            if (revision == _probe && Drawer.IsPaneOpen && IsLoaded) await Notice(L("节点测速"), error.Message);
+            var status = error switch
+            {
+                TimeoutException or CoreException { Code: "UPSTREAM_TIMEOUT" } => L("超时"),
+                CoreException { Code: "UPSTREAM_TEST_FAILED" or "UPSTREAM_UNREACHABLE" } => L("不可用"),
+                _ => L("失败")
+            };
+            var detail = error is CoreException core ? $"{core.Code} · {core.Message}" : error.Message;
+            return new(status, 0, detail);
+        }
+    }
+
+    private async void TestGroupClicked(object sender, RoutedEventArgs args) => await ProbeAsync();
+
+    private async void TestClicked(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: string name }) await ProbeAsync(name);
+    }
+
+    internal Task SmokeProbeAsync(Func<string, Task<long>> fixture, string? member = null)
+    {
+        if (!Smoke.Enabled || fixture == null) throw new InvalidOperationException();
+        return ProbeAsync(member, fixture);
+    }
+
+    private async Task ProbeAsync(string? single = null, Func<string, Task<long>>? fixture = null)
+    {
+        if (!Drawer.IsPaneOpen || !IsLoaded || _testingGroup || _active is not { Members.Length: > 0 } group) return;
+        if (single == null ? _testing.Count != 0 : _testing.Contains(single) || !group.Members.Contains(single)) return;
+
+        // Keep URLTest/Fallback pins intact by probing individual members, never the group endpoint.
+        string[] targets = single == null ? group.Members.Distinct(StringComparer.Ordinal).ToArray() : [single];
+        int revision = single == null ? ++_probe : _probe, next = 0, completed = 0;
+        if (single == null)
+        {
+            _testingGroup = true;
+            GroupProgress.Text = L("测速中…");
+        }
+        _testing.UnionWith(targets);
+        MemberTools.IsEnabled = false;
+        foreach (var tile in _members) DisplayMember(tile);
+
+        async Task Worker()
+        {
+            while (revision == _probe && next < targets.Length)
+            {
+                var member = targets[next++];
+                var result = await MeasureAsync(group.Name, member, fixture);
+                if (revision != _probe || !Drawer.IsPaneOpen || !IsLoaded) return;
+                _delays[member] = result;
+                _testing.Remove(member);
+                if (single == null) GroupProgress.Text = LF($"测速 {++completed}/{targets.Length}");
+                foreach (var tile in _members)
+                    if (tile.DataContext as string == member) DisplayMember(tile);
+            }
+        }
+        try
+        {
+            await Task.WhenAll(Enumerable.Range(0, Math.Min(8, targets.Length)).Select(_ => Worker()));
         }
         finally
         {
             if (revision == _probe)
             {
-                _testing.Remove(name);
+                _testingGroup = false;
+                GroupProgress.Text = "";
                 MemberTools.IsEnabled = _testing.Count == 0;
-                foreach (var tile in _members)
-                    if (tile.DataContext as string == name) DisplayMember(tile);
+                foreach (var tile in _members) DisplayMember(tile);
             }
         }
     }
@@ -475,13 +500,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (actual != mode) throw new InvalidOperationException(L("内核未应用所选出站模式，请刷新确认。"));
         }
         finally { _changingMode = false; }
-    }
-
-    private static async Task<string> Probe(string group, string member)
-    {
-        var result = await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 });
-        long delay = result.Int("delay");
-        return delay > 0 ? LF($"{delay} 毫秒") : L("未测得有效延迟。");
     }
 
     public async Task RefreshAsync(CancellationToken cancellationToken)
@@ -558,11 +576,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 .FirstOrDefault(g => g.Name == _preferredGroup) ?? groups.FirstOrDefault();
             _preferredGroup ??= group?.Name;
             bool sameGroup = _active?.Name == group?.Name && _active?.Type == group?.Type;
-            if (!sameGroup)
-            {
+            if (!sameGroup || group != null && _active != null && !_active.Members.SequenceEqual(group.Members))
                 ResetProbes();
-                SelectionError.IsOpen = false;
-            }
+            if (!sameGroup) SelectionError.IsOpen = false;
             if (_pending is not null && (group is null || !sameGroup || !group.CanChoose ||
                 _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
@@ -621,6 +637,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         GroupSearch.IsEnabled = GroupList.IsEnabled = _switch is null;
         ParentGroup.IsEnabled = _switch is null;
+        MemberTools.IsEnabled = _active is { Members.Length: > 0 } && !_testingGroup && _testing.Count == 0;
         MemberSearch.IsEnabled = MemberList.IsEnabled = _switch is null && _active is not null;
         ApplyButton.Content = _switch != null ? L("应用中…") : _active?.CanPin == true ? L("固定节点") : L("切换节点");
         ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&

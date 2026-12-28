@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace Client.Views;
 
@@ -14,6 +15,57 @@ internal sealed partial class ActivityPage
     private readonly Border[] bars = new Border[23];
     private readonly Border runtimeDot = new() { Width = 11, Height = 11, CornerRadius = new CornerRadius(6),
         Background = Color("TextFillColorSecondaryBrush") };
+    private readonly Border runtimeHalo = new() { Width = 23, Height = 23, CornerRadius = new CornerRadius(12),
+        IsHitTestVisible = false, Opacity = 0 };
+    private readonly Storyboard pulse = new();
+    internal bool IsBreathing { get; private set; }
+
+    private Grid RuntimeSignal()
+    {
+        // One half-cycle takes 1.1 s. Only transform and opacity change, never the card layout.
+        void Animate(DependencyObject target, string property, double from, double to)
+        {
+            var step = new DoubleAnimation { From = from, To = to, AutoReverse = true,
+                Duration = new Duration(TimeSpan.FromMilliseconds(1100)), RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+            Storyboard.SetTarget(step, target);
+            Storyboard.SetTargetProperty(step, property);
+            pulse.Children.Add(step);
+        }
+        void Breathe(Border element, double scale, double low, double high)
+        {
+            var transform = new ScaleTransform();
+            element.RenderTransform = transform;
+            element.RenderTransformOrigin = new Windows.Foundation.Point(.5, .5);
+            Animate(transform, "ScaleX", scale, 1);
+            Animate(transform, "ScaleY", scale, 1);
+            Animate(element, "Opacity", low, high);
+        }
+        Breathe(runtimeDot, .88, .68, 1);
+        Breathe(runtimeHalo, 15d / 23, .09, .17);
+        runtimeDot.Loaded += (_, _) =>
+        {
+            Ui.Window.AppearanceChanged += UpdatePulse;
+            UpdatePulse();
+        };
+        runtimeDot.Unloaded += (_, _) =>
+        {
+            Ui.Window.AppearanceChanged -= UpdatePulse;
+            if (IsBreathing) pulse.Stop();
+            IsBreathing = false;
+        };
+        return new Grid { Margin = new Thickness(-6), Children = { runtimeHalo, runtimeDot } };
+    }
+
+    private void UpdatePulse()
+    {
+        bool enabled = runtimeDot.IsLoaded && live.Visibility == Visibility.Visible && Ui.Window.MotionEnabled;
+        if (enabled == IsBreathing) return;
+        if (enabled) pulse.Begin();
+        else pulse.Stop();
+        IsBreathing = enabled;
+    }
+
     private readonly ColumnDefinition directShare = new(), proxyShare = new();
 
     private static Brush Color(string key) => (Brush)Application.Current.Resources[key];
@@ -178,7 +230,7 @@ internal sealed partial class ActivityPage
         open.Content = Dashboard.Line(Row(connections, linkLabel), arrow);
         connections.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             AutomationProperties.SetName(open, LF($"查看连接，共 {connections.Text} 条")));
-        cards.Add("connections", (L("活动连接"), Summary(Dashboard.Line(Caption(L("活动连接")), runtimeDot), open, Breakdown(
+        cards.Add("connections", (L("活动连接"), Summary(Dashboard.Line(Caption(L("活动连接")), RuntimeSignal()), open, Breakdown(
             LinkCount(L("进程"), "/processes", processes), LinkCount(L("设备"), "/devices", devices), LinkCount(L("域名"), "/connections", domains)))));
 
         var scope = Segments([L("全部"), L("仅代理")], i => { proxyOnly = i != 0; ShowRanking(); });
@@ -299,10 +351,67 @@ internal sealed partial class ActivityPage
         proxyShare.Width = new GridLength(observedProxy / observed, GridUnitType.Star);
     }
 
+    private readonly Dictionary<string, string> policyIcons = new(StringComparer.Ordinal);
+    private long nextIconRead;
+    private bool readingIcons;
+
+    // Read policy definitions from the local controller only while a policy ranking is visible.
+    private async Task ReadPolicyIcons()
+    {
+        if (readingIcons || Environment.TickCount64 < nextIconRead) return;
+        readingIcons = true;
+        nextIconRead = Environment.TickCount64 + 30_000;
+        int version = probeVersion;
+        try
+        {
+            var groups = await Core.PoliciesAsync(CancellationToken.None);
+            if (version != probeVersion || !IsLoaded) return;
+            policyIcons.Clear();
+            foreach (var group in groups)
+                if (group.Icon.Length > 0) policyIcons[group.Name] = group.Icon;
+            ShowRanking();
+        }
+        catch (CoreException) { /* The built-in route glyph is available offline. */ }
+        finally { readingIcons = false; }
+    }
+
+    private sealed class RankBadge
+    {
+        private readonly Border fallback = new();
+        private readonly LocalIcon icon;
+        internal Grid View { get; }
+
+        internal RankBadge()
+        {
+            var image = new Image { Visibility = Visibility.Collapsed };
+            View = new Grid { Width = 18, Height = 18, CornerRadius = new CornerRadius(5),
+                Background = Ink(127, 127, 127, 33), Children = { fallback, image } };
+            icon = new LocalIcon(image, fallback, cacheOnly: true);
+        }
+
+        internal void Show(int dimension, string name, string path, string policyIcon)
+        {
+            var (kind, glyph) = dimension switch
+            {
+                1 => ("rank-host", "Globe2"),
+                2 => ("rank-policy", "Route"),
+                _ when path.Length == 0 && System.Net.IPAddress.TryParse(name, out _) => ("rank-device", "Laptop"),
+                _ => ("rank-process", "AppWindow")
+            };
+            if (View.Tag as string != kind)
+            {
+                View.Tag = kind;
+                fallback.Child = AppIcons.Create(glyph, 13);
+            }
+            if (dimension == 2) icon.Show(policyIcon, name);
+            else icon.Show(dimension == 0 ? path : "");
+        }
+    }
+
     private sealed class RankDisplay
     {
         internal readonly StackPanel Panel = new() { Spacing = 0 };
-        internal readonly List<(Grid Row, TextBlock Name, TextBlock Count, Border Fill, LocalIcon Icon, TextBlock Initials)> Rows = [];
+        internal readonly List<(Grid Row, TextBlock Name, TextBlock Count, Border Fill, RankBadge Badge)> Rows = [];
         internal readonly TextBlock Empty = Caption("");
     }
 
@@ -314,6 +423,7 @@ internal sealed partial class ActivityPage
 
     private void ShowRanking(RankDisplay display, int rank, bool proxyOnly, int limit)
     {
+        if (rank == 2) _ = ReadPolicyIcons();
         var top = display.Panel;
         var rows = display.Rows;
         var noRank = display.Empty;
@@ -327,11 +437,7 @@ internal sealed partial class ActivityPage
         {
             var name = new TextBlock { FontSize = Ui.Scale(12), TextTrimming = TextTrimming.CharacterEllipsis };
             var count = new TextBlock { FontSize = Ui.Scale(12) };
-            var initials = new TextBlock { FontSize = Ui.Scale(10), HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-            var image = new Image { Visibility = Visibility.Collapsed };
-            var icon = new Grid { Width = 18, Height = 18, CornerRadius = new CornerRadius(5),
-                Background = Ink(127, 127, 127, 33), Children = { initials, image } };
+            var badge = new RankBadge();
             var fill = new Border { HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(2),
                 Background = Ui.Window.ContrastEnabled ? Color("TextFillColorPrimaryBrush") : Ink(174, 179, 188) };
             var bar = new Border { Height = 3, Width = 44, CornerRadius = new CornerRadius(2),
@@ -341,9 +447,9 @@ internal sealed partial class ActivityPage
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             Grid.SetColumn(info, 1);
-            row.Children.Add(icon);
+            row.Children.Add(badge.View);
             row.Children.Add(info);
-            rows.Add((row, name, count, fill, new LocalIcon(image, initials), initials));
+            rows.Add((row, name, count, fill, badge));
             top.Children.Add(row);
         }
         for (int i = 0; i < rows.Count; i++)
@@ -356,9 +462,8 @@ internal sealed partial class ActivityPage
             {
                 row.Name.Text = entry.Key;
                 ToolTipService.SetToolTip(row.Name, entry.Key);
-                row.Initials.Text = string.Concat(entry.Key.EnumerateRunes().Take(2));
             }
-            row.Icon.Show(entry.Icon);
+            row.Badge.Show(rank, entry.Key, entry.Icon, policyIcons.GetValueOrDefault(entry.Key, ""));
             row.Count.Text = SizeText(entry.Size);
             row.Fill.Width = 44d * entry.Size / Math.Max(1, ranked[0].Size);
         }

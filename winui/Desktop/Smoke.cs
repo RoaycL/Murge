@@ -364,6 +364,10 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.ActivityPage activity)
+                            await CheckActivityAsync(activity, suffixName);
+                        if (page is Views.ResourcesPage resources)
+                            await CheckResourceHealthAsync(resources, suffixName, compact);
                         if (page is Views.ProfileProxyPage editor)
                         {
                             var port = Descendants<TextBox>(editor).Single(b => b.PlaceholderText == L("mixed-port，例如 7890"));
@@ -401,6 +405,7 @@ public sealed partial class MainWindow
                             for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
                             if (library.Details.Visibility != Visibility.Collapsed)
                                 throw new InvalidOperationException("The profile drawer did not dismiss.");
+                            await CheckRenameAsync(library, suffixName);
                         }
                         if (!compact && theme == "light" && page is Views.RulesPage testedRules)
                         {
@@ -444,6 +449,7 @@ public sealed partial class MainWindow
                                 policy.SelectedMember != "DIRECT")
                                 throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            await CheckPolicyLatencyAsync(policy, suffixName);
                             policy.MemberDrawer.IsPaneOpen = false;
                             for (int i = 0; i < 40 && policy.MemberDrawer.Visibility != Visibility.Collapsed; i++)
                                 await Task.Delay(50);
@@ -461,6 +467,12 @@ public sealed partial class MainWindow
                             Surface.UpdateLayout();
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-bottom"));
                         }
+                    }
+                    if (!compact)
+                    {
+                        stage = $"tray and module menus ({theme})";
+                        Smoke.Record(stage);
+                        await CheckTrayAsync(suffixName);
                     }
                 }
             }
@@ -502,6 +514,209 @@ public sealed partial class MainWindow
         {
             // Use normal shutdown to exercise service teardown and network restoration.
             await Ui.Call("winui:quit");
+        }
+    }
+
+    private static void InvokeSmokeButton(Button button)
+    {
+        if (!button.IsLoaded || !button.IsEnabled || button.ActualWidth <= 0)
+            throw new InvalidOperationException($"Cannot activate '{AutomationProperties.GetName(button)}'.");
+        var peer = new ButtonAutomationPeer(button);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+
+    // Let dispatched UI Automation invocations and layout finish without delaying every screenshot.
+    private async Task WaitForViewAsync(Func<bool> ready, string failure)
+    {
+        for (int i = 0; i < 60; i++)
+        {
+            Surface.UpdateLayout();
+            if (ready()) return;
+            await Task.Delay(30);
+        }
+        throw new InvalidOperationException(failure);
+    }
+
+    private async Task CheckActivityAsync(Views.ActivityPage page, string suffix)
+    {
+        var badge = Descendants<Grid>(page).First(g => (g.Tag is "rank-process" or "rank-device") && g.ActualWidth > 0);
+        static bool HasIcon(Grid badge) => Descendants<BitmapIcon>(badge).Any(i => i.UriSource != null && i.ActualWidth > 0) ||
+            Descendants<Image>(badge).Any(i => i.Source != null && i.Visibility == Visibility.Visible && i.ActualWidth > 0);
+        await page.RefreshAsync(default);
+        Surface.UpdateLayout();
+        if (!badge.IsLoaded || !HasIcon(badge) || page.IsBreathing != MotionEnabled)
+            throw new InvalidOperationException("Refreshing the activity cards replaced a ranking icon or lost motion preferences.");
+        var original = Appearance;
+        try
+        {
+            SetAppearance(original with { ReduceMotion = true });
+            if (page.IsBreathing) throw new InvalidOperationException("Reduced motion left the connection indicator running.");
+        }
+        finally { SetAppearance(original); }
+        if (page.IsBreathing != MotionEnabled)
+            throw new InvalidOperationException("The connection indicator did not restore its motion state.");
+        foreach (var (label, tag) in new[] { (L("域名"), "rank-host"), (L("策略"), "rank-policy"), (L("进程与设备"), "") })
+        {
+            InvokeSmokeButton(Descendants<Button>(page).Single(b => b.Content is TextBlock t && t.Text == label));
+            await WaitForViewAsync(() => (tag.Length == 0 ? badge.Tag is "rank-process" or "rank-device" : badge.Tag as string == tag)
+                && HasIcon(badge), $"Missing local icon for ranking tab {label}.");
+        }
+
+        int sources = (await Ui.Call("network-metadata:get-providers")).Rows().Count();
+        await page.ShowNetwork();
+        var drawer = page.ReportDrawer;
+        await WaitForViewAsync(() => drawer.IsPaneOpen && drawer.Pane is Border { IsLoaded: true, ActualWidth: > 0 },
+            "The network information drawer did not open.");
+        var grids = Descendants<Grid>(drawer.Pane).ToArray();
+        var providers = grids.Where(row => row.Tag is "network-provider").ToArray();
+        var services = grids.Where(row => row.Tag is "network-service").ToArray();
+        if (sources == 0 || providers.Length != sources || providers.Any(row => row.Children[1] is not TextBlock { Text: "—" }) ||
+            services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
+            (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")
+            throw new InvalidOperationException("Opening network details should list all sources and services without starting external checks.");
+        await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-drawer"));
+        drawer.IsPaneOpen = false;
+        await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The network information drawer did not detach.");
+    }
+
+    private async Task CheckRenameAsync(Views.ProfilesPage page, string suffix)
+    {
+        const string original = "Home";
+        var more = Descendants<Button>(page).Single(b => AutomationProperties.GetName(b) == LF($"{original} 的更多操作"));
+        if (more.Flyout is not MenuFlyout menu || !menu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == L("重命名")))
+            throw new InvalidOperationException("The local profile has no rename command.");
+        var pending = Ui.Prompt(L("重命名配置"), L("配置名称"), original);
+        await WaitForViewAsync(() => ActiveDialog is { IsLoaded: true, Panel.ActualWidth: > 0 }, "Rename prompt did not open.");
+        var dialog = ActiveDialog!;
+        var box = Descendants<TextBox>(dialog).Single();
+        var cancel = Descendants<Button>(dialog).Single(b => b.Content as string == L("取消"));
+        if (box.Text != original || box.AcceptsReturn || box.ActualHeight is <= 0 or > 60 ||
+            dialog.Panel.ActualWidth is < 300 or > 381 || dialog.Panel.ActualHeight > 250 ||
+            !dialog.Accept.IsEnabled || dialog.Accept.Content as string != L("保存") ||
+            AutomationProperties.GetName(dialog.Panel) != L("重命名配置"))
+            throw new InvalidOperationException($"Unexpected rename panel {dialog.Panel.ActualWidth} × {dialog.Panel.ActualHeight}.");
+        await CaptureAsync(Smoke.ScreenshotPath($"profiles{suffix}-modal"));
+        box.Text = " ";
+        await WaitForViewAsync(() => !dialog.Accept.IsEnabled, "Rename prompt accepted a blank name.");
+        box.Text = "Do not save";
+        await WaitForViewAsync(() => dialog.Accept.IsEnabled, "Rename prompt did not re-enable Save.");
+        InvokeSmokeButton(cancel);
+        if (await pending.WaitAsync(TimeSpan.FromSeconds(3)) != null || ActiveDialog != null || !page.IsLoaded)
+            throw new InvalidOperationException("Canceling rename returned an edit or left the dialog attached.");
+    }
+
+    private void CheckLatencyInk(TextBlock text, string expected, int rgb)
+    {
+        if (!text.IsLoaded || text.ActualWidth <= 0 || text.Text != expected || ActiveDialog != null || ActionProblem.IsOpen)
+            throw new InvalidOperationException($"Expected inline '{expected}' without a popup, found '{text.Text}'.");
+        if (!ContrastEnabled && (text.Foreground is not SolidColorBrush brush ||
+            ((brush.Color.R << 16) | (brush.Color.G << 8) | brush.Color.B) != rgb))
+            throw new InvalidOperationException($"Wrong foreground for '{expected}', expected #{rgb:X6}.");
+    }
+
+    private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)
+    {
+        var card = Descendants<Button>(policy).Single(b => AutomationProperties.GetName(b) == "Smoke");
+        var overlay = Descendants<Border>(card).Single(border => border.Name == "HoverFill");
+        var background = card.Background;
+        foreach (var (state, opacity) in new[] { ("PointerOver", .07), ("Normal", 0d) })
+        {
+            if (!VisualStateManager.GoToState(card, state, false)) throw new InvalidOperationException($"Missing {state} state.");
+            await WaitForViewAsync(() => Math.Abs(overlay.Opacity - opacity) < .001 && card.Background == background,
+                $"Policy card did not restore its hover overlay in {state}.");
+        }
+        TextBlock Result(string member) => (TextBlock)Descendants<Button>(policy.MemberDrawer.Pane)
+            .Single(button => button.Name == "TestNode" && button.DataContext as string == member).Content;
+        const int green = 0x68D21D, amber = 0xD8881E, red = 0xD64F4F;
+        foreach (var (delay, color) in new[] { (199, green), (200, amber), (499, amber), (500, red) })
+        {
+            await policy.SmokeProbeAsync(_ => Task.FromResult((long)delay), "DIRECT");
+            Surface.UpdateLayout();
+            CheckLatencyInk(Result("DIRECT"), $"{delay} ms", color);
+        }
+        await policy.SmokeProbeAsync(name => name == "DIRECT" ? Task.FromResult(151L) :
+            Task.FromException<long>(new TimeoutException("Smoke timeout")));
+        Surface.UpdateLayout();
+        CheckLatencyInk(Result("DIRECT"), "151 ms", green);
+        CheckLatencyInk(Result("REJECT"), L("超时"), red);
+        if (!policy.MemberDrawer.IsPaneOpen || policy.SelectedMember != "DIRECT")
+            throw new InvalidOperationException("Group probes changed the selected policy or dismissed the drawer.");
+        await CaptureAsync(Smoke.ScreenshotPath($"policies{suffix}-latency"));
+    }
+
+    private async Task CheckResourceHealthAsync(Views.ResourcesPage page, string suffix, bool compact)
+    {
+        // Feed only the local catalog reader. Fixture mode disables network updates and health probes.
+        var fixture = JsonSerializer.Deserialize<JsonElement>("""
+            {
+              "profiles:get-active-provider-catalog": {
+                "proxy": [
+                  {"name": "Edge", "url": "https://subscriptions.invalid/path/private-fixture.yaml?key=fixture-only"},
+                  {"name": "Long Provider Name for Truncation", "url": "https://subscriptions.invalid/a/b"}
+                ],
+                "rule": [
+                  {"name": "Direct", "url": "https://assets.invalid/rules/Direct.yaml"},
+                  {"name": "Media services", "url": "https://assets.invalid/rules/Media%20services.mrs"}
+                ]
+              },
+              "mihomo:get-proxy-providers": {"providers": {
+                "Edge": {"vehicleType":"HTTP","updatedAt":"2026-12-25T01:12:00Z","proxies":[{"name":"Alpha","history":[{"delay":568,"time":"2026-12-25T01:12:00Z"},{"delay":29,"time":"2026-12-25T01:15:00Z"}]},{"name":"Beta","history":[]}]},
+                "Long Provider Name for Truncation":{"vehicleType":"HTTP","proxies":[]}
+              }},
+              "mihomo:get-rule-providers": {"providers": {
+                "Direct":{"vehicleType":"HTTP","updatedAt":"2026-12-15T12:40:00Z","ruleCount":10339},
+                "Media services":{"vehicleType":"HTTP","updatedAt":"2026-12-26T00:50:00Z","ruleCount":55}
+              }},
+              "mitm:get-state": {
+                "modules":[{"id":"module-1","name":"Headers","url":"https://assets.invalid/Headers.sgmodule","ruleCount":2,"updatedAt":1798420000000}],
+                "scriptResources":[{"name":"Parser","url":"https://assets.invalid/Parser.js","sources":["Headers"],"cached":true,"updatedAt":1798420000000}]
+              }
+            }
+            """);
+        page.ReadCatalog = key => Task.FromResult(fixture.GetProperty(key));
+        try
+        {
+            await page.RefreshAsync(default);
+            Surface.UpdateLayout();
+            T Find<T>(string id) where T : FrameworkElement =>
+                Descendants<T>(page).Single(item => AutomationProperties.GetAutomationId(item) == id);
+            var toolbar = Find<Grid>("ResourceToolbar");
+            var tabs = Find<Panel>("ResourceTabs");
+            var actions = Find<Panel>("ResourceActions");
+            var table = Find<StackPanel>("ResourceTable");
+            if (tabs.Children.Count != 5 || table.Children.Count != 7 || Find<Button>("ResourceUpdate").IsEnabled ||
+                Descendants<TextBlock>(table).Any(t => t.Text.Contains("fixture-only") || t.Text.Contains("private-fixture")))
+                throw new InvalidOperationException("Resource catalog did not retain its categories, test isolation or URL masking.");
+            var tabOrigin = tabs.TransformToVisual(toolbar).TransformPoint(new(0, 0));
+            var actionOrigin = actions.TransformToVisual(toolbar).TransformPoint(new(0, 0));
+            bool split = Grid.GetRow(actions) == 1;
+            var buttons = tabs.Children.Concat(actions.Children).OfType<FrameworkElement>()
+                .Where(c => c.Visibility == Visibility.Visible)
+                .Select(c => (Y: c.TransformToVisual(toolbar).TransformPoint(new(0, 0)).Y, H: c.ActualHeight)).ToArray();
+            bool singleLine = buttons.Length > 0 && buttons.Max(c => c.Y) < buttons.Min(c => c.Y + c.H);
+            if (toolbar.ActualWidth <= 0 || actionOrigin.X + actions.ActualWidth > toolbar.ActualWidth + 1 ||
+                (!compact && (split || !singleLine)) || (split ? actionOrigin.Y < tabOrigin.Y + tabs.ActualHeight - 1 :
+                    actionOrigin.X < tabOrigin.X + tabs.ActualWidth - 1))
+                throw new InvalidOperationException($"Resource toolbar layout failed: width {toolbar.ActualWidth}, split={split}, singleLine={singleLine}.");
+            var health = Descendants<Button>(table).Single(button =>
+                AutomationProperties.GetAutomationId(button) == "ResourceHealthButton" &&
+                AutomationProperties.GetName(button) == $"{L("健康检查")} · Edge");
+            InvokeSmokeButton(health);
+            await WaitForViewAsync(() => Descendants<TextBlock>(table).Any(t => t.Text == "29 ms"),
+                "The resource health action did not show the latest measurement.");
+            var details = Find<ContentControl>("ResourceHealth");
+            var values = Descendants<TextBlock>(details).ToArray();
+            if (!values.Any(t => t.Text == "Alpha") || !values.Any(t => t.Text == L("未测得")) ||
+                values.Any(t => t.Text == "568 ms"))
+                throw new InvalidOperationException("Provider health mixed previous results with a missing sample.");
+            CheckLatencyInk(values.Single(t => t.Text == "29 ms"), "29 ms", 0x68D21D);
+            await CaptureAsync(Smoke.ScreenshotPath($"resources{suffix}-health"));
+        }
+        finally
+        {
+            page.ReadCatalog = null;
+            await page.RefreshAsync(default);
+            Surface.UpdateLayout();
         }
     }
 
@@ -550,7 +765,7 @@ public sealed partial class MainWindow
         var input = Views.LocalForms.Field("保留编辑内容", detail, 12);
         var dialog = Ui.Dialog("检查多行编辑器", ScrollContent(input), "保存");
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        dialog.Opened += (_, _) => opened.TrySetResult();
+        dialog.Loaded += (_, _) => opened.TrySetResult();
         var operation = dialog.ShowAsync();
         try
         {
@@ -559,7 +774,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("The editor is not accessible in the compact dialog.");
         }
         finally { dialog.Hide(); }
-        if (await operation == ContentDialogResult.Primary)
+        if (await operation)
             throw new InvalidOperationException("Dismissing the editor must not commit its content.");
     }
 
@@ -780,10 +995,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task CaptureAsync(string path)
+    private async Task CaptureAsync(string path, UIElement? target = null)
     {
         var bitmap = new RenderTargetBitmap();
-        await bitmap.RenderAsync(Surface);
+        await bitmap.RenderAsync(target ?? Surface);
         if (bitmap.PixelWidth < 1 || bitmap.PixelHeight < 1)
             throw new InvalidOperationException("Empty WinUI render.");
         var buffer = await bitmap.GetPixelsAsync();

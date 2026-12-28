@@ -127,6 +127,9 @@ internal sealed partial class ActivityPage
 
     private void ResetWidgetSamples()
     {
+        policyIcons.Clear();
+        nextIconRead = 0;
+        networkReset?.Invoke();
         dnsSamples.Clear();
         DrawDns();
         gatewayIp.Text = localIp.Text = "—";

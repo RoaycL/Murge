@@ -30,32 +30,28 @@ internal sealed partial class ActivityPage
     private readonly ScrollViewer details = new() { HorizontalScrollMode = ScrollMode.Disabled,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
+    internal SplitView ReportDrawer => drawer;
+    private readonly Border reportHeader = new();
+    private Control? reportOrigin;
+
     private void SetupReports()
     {
-        drawer.Content = new Grid
-        {
-            IsHitTestVisible = false, Children = {
-                new Border { Background = Color("DrawerBackdrop"), Opacity = 0.55 },
-                new Border { Background = Ink(10, 13, 19, 107) } }
-        };
-        if (!Ui.Window.MotionEnabled || Smoke.Enabled)
-        {
-            drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
-            drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
-            drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
-        }
+        ConfigureDrawer(drawer);
         details.Content = report;
-        drawer.Pane = new Border { Style = StyleFor("PanelCard"), CornerRadius = new CornerRadius(19),
-            Background = Color("DesktopPopoverBrush"), Padding = new Thickness(18, 20, 10, 20),
-            Margin = new Thickness(0, 12, 12, 12), Child = details };
-        drawer.SizeChanged += (_, args) => drawer.OpenPaneLength = Math.Clamp(args.NewSize.Width - 28, 0, 404);
-        drawer.PaneClosed += (_, _) => { if (!drawer.IsPaneOpen) DismissReport(); };
-        drawer.KeyDown += (_, e) =>
+        var layout = new Grid
         {
-            if (e.Key != Windows.System.VirtualKey.Escape) return;
-            e.Handled = true;
-            drawer.IsPaneOpen = false;
+            RowSpacing = 18, RowDefinitions = { new() { Height = GridLength.Auto }, new() },
+            Children = { reportHeader, details }
         };
+        Grid.SetRow(details, 1);
+        drawer.Pane = new Border
+        {
+            Style = StyleFor("PanelCard"), Background = Color("DesktopPopoverBrush"),
+            BorderBrush = Color("DividerStrokeColorDefaultBrush"), Padding = new Thickness(20, 28, 12, 20),
+            Margin = new Thickness(0, 12, 12, 12),
+            TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = layout
+        };
+        drawer.PaneClosed += (_, _) => { if (!drawer.IsPaneOpen) DismissReport(); };
         Unloaded += (_, _) => DismissReport();
     }
 
@@ -63,25 +59,35 @@ internal sealed partial class ActivityPage
     {
         ++reportId;
         drawer.IsPaneOpen = false;
-        if (Ui.Window.Overlays.Children.Contains(drawer)) Ui.Window.Overlays.Children.Remove(drawer);
+        Ui.Window.Overlays.Children.Remove(drawer);
+        reportHeader.Child = null;
         report.Children.Clear();
+        if (IsLoaded && reportOrigin is { IsLoaded: true }) reportOrigin.Focus(FocusState.Programmatic);
+        reportOrigin = null;
     }
 
-    private void OpenReport(string title, params UIElement[] controls)
+    private void OpenReport(string title, params UIElement[] controls) => OpenReport(title, controls, null);
+
+    private void OpenReport(string title, UIElement[] controls, FrameworkElement? headerAction)
     {
+        if (!drawer.IsPaneOpen && XamlRoot != null)
+            reportOrigin = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as Control;
         var close = Dashboard.Quiet(L("收起"), () =>
         {
             drawer.IsPaneOpen = false;
             return Task.CompletedTask;
         }, "\uE711");
-        var heading = Dashboard.Heading(title, true);
-        heading.FontSize = Ui.Scale(18);
+        close.Content = AppIcons.Create("PanelRightClose", 18);
+        var heading = Dashboard.Heading(title);
+        heading.FontSize = Ui.Scale(20);
+        var line = Dashboard.Line(heading, headerAction == null ? close : Row(headerAction, close));
+        line.Margin = new Thickness(0, 0, 8, 0);
+        reportHeader.Child = line;
         report.Children.Clear();
         report.Visibility = Visibility.Visible;
         report.Spacing = 14;
         report.Padding = new Thickness(0, 0, 8, 0);
         close.Loaded += (_, _) => close.Focus(FocusState.Programmatic);
-        report.Children.Add(Dashboard.Line(heading, close));
         foreach (var control in controls) report.Children.Add(control);
         if (!Ui.Window.Overlays.Children.Contains(drawer)) Ui.Window.Overlays.Children.Add(drawer);
         drawer.IsPaneOpen = true;
@@ -282,106 +288,5 @@ internal sealed partial class ActivityPage
             grid.Children.Add(bar);
         }
         return Stack(heading, grid, Label(LF($"{Time(0)}  至  {Time(samples.Length - 1)}"), true));
-    }
-
-    private async Task ShowNetwork()
-    {
-        var current = ++reportId;
-        var providers = (await Call("network-metadata:get-providers")).Rows().ToArray();
-        var state = await Call("network-metadata:get-state");
-        if (!IsLoaded || current != reportId) return;
-        if (providers.Length == 0) throw new InvalidOperationException(L("当前没有可用的网络信息服务。"));
-        var picker = new ComboBox { Header = L("信息服务"), ItemsSource = providers.Select(row => row.Str("label")).ToArray(),
-            SelectedIndex = Math.Max(0, Array.FindIndex(providers, p => p.Str("id") == state.Str("provider"))), MinWidth = 148 };
-        var reveal = new CheckBox { Content = L("显示完整 IP") };
-        var output = Label("");
-        var summary = Label("", true);
-        JsonElement[] results = [state];
-
-        void Display()
-        {
-            output.Text = string.Join("\n", results.Select(item =>
-            {
-                var name = providers.FirstOrDefault(p => p.Str("id") == item.Str("provider")).Str("label", item.Str("provider"));
-                var meta = item.Get("metadata");
-                if (item.Str("phase") == "error") return $"{name}   ·   {item.Str("error", L("查询失败"))}";
-                if (meta.Str("ip").Length == 0) return LF($"{name}   ·   尚无查询结果");
-                var address = reveal.IsChecked == true ? meta.Str("ip") : L("IP 已隐藏");
-                var location = string.Join("   ", new[] { meta.Str("country"), meta.Str("city"), meta.Str("asn") }.Where(x => x.Length > 0));
-                return $"{name}   ·   {address}   {location}\n{LocalForms.Time(meta.Int("fetchedAt"))}";
-            }));
-        }
-        void Describe()
-        {
-            if (picker.SelectedIndex < 0) return;
-            var selected = providers[picker.SelectedIndex];
-            summary.Text = $"{selected.Str("description")}   {selected.Str("endpoint")}";
-        }
-        async Task Resolve(bool all, bool fetch)
-        {
-            if (!picker.IsEnabled) throw new InvalidOperationException(L("正在查询网络信息，请稍候。"));
-            int request = ipRequest;
-            picker.IsEnabled = reveal.IsEnabled = false;
-            reveal.IsChecked = false;
-            results = [];
-            output.Text = L("正在处理…");
-            try
-            {
-                if (all)
-                {
-                    var snapshot = await Call("network-metadata:resolve-all", true);
-                    results = snapshot.Get("results").Rows().Select(row => row.Get("state")).ToArray();
-                }
-                else
-                {
-                    var provider = providers[picker.SelectedIndex].Str("id");
-                    var selected = await Call("network-metadata:select-provider", provider);
-                    if (selected.Str("provider") != provider) throw new InvalidOperationException(L("信息服务切换未生效。"));
-                    if (!IsLoaded || current != reportId) return;
-                    results = [fetch ? await Call("network-metadata:resolve", true) : selected];
-                }
-                if (IsLoaded && current == reportId)
-                {
-                    if (request != ipRequest)
-                    {
-                        results = [];
-                        output.Text = L("网络状态已变化，请重新查询。");
-                        return;
-                    }
-                    Display();
-                    if (!all && fetch) RememberIp(results[0]);
-                }
-            }
-            catch { output.Text = L("操作失败，请重试。"); throw; }
-            finally { picker.IsEnabled = reveal.IsEnabled = true; }
-        }
-        picker.SelectionChanged += (_, _) => Describe();
-        reveal.Checked += (_, _) => Display();
-        reveal.Unchecked += (_, _) => Display();
-        Describe();
-        Display();
-        var delay = Label("", true);
-        void UpdateLatency()
-        {
-            delay.Text = $"{L("路由")} {gateway.Text}   ·   DNS {dnsDelay.Text}\n{node.Text} {proxyDelay.Text}   ·   {L("直连延迟")} {directLatency.Text}";
-        }
-        async Task Measure()
-        {
-            await RefreshLatency();
-            if (latencyInFlight != null) await latencyInFlight;
-            if (IsLoaded && current == reportId) UpdateLatency();
-        }
-        UpdateLatency();
-        OpenReport(L("网络信息"), Dashboard.Line(Dashboard.Heading(L("网络延迟")), Outline(L("重新测速"), Measure)), delay,
-            Label(L("仅在手动查询时访问服务商。结果对应查询时的网络和出口。"), true),
-            Row(picker, Dashboard.Quiet(L("选择服务"), () => Resolve(false, false)),
-                ActionButton(L("选择并查询"), () => Resolve(false, true), true), ActionButton(L("查询全部"), () => Resolve(true, true))),
-            summary, output, reveal, countersPanel ??= Row(directCount, memory, upRate.Total, downRate.Total));
-        if (latencyInFlight != null)
-        {
-            try { await latencyInFlight; }
-            catch { /* The latency control already reports probe failures. */ }
-            if (IsLoaded && current == reportId) UpdateLatency();
-        }
     }
 }

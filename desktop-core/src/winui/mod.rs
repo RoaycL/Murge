@@ -408,6 +408,19 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
         .get()
         .ok_or_else(|| IpcError::internal("桌面服务尚未就绪。"))?;
     match channel.as_str() {
+        "winui:tray-ready" | "winui:tray-model" | "winui:tray-activate" | "winui:tray-fallback" => {
+            let tray = app
+                .try_state::<Arc<crate::tray::TrayController>>()
+                .ok_or_else(|| IpcError::internal("托盘尚未就绪"))?;
+            match (channel.as_str(), payload.as_slice()) {
+                ("winui:tray-ready", []) => tray.view.ready(),
+                ("winui:tray-model", []) => return Ok(tray.view.model()),
+                ("winui:tray-activate", [Value::String(id)]) => tray.activate(id).await?,
+                ("winui:tray-fallback", []) => tray.view.fallback()?,
+                _ => return Err(IpcError::invalid_argument("无效的托盘请求参数")),
+            }
+            Ok(Value::Null)
+        }
         "winui:parse-nodes" => parse_nodes(&payload),
         "winui:closed" => {
             let history = app.state::<Arc<Mutex<ConnectionHistory>>>();
@@ -432,7 +445,7 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
             } else if dirty {
                 return Ok(json!({ "confirmQuit": true }));
             } else if let Some(tray) = app.try_state::<Arc<crate::tray::TrayController>>() {
-                tray.handle_menu("quit").await;
+                tray.quit().await;
             } else {
                 lifecycle::begin_application_shutdown(app.clone(), false).await;
             }

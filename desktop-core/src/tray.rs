@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::error::IpcError;
 use crate::i18n::{t, tf};
+use crate::tray_view::NativeTrayView;
 
 // ---------------------------------------------------------------------------
 // Menu tree (data) — the TS TrayMenuItem shape
@@ -27,7 +28,6 @@ pub(crate) enum MenuKind {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(not(windows), allow(dead_code))] // Only the Windows menu renderer consumes all fields.
 pub(crate) struct TrayMenuItem {
     pub(crate) id: String,
     pub(crate) label: String,
@@ -85,14 +85,6 @@ impl TrayMenuItem {
             children,
         }
     }
-}
-
-/// The TS `TrayView` seam: the controller paints state; the native view draws it.
-pub(crate) trait TrayView: Send + Sync {
-    fn set_tooltip(&self, value: &str);
-    fn set_menu(&self, items: Vec<TrayMenuItem>);
-    /// Recompute the notification-area icon from the runtime accent + theme.
-    fn set_runtime_appearance(&self, accent: &str, dark: bool);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +168,32 @@ fn client_for(
     )
 }
 
+async fn change_mode(client: &crate::mihomo::MihomoClient, mode: &str) -> Result<(), IpcError> {
+    // A popup may still show an old selection after a switch in the main window.
+    // Never tear down live connections for a no-op or an unconfirmed change.
+    let current = client.get_config().await?;
+    if current["mode"] == mode {
+        return Ok(());
+    }
+    client
+        .patch_config(&serde_json::json!({ "mode": mode }))
+        .await?;
+    if client.get_config().await?["mode"] != mode {
+        return Err(IpcError::internal("内核未应用所选出站模式，请刷新确认。"));
+    }
+    crate::winui::notify("tray-mode-changed");
+    client.close_all_connections().await.map_err(|error| {
+        let message = match crate::i18n::current() {
+            crate::i18n::Locale::ZhCn => "出站模式已切换，但未能清理旧连接。",
+            crate::i18n::Locale::En => {
+                "The mode changed, but previous connections could not be closed."
+            }
+        };
+        IpcError::internal(format!("{message} {}", error.extract_message()))
+    })?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
@@ -198,21 +216,12 @@ pub struct TrayDeps {
     pub reload_config: Box<dyn Fn() -> BoxFuture<'static, Result<(), IpcError>> + Send + Sync>,
     /// The ordered-restart fallback (`reloadProfile` + selection replay).
     pub restart_kernel: Box<dyn Fn() -> BoxFuture<'static, Result<(), IpcError>> + Send + Sync>,
-    /// The `profiles:*` ipc arms (activate / update-from-source), reused
-    /// verbatim so the tray cannot drift from the renderer's gateway
-    /// semantics (gates + rollback live in ONE place).
-    pub profiles_arm: SelectProxyCallback,
-    /// The `tun:enable`/`tun:disable` ipc arms, reused verbatim so the tray
-    /// cannot drift from the renderer's gateway semantics.
-    pub tun_desired: Box<dyn Fn(bool) -> BoxFuture<'static, Result<Value, IpcError>> + Send + Sync>,
-    pub on_check_update: Box<dyn Fn() + Send + Sync>,
+    /// Route tray mutations through the same gateways as the main window.
+    pub app: AppHandle,
     /// Rewrite/MITM modules as `(id, name, enabled)` (the 模块 submenu).
     pub list_modules: Box<dyn Fn() -> Vec<TrayModule> + Send + Sync>,
     /// Sections the user hid in 通用 · 托盘菜单 (`settings::TRAY_SECTIONS` ids).
     pub hidden_sections: Box<dyn Fn() -> Vec<String> + Send + Sync>,
-    /// `mitm:set-module-enabled` through the same arm the 重写 page uses (it
-    /// hot-reloads a running kernel when the injected config changes).
-    pub set_module_enabled: SetModuleCallback,
     pub show_window: Box<dyn Fn() + Send + Sync>,
     /// Start the ordered quit. Resolves `true` while the app is still on its
     /// way out, `false` when the quit was cancelled (owned proxy could not
@@ -221,8 +230,6 @@ pub struct TrayDeps {
     /// 强制退出: skip the ordered flow that is still in flight.
     pub force_quit: Box<dyn Fn() + Send + Sync>,
     pub open_directory: OpenDirectoryCallback,
-    pub copy_text: Box<dyn Fn(&str) + Send + Sync>,
-    pub on_error: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,12 +268,12 @@ pub(crate) struct TrayState {
 
 pub struct TrayController {
     deps: TrayDeps,
-    view: Arc<dyn TrayView>,
+    pub(crate) view: Arc<NativeTrayView>,
     state: Mutex<TrayState>,
 }
 
 impl TrayController {
-    pub fn new(deps: TrayDeps, view: Arc<dyn TrayView>) -> Self {
+    fn new(deps: TrayDeps, view: Arc<NativeTrayView>) -> Self {
         Self {
             deps,
             view,
@@ -420,76 +427,113 @@ impl TrayController {
         self.render_locked(&mut state);
     }
 
-    /// Dispatch a menu id to its action, then re-read authoritative state.
-    pub async fn handle_menu(&self, id: &str) {
+    /// Both renderers submit the original ID, including the group/member NUL.
+    /// Reject stale, disabled and parent rows before any side effect.
+    pub(crate) async fn activate(&self, id: &str) -> Result<(), IpcError> {
+        if !self.view.can_activate(id) {
+            return Err(IpcError::invalid_argument(
+                "该托盘菜单项已失效或不可用，请重新打开菜单",
+            ));
+        }
         match id {
             "show" => (self.deps.show_window)(),
-            "check-update" => (self.deps.on_check_update)(),
-            // Never behind the busy guard or a kernel round-trip: quitting
-            // must work exactly when everything else is stuck.
-            "quit" => self.quit().await,
+            // Both renderers ask the editor first. Only winui:quit proceeds to quit().
+            "quit" => crate::winui::notify("request-quit"),
             "force-quit" => (self.deps.force_quit)(),
-            _ => {
-                if let Some(mode) = id.strip_prefix("outbound-mode:") {
-                    let mode = mode.to_string();
-                    self.act(move |this| Box::pin(async move { this.patch_mode(&mode).await }))
-                        .await;
-                } else if let Some(rest) = id.strip_prefix("group:") {
-                    if let Some((group, member)) = rest.split_once('\u{0}') {
-                        let group = group.to_string();
-                        let member = member.to_string();
-                        self.act(move |this| {
-                            Box::pin(async move { this.select_proxy(&group, &member).await })
-                        })
-                        .await;
-                    }
-                } else if id == "system-proxy" {
-                    self.act(|this| Box::pin(async move { this.toggle_system_proxy().await }))
-                        .await;
-                } else if id == "tun" {
-                    self.act(|this| Box::pin(async move { this.toggle_tun().await }))
-                        .await;
-                } else if id == "copy-terminal-proxy" {
-                    self.copy_proxy().await;
-                } else if id == "reload-config" {
-                    self.act(|this| Box::pin(async move { this.run_reload_config().await }))
-                        .await;
-                } else if id == "restart-kernel" {
-                    self.act(|this| Box::pin(async move { this.run_restart_kernel().await }))
-                        .await;
-                } else if let Some(profile_id) = id.strip_prefix("profile:") {
-                    let profile_id = profile_id.to_string();
-                    self.act(move |this| {
-                        Box::pin(async move { this.activate_profile(&profile_id).await })
-                    })
-                    .await;
-                } else if let Some(profile_id) = id.strip_prefix("update-profile:") {
-                    let profile_id = profile_id.to_string();
-                    self.act(move |this| {
-                        Box::pin(async move { this.update_profile(&profile_id).await })
-                    })
-                    .await;
-                } else if id == "update-all-profiles" {
-                    self.act(|this| Box::pin(async move { this.update_all_profiles().await }))
-                        .await;
-                } else if let Some(module_id) = id.strip_prefix("module:") {
-                    let module_id = module_id.to_string();
-                    self.act(move |this| {
-                        Box::pin(async move { this.toggle_module(&module_id).await })
-                    })
-                    .await;
-                } else if let Some(directory) = id.strip_prefix("open-directory:") {
-                    if let Err(error) = (self.deps.open_directory)(directory) {
-                        (self.deps.on_error)(&error);
-                    }
+            "check-update" => {
+                let result = self
+                    .dispatch("updates:check", serde_json::json!([]))
+                    .await?;
+                if result["phase"] == "error" {
+                    return Err(IpcError::internal(
+                        result["error"].as_str().unwrap_or("检查更新失败"),
+                    ));
                 }
             }
+            "copy-terminal-proxy" => self.copy_proxy().await?,
+            _ if id.starts_with("open-directory:") => {
+                (self.deps.open_directory)(&id["open-directory:".len()..])
+                    .map_err(IpcError::internal)?;
+            }
+            _ => {
+                {
+                    let mut state = self.state.lock().await;
+                    if state.busy || state.disposed || state.quitting || !self.view.can_activate(id)
+                    {
+                        return Err(IpcError::internal("托盘菜单已更新，请重试"));
+                    }
+                    state.busy = true;
+                    self.render_locked(&mut state);
+                }
+                let result = self.mutate(id).await;
+                self.refresh().await;
+                let mut state = self.state.lock().await;
+                state.busy = false;
+                self.render_locked(&mut state);
+                result?;
+            }
         }
+        Ok(())
     }
 
-    // -- actions ------------------------------------------------------------
+    async fn dispatch(&self, channel: &str, payload: Value) -> Result<Value, IpcError> {
+        crate::ipc::dispatch_from_app(&self.deps.app, channel.to_owned(), payload).await
+    }
 
-    async fn quit(&self) {
+    async fn mutate(&self, id: &str) -> Result<(), IpcError> {
+        match id {
+            "system-proxy" => self.toggle_system_proxy().await?,
+            "tun" => {
+                let active = self.state.lock().await.tun_phase == "active";
+                self.dispatch(
+                    if active { "tun:disable" } else { "tun:enable" },
+                    serde_json::json!([]),
+                )
+                .await?;
+            }
+            "start-kernel" => {
+                self.dispatch("kernel:start", serde_json::json!([])).await?;
+            }
+            "reload-config" => (self.deps.reload_config)().await?,
+            "restart-kernel" => (self.deps.restart_kernel)().await?,
+            "update-all-profiles" => self.update_all_profiles().await?,
+            _ => match id.split_once(':') {
+                Some(("outbound-mode", mode)) => {
+                    let client = client_for(&self.deps.models)?;
+                    change_mode(&client, mode).await?;
+                }
+                Some(("group", value)) => {
+                    let (group, member) = value
+                        .split_once('\0')
+                        .ok_or_else(|| IpcError::invalid_argument("无效的托盘策略组成员"))?;
+                    self.select_proxy(group, member).await?;
+                }
+                Some(("profile", id)) => {
+                    self.dispatch("profiles:activate", serde_json::json!([id]))
+                        .await?;
+                }
+                Some(("update-profile", id)) => {
+                    self.dispatch("profiles:update-from-source", serde_json::json!([id]))
+                        .await?;
+                }
+                Some(("module", id)) => {
+                    let module = (self.deps.list_modules)()
+                        .into_iter()
+                        .find(|module| module.id == id)
+                        .ok_or_else(|| IpcError::not_found("该模块已不存在"))?;
+                    self.dispatch(
+                        "mitm:set-module-enabled",
+                        serde_json::json!([id, !module.enabled]),
+                    )
+                    .await?;
+                }
+                _ => return Err(IpcError::invalid_argument("无效的托盘菜单项")),
+            },
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn quit(&self) {
         {
             let mut state = self.state.lock().await;
             if state.quitting {
@@ -508,71 +552,20 @@ impl TrayController {
         }
     }
 
-    /// The TS `act()`: busy-guarded, then action + authoritative refresh.
-    async fn act<F>(&self, action: F)
-    where
-        F: FnOnce(&TrayController) -> BoxFuture<'_, ()>,
-    {
-        if !self.begin_act().await {
-            return;
-        }
-        action(self).await;
-        self.refresh().await;
-        let mut state = self.state.lock().await;
-        state.busy = false;
-        self.render_locked(&mut state);
+    async fn select_proxy(&self, group: &str, member: &str) -> Result<(), IpcError> {
+        let _gate = crate::lifecycle::runtime_update_guard().await?;
+        let active = self.deps.profiles.get_active()?;
+        let profile_id = active["meta"]["id"].as_str().map(str::to_owned);
+        let client = client_for(&self.deps.models)?;
+        self.deps
+            .mihomo
+            .select_proxy_with(&client, profile_id, group, member, true)
+            .await?;
+        Ok(())
     }
 
-    async fn begin_act(&self) -> bool {
-        let mut state = self.state.lock().await;
-        if state.busy || state.disposed {
-            return false;
-        }
-        state.busy = true;
-        self.render_locked(&mut state);
-        true
-    }
-
-    async fn patch_mode(&self, mode: &str) {
-        // The tray mode patch is the same direct controller PATCH the renderer
-        // uses (no queue in the TS gateway chain either).
-        if let Ok(client) = client_for(&self.deps.models) {
-            if client
-                .patch_config(&serde_json::json!({ "mode": mode }))
-                .await
-                .is_ok()
-            {
-                // Every connection was routed under the old mode.
-                let _ = client.close_all_connections().await;
-            }
-        }
-    }
-
-    async fn select_proxy(&self, group: &str, member: &str) {
-        // Read attribution under the same gate as profile activation and PUT.
-        let Ok(_gate) = crate::lifecycle::runtime_update_guard().await else {
-            return;
-        };
-        let profile_id = match self.deps.profiles.get_active() {
-            Ok(active) => active["meta"]["id"].as_str().map(str::to_owned),
-            Err(_) => {
-                crate::diag!("[tray] proxy selection skipped: unable to read active profile");
-                return;
-            }
-        };
-        if let Ok(client) = client_for(&self.deps.models) {
-            let _ = self
-                .deps
-                .mihomo
-                .select_proxy_with(&client, profile_id, group, member, true)
-                .await;
-        }
-    }
-
-    async fn toggle_system_proxy(&self) {
-        let Ok(_gate) = crate::lifecycle::runtime_update_guard().await else {
-            return;
-        };
+    async fn toggle_system_proxy(&self) -> Result<(), IpcError> {
+        let _gate = crate::lifecycle::runtime_update_guard().await?;
         let (enabled, kernel_running, tun_active) = {
             let state = self.state.lock().await;
             (
@@ -582,87 +575,31 @@ impl TrayController {
             )
         };
         if enabled {
-            let _ = self.deps.system_proxy.disable().await;
+            self.deps.system_proxy.disable().await?;
         } else {
-            // The TS tray starts the (queued) kernel before enabling the proxy.
             if !kernel_running && !tun_active {
-                let _ = self.deps.kernel.start().await;
+                self.deps.kernel.start().await?;
             }
-            let _ = self.deps.system_proxy.enable().await;
+            self.deps.system_proxy.enable().await?;
         }
+        Ok(())
     }
 
-    async fn toggle_tun(&self) {
-        let active = {
-            let state = self.state.lock().await;
-            state.tun_phase == "active"
-        };
-        if active {
-            // The TS tray disable path is `queuedTun.disable()` =
-            // `controller.disableTun()`; the exact disable semantics live in
-            // the ipc dispatcher's `tun:disable` arm (gate + tunDesired=false
-            // + coordinator disable), so the tray reuses the same gateway.
-            let _ = (self.deps.tun_desired)(false).await;
-        } else {
-            // The `tun:enable` arm semantics: kernel start gate, tunDesired
-            // persistence, then the coordinator enable with the exact intent.
-            let _ = (self.deps.tun_desired)(true).await;
-        }
-    }
-
-    async fn copy_proxy(&self) {
+    async fn copy_proxy(&self) -> Result<(), IpcError> {
         let (running, mixed_port) = {
             let state = self.state.lock().await;
             (state.status_phase == "running", state.mixed_port)
         };
-        if running {
-            if let Some(port) = mixed_port.filter(|port| *port > 0) {
-                let endpoint = format!("127.0.0.1:{port}");
-                (self.deps.copy_text)(&format!(
-                    "$env:HTTP_PROXY=\"http://{endpoint}\"\n$env:HTTPS_PROXY=$env:HTTP_PROXY\n$env:ALL_PROXY=\"socks5://{endpoint}\""
-                ));
-            }
-        }
+        let port = mixed_port
+            .filter(|port| running && *port > 0)
+            .ok_or_else(|| IpcError::internal("当前没有可用的代理端口"))?;
+        let endpoint = format!("127.0.0.1:{port}");
+        arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(format!(
+            "$env:HTTP_PROXY=\"http://{endpoint}\"\n$env:HTTPS_PROXY=$env:HTTP_PROXY\n$env:ALL_PROXY=\"socks5://{endpoint}\""
+        ))).map_err(|error| IpcError::internal(error.to_string()))
     }
 
-    async fn run_reload_config(&self) {
-        if let Err(error) = (self.deps.reload_config)().await {
-            (self.deps.on_error)(&error.extract_message());
-        }
-    }
-
-    async fn run_restart_kernel(&self) {
-        if let Err(error) = (self.deps.restart_kernel)().await {
-            (self.deps.on_error)(&error.extract_message());
-        }
-    }
-
-    async fn activate_profile(&self, id: &str) {
-        if let Err(error) = (self.deps.profiles_arm)("profiles:activate", id).await {
-            (self.deps.on_error)(&error.extract_message());
-        }
-    }
-
-    async fn update_profile(&self, id: &str) {
-        if let Err(error) = (self.deps.profiles_arm)("profiles:update-from-source", id).await {
-            (self.deps.on_error)(&error.extract_message());
-        }
-    }
-
-    async fn toggle_module(&self, id: &str) {
-        // Re-read the authoritative list: the menu may be a stale snapshot.
-        let Some(module) = (self.deps.list_modules)()
-            .into_iter()
-            .find(|module| module.id == id)
-        else {
-            return;
-        };
-        if let Err(error) = (self.deps.set_module_enabled)(id, !module.enabled).await {
-            (self.deps.on_error)(&error.extract_message());
-        }
-    }
-
-    async fn update_all_profiles(&self) {
+    async fn update_all_profiles(&self) -> Result<(), IpcError> {
         // Promise.allSettled parity: run every URL update, surface one failure.
         let url_ids: Vec<String> = {
             let state = self.state.lock().await;
@@ -673,13 +610,14 @@ impl TrayController {
                 .filter_map(|profile| profile["id"].as_str().map(str::to_string))
                 .collect()
         };
-        let mut results = Vec::new();
-        for id in &url_ids {
-            results.push((self.deps.profiles_arm)("profiles:update-from-source", id).await);
+        let mut result = Ok(());
+        for id in url_ids {
+            let update = self
+                .dispatch("profiles:update-from-source", serde_json::json!([id]))
+                .await;
+            result = result.and(update.map(|_| ()));
         }
-        if let Some(Err(error)) = results.into_iter().find(|result| result.is_err()) {
-            (self.deps.on_error)(&error.extract_message());
-        }
+        result
     }
 
     // Compose the menu tree (the TS `render()`), then hand it to the view.
@@ -687,10 +625,10 @@ impl TrayController {
         if state.disposed {
             return;
         }
-        self.view
-            .set_tooltip(&tooltip_text(&self.deps.product_name, &state.status_phase));
-        self.view
-            .set_menu(render_menu(&self.deps.product_name, state));
+        self.view.set_menu(
+            tooltip_text(&self.deps.product_name, &state.status_phase),
+            render_menu(&self.deps.product_name, state),
+        );
     }
 }
 
@@ -1167,21 +1105,8 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
         .clone();
     let models = app.state::<Arc<crate::enhancements::ModelStores>>().clone();
     let mihomo = app.state::<Arc<crate::mihomo::MihomoServices>>().clone();
-    let updates = app.state::<Arc<crate::updates::UpdateService>>().clone();
-    let usage = app
-        .state::<Arc<crate::usage::UsageHistoryService>>()
-        .clone();
-    let desktop = app.state::<Arc<crate::icons::DesktopServices>>().clone();
-    let metadata = app
-        .state::<Arc<crate::network_metadata::NetworkMetadataService>>()
-        .clone();
-    let startup = app.state::<Arc<crate::startup::StartupService>>().clone();
-    let substore = app.state::<Arc<crate::substore::SubStoreService>>().clone();
     let settings = app.state::<Arc<crate::settings::SettingsStore>>().clone();
-    let paths = app.state::<crate::paths::AppPaths>().clone();
-
-    let native_view = Arc::new(crate::tray_view::NativeTrayView::default());
-    let view: Arc<dyn TrayView> = native_view.clone();
+    let view = Arc::new(NativeTrayView::default());
 
     let deps = TrayDeps {
         product_name: crate::brand::load_brand()?.product_name,
@@ -1292,121 +1217,7 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
                 })
             })
         },
-        tun_desired: {
-            let settings = settings.clone();
-            let profiles = profiles.clone();
-            let overrides = overrides.clone();
-            let models = models.clone();
-            let usage = usage.clone();
-            let kernel = kernel.clone();
-            let mihomo = mihomo.clone();
-            let desktop = desktop.clone();
-            let metadata = metadata.clone();
-            let startup = startup.clone();
-            let substore = substore.clone();
-            let system_proxy = system_proxy.clone();
-            let tun = tun.clone();
-            let updates = updates.clone();
-            let paths = paths.clone();
-            Box::new(move |enable| {
-                let settings = settings.clone();
-                let profiles = profiles.clone();
-                let overrides = overrides.clone();
-                let models = models.clone();
-                let usage = usage.clone();
-                let kernel = kernel.clone();
-                let mihomo = mihomo.clone();
-                let desktop = desktop.clone();
-                let metadata = metadata.clone();
-                let startup = startup.clone();
-                let substore = substore.clone();
-                let system_proxy = system_proxy.clone();
-                let tun = tun.clone();
-                let updates = updates.clone();
-                let paths = paths.clone();
-                Box::pin(async move {
-                    let channel = if enable { "tun:enable" } else { "tun:disable" };
-                    crate::ipc::dispatch(
-                        channel,
-                        &serde_json::json!([]),
-                        &paths,
-                        &settings,
-                        &profiles,
-                        &overrides,
-                        &models,
-                        &usage,
-                        &kernel,
-                        &mihomo,
-                        &desktop,
-                        &metadata,
-                        &startup,
-                        &substore,
-                        &system_proxy,
-                        &tun,
-                        &updates,
-                    )
-                    .await
-                })
-            })
-        },
-        profiles_arm: {
-            let settings = settings.clone();
-            let profiles = profiles.clone();
-            let overrides = overrides.clone();
-            let models = models.clone();
-            let usage = usage.clone();
-            let kernel = kernel.clone();
-            let mihomo = mihomo.clone();
-            let desktop = desktop.clone();
-            let metadata = metadata.clone();
-            let startup = startup.clone();
-            let substore = substore.clone();
-            let system_proxy = system_proxy.clone();
-            let tun = tun.clone();
-            let updates = updates.clone();
-            let paths = paths.clone();
-            Box::new(move |channel, id| {
-                let settings = settings.clone();
-                let profiles = profiles.clone();
-                let overrides = overrides.clone();
-                let models = models.clone();
-                let usage = usage.clone();
-                let kernel = kernel.clone();
-                let mihomo = mihomo.clone();
-                let desktop = desktop.clone();
-                let metadata = metadata.clone();
-                let startup = startup.clone();
-                let substore = substore.clone();
-                let system_proxy = system_proxy.clone();
-                let tun = tun.clone();
-                let updates = updates.clone();
-                let paths = paths.clone();
-                let channel = channel.to_string();
-                let id = id.to_string();
-                Box::pin(async move {
-                    crate::ipc::dispatch(
-                        &channel,
-                        &serde_json::json!([id]),
-                        &paths,
-                        &settings,
-                        &profiles,
-                        &overrides,
-                        &models,
-                        &usage,
-                        &kernel,
-                        &mihomo,
-                        &desktop,
-                        &metadata,
-                        &startup,
-                        &substore,
-                        &system_proxy,
-                        &tun,
-                        &updates,
-                    )
-                    .await
-                })
-            })
-        },
+        app: app.clone(),
         list_modules: Box::new(|| {
             crate::mitm::global()
                 .map(|service| {
@@ -1426,41 +1237,6 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
         hidden_sections: {
             let settings = settings.clone();
             Box::new(move || settings.get().tray_hidden_sections)
-        },
-        set_module_enabled: {
-            let kernel = kernel.clone();
-            let models = models.clone();
-            let profiles = profiles.clone();
-            let overrides = overrides.clone();
-            Box::new(move |id, enabled| {
-                let kernel = kernel.clone();
-                let models = models.clone();
-                let profiles = profiles.clone();
-                let overrides = overrides.clone();
-                let id = id.to_string();
-                Box::pin(async move {
-                    crate::mitm::dispatch(
-                        "mitm:set-module-enabled",
-                        &serde_json::json!([id, enabled]),
-                        &kernel,
-                        &models,
-                        &profiles,
-                        &overrides,
-                    )
-                    .await
-                })
-            })
-        },
-        on_check_update: {
-            let updates = updates.clone();
-            Box::new(move || {
-                let updates = updates.clone();
-                desktop::spawn(async move {
-                    if let Err(error) = updates.check().await {
-                        crate::diag!("[updates] tray check failed: {}", error.extract_message());
-                    }
-                });
-            })
         },
         show_window: {
             let app = app.clone();
@@ -1491,35 +1267,28 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
             })
         },
         open_directory: Box::new(open_named_directory),
-        copy_text: Box::new(|value| {
-            // Best-effort clipboard write (the TS `clipboard.writeText`).
-            if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                let _ = clipboard.set_text(value);
-            }
-        }),
-        on_error: Box::new(|error| crate::diag!("[tray] kernel action failed: {error}")),
     };
 
-    native_view.set_tooltip(&deps.product_name);
-    native_view.set_menu(render_menu(&deps.product_name, &TrayState::default()));
+    view.set_menu(
+        deps.product_name.clone(),
+        render_menu(&deps.product_name, &TrayState::default()),
+    );
     let controller = Arc::new(TrayController::new(deps, view.clone()));
     let refresher = TrayRefresher::new(controller.clone());
     let hover = refresher.clone();
     let dispatch = controller.clone();
     let services = app.clone();
-    native_view.start(
+    view.clone().start(
         move || hover.trigger(),
         move || crate::lifecycle::reveal_main_window(&app),
         move |id| {
-            if id == "quit" {
-                // Let the active editor confirm unsaved changes before shutdown.
-                // Force quit remains on the independent tray thread.
-                crate::winui::notify("request-quit");
-                return;
-            }
             let controller = dispatch.clone();
             desktop::spawn(async move {
-                controller.handle_menu(&id).await;
+                if let Err(error) = controller.activate(&id).await {
+                    let message = error.extract_message();
+                    crate::diag!("[tray] menu action failed: {message}");
+                    crate::winui::notify(&format!("tray-error:{message}"));
+                }
             });
         },
     )?;
@@ -1624,27 +1393,12 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-type SelectProxyCallback =
-    Box<dyn Fn(&str, &str) -> BoxFuture<'static, Result<Value, IpcError>> + Send + Sync>;
-
-type SetModuleCallback =
-    Box<dyn Fn(&str, bool) -> BoxFuture<'static, Result<Value, IpcError>> + Send + Sync>;
-
 type OpenDirectoryCallback = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    // The pure render/menu/label helpers need no services; TrayDeps is only
-    // constructed by the composition root (wire_tray), so no test-side deps
-    // exist here — TrayDeps remains fully exercised through its typed fields.
-    #[allow(dead_code)]
-    fn _deps_fields_covered() {
-        let _tun: Box<dyn Fn(bool) -> BoxFuture<'static, Result<Value, IpcError>> + Send + Sync> =
-            Box::new(|_| Box::pin(async { Ok(Value::Null) }));
-    }
 
     fn state() -> TrayState {
         TrayState {
@@ -1670,6 +1424,116 @@ mod tests {
         let mut out = Vec::new();
         flat_labels(&render_menu("Murge", state), &mut out);
         out
+    }
+
+    #[test]
+    fn popup_keeps_member_ids_and_rejects_disabled_hidden_and_stale_actions() {
+        let mut state = state();
+        state.status_phase = "running".into();
+        state.proxies = json!({"策略 A": {"type":"Selector", "all":["a:b", "B"], "now":"a:b"}});
+        let view = NativeTrayView::default();
+        let publish = |state: &TrayState| {
+            view.set_menu(
+                tooltip_text("App", &state.status_phase),
+                render_menu("App", state),
+            );
+        };
+        view.set_runtime_appearance("tun", true);
+        publish(&state);
+        let model = view.model();
+        assert_eq!(model["title"], "App");
+        assert_eq!(model["status"], phase_label("running"));
+        assert_eq!(model["accent"], "tun");
+        assert_eq!(model["theme"], "dark");
+        let items = model["items"].as_array().unwrap();
+        let group = items
+            .iter()
+            .find(|item| item["id"] == "group:策略 A")
+            .unwrap();
+        assert_eq!(group["kind"], "submenu");
+        let member = &group["children"][0];
+        assert_eq!(member["kind"], "radio");
+        assert_eq!(member["checked"], true);
+        let id = "group:策略 A\0a:b";
+        assert_eq!(member["id"], id);
+        assert!(view.can_activate(id));
+        for invalid in [
+            "",
+            "group:策略 A",
+            "group:策略 A\0other",
+            "system-proxy",
+            "force-quit",
+        ] {
+            assert!(!view.can_activate(invalid));
+        }
+        state.hidden_sections = vec!["groups".into()];
+        publish(&state);
+        assert!(!view.can_activate(id));
+        state.status_phase = "stopped".into();
+        publish(&state);
+        // The mode leaf by itself is enabled, but its parent is disabled.
+        assert!(!view.can_activate("outbound-mode:rule"));
+        assert!(view.can_activate("start-kernel"));
+        assert!(view.can_activate("quit"));
+        state.quitting = true;
+        publish(&state);
+        assert!(!view.can_activate("quit"));
+        assert!(view.can_activate("force-quit"));
+    }
+
+    #[tokio::test]
+    async fn mode_cleanup_only_follows_a_confirmed_switch_and_surfaces_partial_failure() {
+        use crate::mihomo::{mock_controller::MockServer, MihomoClient};
+        for (before, after, cleanup, expected, requests) in [
+            ("global", "global", 204, None, vec!["GET"]),
+            (
+                "rule",
+                "rule",
+                204,
+                Some("未应用"),
+                vec!["GET", "PATCH", "GET"],
+            ),
+            (
+                "rule",
+                "global",
+                204,
+                None,
+                vec!["GET", "PATCH", "GET", "DELETE"],
+            ),
+            (
+                "rule",
+                "global",
+                503,
+                Some("已切换"),
+                vec!["GET", "PATCH", "GET", "DELETE"],
+            ),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let changed = std::cell::Cell::new(false);
+            let server = MockServer::start("test", move |method, path, body| {
+                tx.send(method.to_owned()).unwrap();
+                match (method, path) {
+                    ("GET", "/configs") => (
+                        200,
+                        json!({"mode":if changed.get() {after} else {before}}).to_string(),
+                    ),
+                    ("PATCH", "/configs") if body == r#"{"mode":"global"}"# => {
+                        changed.set(true);
+                        (204, String::new())
+                    }
+                    ("DELETE", "/connections") => (cleanup, String::new()),
+                    _ => (404, String::new()),
+                }
+            });
+            let client = MihomoClient::new(server.port, "test").unwrap();
+            let result = change_mode(&client, "global").await;
+            if let Some(reason) = expected {
+                assert!(result.unwrap_err().extract_message().contains(reason));
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), requests);
+        }
     }
 
     #[test]

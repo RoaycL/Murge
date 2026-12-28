@@ -157,7 +157,7 @@ internal static class Ui
         {
             var open = Window.Overlays.Children.OfType<SplitView>().FirstOrDefault(view => view.IsPaneOpen);
             // A drawer and its host page share Ctrl+F. Only the foreground search may consume it.
-            if (open != (owner as SplitView) || !field.IsEnabled) return false;
+            if (Window.ActiveDialog != null || open != (owner as SplitView) || !field.IsEnabled) return false;
             field.Visibility = Visibility.Visible;
             field.Focus(FocusState.Keyboard);
             field.SelectAll();
@@ -221,8 +221,7 @@ internal static class Ui
         return button;
     }
 
-    // Both detail panes cover the navigation rail. Keep light dismiss, keyboard
-    // access and acrylic fallback consistent when the window or theme changes.
+    // Detail panes cover the navigation rail and share a single scrim.
     internal static void PrepareDrawer(Page owner, Grid? root, SplitView drawer, Button dismiss)
     {
         root?.Children.Remove(drawer);
@@ -232,15 +231,17 @@ internal static class Ui
             Window.Overlays.Children.Remove(drawer);
             drawer.IsPaneOpen = false;
         };
-        drawer.Content = new Grid
+        ConfigureDrawer(drawer);
+        drawer.PaneOpened += (_, _) =>
         {
-            IsHitTestVisible = false,
-            Children =
-            {
-                new Border { Background = (Brush)Application.Current.Resources["DrawerBackdrop"], Opacity = 0.55 },
-                new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(107, 10, 13, 19)) }
-            }
+            if (drawer.IsPaneOpen && owner.IsLoaded) dismiss.Focus(FocusState.Programmatic);
         };
+    }
+
+    internal static void ConfigureDrawer(SplitView drawer)
+    {
+        drawer.LightDismissOverlayMode = LightDismissOverlayMode.Off;
+        drawer.Content = new DrawerShade();
         if (!Window.MotionEnabled || Smoke.Enabled)
         {
             drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
@@ -248,10 +249,6 @@ internal static class Ui
             drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
         }
         drawer.SizeChanged += (_, e) => drawer.OpenPaneLength = Math.Clamp(e.NewSize.Width - 28, 0, 384);
-        drawer.PaneOpened += (_, _) =>
-        {
-            if (drawer.IsPaneOpen && owner.IsLoaded) dismiss.Focus(FocusState.Programmatic);
-        };
         drawer.KeyDown += (_, e) =>
         {
             if (e.Key != Windows.System.VirtualKey.Escape || !drawer.IsPaneOpen) return;
@@ -260,15 +257,8 @@ internal static class Ui
         };
     }
 
-    internal static ContentDialog Dialog(string title, object content, string accept = "") => new()
-    {
-        XamlRoot = Window.Content.XamlRoot,
-        Language = LanguageTag,
-        RequestedTheme = ((FrameworkElement)Window.Content).ActualTheme,
-        Title = title, Content = content, PrimaryButtonText = accept, CornerRadius = new CornerRadius(16),
-        CloseButtonText = accept.Length > 0 ? L("取消") : L("关闭"),
-        DefaultButton = ContentDialogButton.Close
-    };
+    internal static AppDialog Dialog(string title, FrameworkElement content, string accept = "", double width = 560) =>
+        new(title, content, accept, width);
 
     internal static ScrollViewer ScrollContent(UIElement body, double maxHeight = 360) => new()
     {
@@ -277,28 +267,33 @@ internal static class Ui
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
 
-    public static async Task<bool> Confirm(string title, string message) =>
-        await Dialog(title, ScrollContent(Label(message)), L("确认")).ShowAsync() == ContentDialogResult.Primary;
+    public static Task<bool> Confirm(string title, string message) =>
+        Dialog(title, ScrollContent(Label(message, true)), L("确认"), 420).ShowAsync();
 
     public static async Task Notice(string title, string message) =>
-        await Dialog(title, ScrollContent(Label(message))).ShowAsync();
+        await Dialog(title, ScrollContent(Label(message, true)), width: 420).ShowAsync();
 
-    public static async Task<string?> Prompt(string title, string label, string value = "", bool multiline = false)
+    public static async Task<string?> Prompt(string title, string label, string value = "")
     {
         var box = new TextBox
         {
-            Header = label, Text = value, AcceptsReturn = multiline, IsSpellCheckEnabled = false,
-            TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap, MaxHeight = 320,
-            MinHeight = multiline ? 132 : 32, MaxLength = 0
+            PlaceholderText = label, Text = value, MinHeight = 36,
+            IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, MaxLength = 0,
+            CornerRadius = new CornerRadius(7)
         };
-        var dialog = Dialog(title, box, L("确定"));
-        dialog.DefaultButton = multiline ? ContentDialogButton.None : ContentDialogButton.Primary;
-        dialog.Opened += (_, _) =>
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, label);
+        var dialog = Dialog(title, box, L("保存"), 380);
+        dialog.InitialFocus = box;
+        dialog.Accept.IsEnabled = !string.IsNullOrWhiteSpace(value);
+        box.TextChanged += (_, _) => dialog.Accept.IsEnabled = !string.IsNullOrWhiteSpace(box.Text);
+        box.GotFocus += (_, _) => box.SelectAll();
+        box.KeyDown += async (_, e) =>
         {
-            box.Focus(FocusState.Programmatic);
-            if (!multiline) box.SelectAll();
+            if (e.Key != Windows.System.VirtualKey.Enter) return;
+            e.Handled = true;
+            await dialog.SubmitAsync();
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? box.Text : null;
+        return await dialog.ShowAsync() ? box.Text.Trim() : null;
     }
 }
 

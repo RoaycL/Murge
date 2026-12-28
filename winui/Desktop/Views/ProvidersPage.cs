@@ -18,24 +18,31 @@ internal sealed partial class ProvidersPage : NativePage
         Body.Children.Add(panel);
     }
 
-    private sealed record Entry(string Kind, string Name, string Count, string TimeText, string Error,
+    private sealed record Entry(string Kind, string Name, string Count, DateTimeOffset? Updated, string Error,
         bool Remote, JsonElement Data, JsonElement Config)
     {
-        public bool Ready => Error.Length == 0 && (TimeText.Length > 0 ||
+        public string TimeText => Updated?.ToLocalTime().ToString("g") ?? "—";
+        public bool Ready => Error.Length == 0 && (Updated.HasValue ||
             (Kind == "proxy" && Data.Get("proxies").Rows().Any()) || (Kind == "rule" && Data.Int("ruleCount") > 0));
-        public string State => Error.Length != 0 ? L("失败") : !Ready ? L("未加载") :
-            TimeText.Length == 0 ? L("更新时间未知") : L("就绪");
+        public string State => Error.Length != 0 ? L("失败") : !Ready ? L("未加载") : L("就绪");
         public string Label => Category(Kind);
 
-        // Keep credentials, query strings and subscription tokens out of the table.
-        public string PathLabel
+        // Show a useful suffix only when its basename is already the visible
+        // provider name. Other path segments can contain subscription tokens.
+        public (string Origin, string Tail) PathParts
         {
             get
             {
                 if (!Uri.TryCreate(Config.Str("url", Data.Str("url")), UriKind.Absolute, out var url) ||
-                    url.Scheme is not ("http" or "https")) return "—";
-                // Even a filename such as <subscription-id>.yaml may identify the subscriber.
-                return url.Host;
+                    url.Scheme is not ("http" or "https")) return ("—", "");
+                var origin = $"{url.Scheme}://{url.Host}" + (url.IsDefaultPort ? "" : $":{url.Port}");
+                var file = Uri.UnescapeDataString(System.IO.Path.GetFileName(url.AbsolutePath));
+                var ext = System.IO.Path.GetExtension(file).ToLowerInvariant();
+                if (ext is not (".yaml" or ".yml" or ".mrs" or ".txt" or ".list" or ".js" or ".sgmodule" or ".json"))
+                    return (origin, url.AbsolutePath == "/" ? "" : "/…");
+                var safe = file.Equals(Name, StringComparison.OrdinalIgnoreCase) ||
+                    System.IO.Path.GetFileNameWithoutExtension(file).Equals(Name, StringComparison.OrdinalIgnoreCase);
+                return (origin, safe ? "/…/" + file : "/…/*" + ext);
             }
         }
 
@@ -67,15 +74,34 @@ internal sealed partial class ProvidersPage : NativePage
 
     private readonly Filters filters = new();
 
-    internal static async Task<UIElement> Build(FrameworkElement owner, bool remoteOnly, Func<Task> reload, CancellationToken token, Filters? filters = null)
+    private static DateTimeOffset? Recorded(JsonElement row, string key)
     {
-        filters ??= new Filters();
+        if (row.Get(key).ValueKind == JsonValueKind.Number)
+            return row.Int(key) is > 0 and <= 253402300799999 ? DateTimeOffset.FromUnixTimeMilliseconds(row.Int(key)) : null;
+        return DateTimeOffset.TryParse(row.Str(key), out var date) && date.Year > 1 ? date : null;
+    }
+
+    private static string Relative(DateTimeOffset? updated)
+    {
+        if (!updated.HasValue) return "—";
+        var elapsed = DateTimeOffset.UtcNow - updated.Value;
+        if (elapsed.TotalMinutes < -1) return updated.Value.ToLocalTime().ToString("g");
+        if (elapsed.TotalMinutes < 1) return L("刚刚");
+        if (elapsed.TotalHours < 1) return LF($"{elapsed.Minutes} 分钟前");
+        if (elapsed.TotalDays < 1) return LF($"{elapsed.Hours} 小时前");
+        return LF($"{elapsed.Days} 天前");
+    }
+
+    internal static async Task<UIElement> Build(FrameworkElement owner, bool remoteOnly, Func<Task> reload, CancellationToken token,
+        Filters filters, Func<string, Task<JsonElement>>? read = null)
+    {
+        if (read != null && !Smoke.Enabled) throw new InvalidOperationException("Test data requires smoke mode.");
         var warnings = new List<string>();
         var entries = new List<Entry>();
         async Task<JsonElement> Read(string channel, string label)
         {
             token.ThrowIfCancellationRequested();
-            try { return await Call(channel); }
+            try { return read == null ? await Call(channel) : await read(channel); }
             catch (Exception error) { warnings.Add(LF($"{label}读取失败。{error.Message}")); return default; }
         }
         var catalog = await Read("profiles:get-active-provider-catalog", L("配置声明"));
@@ -91,9 +117,7 @@ internal sealed partial class ProvidersPage : NativePage
                 bool remote = value.Str("vehicleType").Equals("http", StringComparison.OrdinalIgnoreCase) || value.Str("url").Length > 0;
                 if (remoteOnly && !remote) continue;
                 string count = kind == "proxy" ? LF($"{value.Get("proxies").Rows().Count()} 个节点") : LF($"{value.Int("ruleCount")} 条规则");
-                var time = DateTimeOffset.TryParse(value.Str("updatedAt"), out var date) && date.Year > 1
-                    ? date.ToLocalTime().ToString("g") : "";
-                entries.Add(new(kind, name, count, time, "", remote, value, config.GetValueOrDefault(name)));
+                entries.Add(new(kind, name, count, Recorded(value, "updatedAt"), "", remote, value, config.GetValueOrDefault(name)));
             }
         }
         AddProviders("proxy", await Read("mihomo:get-proxy-providers", L("代理集合")));
@@ -103,14 +127,14 @@ internal sealed partial class ProvidersPage : NativePage
             var mitm = await Read("mitm:get-state", L("模块和脚本"));
             foreach (var item in mitm.Get("modules").Rows().Where(m => m.Str("url").Length > 0))
                 entries.Add(new("module", item.Str("name"), LF($"{item.Int("ruleCount")} 条规则"),
-                    item.Int("updatedAt") > 0 ? Time(item.Int("updatedAt")) : "", item.Str("error"), true, item, default));
+                    Recorded(item, "updatedAt"), item.Str("error"), true, item, default));
             foreach (var item in mitm.Get("scriptResources").Rows())
             {
                 string name = item.Str("name");
                 if (name.Length == 0 && Uri.TryCreate(item.Str("url"), UriKind.Absolute, out var uri))
                     name = System.IO.Path.GetFileName(uri.AbsolutePath);
                 entries.Add(new("script", name, string.Join("、", Strings(item.Get("sources"))),
-                    item.Bool("cached") ? Time(item.Int("updatedAt")) : "", item.Str("error"), true, item, default));
+                    item.Bool("cached") ? Recorded(item, "updatedAt") : null, item.Str("error"), true, item, default));
             }
         }
         token.ThrowIfCancellationRequested();
@@ -122,6 +146,7 @@ internal sealed partial class ProvidersPage : NativePage
             if (entries.Any(e => e.Kind == "script") || filters.Type == "script") categories.Add("script");
         }
         var tabs = Row();
+        AutomationProperties.SetAutomationId(tabs, "ResourceTabs");
         AutomationProperties.SetName(tabs, L("资源类型"));
         foreach (var category in categories)
         {
@@ -129,20 +154,21 @@ internal sealed partial class ProvidersPage : NativePage
             var tab = new ToggleButton
             {
                 Content = $"{Category(category)}  {total}", Tag = category, IsChecked = category == filters.Type,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(14),
-                Padding = new Thickness(9, 3, 9, 3), MinWidth = 0, MinHeight = 26, FontSize = Ui.Scale(12)
+                Padding = new Thickness(9, 0, 9, 0), MinWidth = 0, MinHeight = 26, FontSize = Ui.Scale(11)
             };
-            tab.Resources["ToggleButtonBackgroundChecked"] = Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+            tab.Resources["ToggleButtonBackgroundChecked"] = Application.Current.Resources["ButtonBackground"];
             tab.Resources["ToggleButtonForegroundChecked"] = Application.Current.Resources["TextFillColorPrimaryBrush"];
             tabs.Children.Add(tab);
         }
         var pending = new ToggleSwitch
         {
-            OnContent = "", OffContent = "", Width = 40, MinWidth = 0, IsOn = filters.Pending,
+            OnContent = "", OffContent = "", Width = 37, MinWidth = 0, MinHeight = 26, IsOn = filters.Pending,
             VerticalAlignment = VerticalAlignment.Center
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pending, L("仅显示未就绪"));
+        AutomationProperties.SetName(pending, L("仅显示未就绪"));
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
         root.Spacing = 0;
@@ -187,22 +213,10 @@ internal sealed partial class ProvidersPage : NativePage
             }
         }
 
-        async Task Health(Entry item)
-        {
-            await Call("mihomo:health-check-proxy-provider", item.Name);
-            var data = (await Call("mihomo:get-proxy-providers")).Get("providers").Get(item.Name);
-            var rows = data.Get("proxies").Rows().Select(node =>
-            {
-                long delay = node.Get("history").Rows().LastOrDefault().Int("delay");
-                return $"{node.Str("name")}    {(delay > 0 ? LF($"{delay} 毫秒") : L("未测得"))}";
-            });
-            await View(owner, item.Name, string.Join("\n", rows));
-        }
-
         Task Detail(Entry item)
         {
             var config = item.Config;
-            var description = LF($"{item.Count}   ·   最近更新  {(item.TimeText.Length > 0 ? item.TimeText : "—")}");
+            var description = LF($"{item.Count}   ·   最近更新  {item.TimeText}");
             if (item.Kind is "proxy" or "rule")
             {
                 description += "\n" + LF($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  ") +
@@ -216,8 +230,13 @@ internal sealed partial class ProvidersPage : NativePage
         }
 
         var update = ActionButton(L("全部更新"), () => Update(Filtered()));
-        update.FontSize = Ui.Scale(12);
-        update.Padding = new Thickness(10, 2, 10, 2);
+        AutomationProperties.SetAutomationId(update, "ResourceUpdate");
+        update.FontSize = Ui.Scale(11);
+        update.MinHeight = 28;
+        update.MinWidth = 0;
+        update.Padding = new Thickness(11, 1, 11, 1);
+        update.Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+        update.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
         var scope = L("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。");
         ToolTipService.SetToolTip(update, scope);
         AutomationProperties.SetHelpText(update, scope);
@@ -227,23 +246,66 @@ internal sealed partial class ProvidersPage : NativePage
             Visibility = filters.Search.Length == 0 ? Visibility.Collapsed : Visibility.Visible
         };
         AutomationProperties.SetName(search, L("搜索资源"));
-        var find = IconButton(L("搜索资源"), "\uE721", () =>
+        AutomationProperties.SetAutomationId(search, "ResourceSearch");
+        var find = IconButton(L("搜索资源"), AppIcons.Create("Search", 15), () =>
         {
             if (search.Visibility == Visibility.Visible) { search.Text = ""; search.Visibility = Visibility.Collapsed; }
             else { search.Visibility = Visibility.Visible; search.Focus(FocusState.Programmatic); }
             return Task.CompletedTask;
         });
-        var pendingLabel = Cell(L("仅显示未就绪"), true);
+        AutomationProperties.SetAutomationId(find, "ResourceSearchButton");
+        var onlyPending = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center,
+            Children = { Cell(L("仅显示未就绪"), true) }
+        };
         int waiting = entries.Count(entry => !entry.Ready);
-        if (waiting > 0) pendingLabel.Text += $"  {waiting}";
-        var actions = Row(find, pendingLabel, pending, update);
-        var toolbar = Dashboard.Line(tabs, actions, categories.Count > 3 ? 690 : 540);
+        if (waiting > 0)
+        {
+            var count = Cell(waiting.ToString());
+            count.FontSize = Ui.Scale(11);
+            count.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+            onlyPending.Children.Add(new Border
+            {
+                Background = (Brush)Application.Current.Resources["SystemFillColorCriticalBackgroundBrush"],
+                CornerRadius = new CornerRadius(10), Padding = new Thickness(5, 0, 5, 0), Child = count
+            });
+        }
+        onlyPending.Tapped += (_, _) => pending.IsOn = !pending.IsOn;
+        var actions = Row(find, onlyPending, pending, update);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        AutomationProperties.SetAutomationId(actions, "ResourceActions");
+        var toolbar = Dashboard.Line(tabs, actions);
+        AutomationProperties.SetAutomationId(toolbar, "ResourceToolbar");
+        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        toolbar.ColumnSpacing = 10;
+        // Fit the actual localized controls and counts before wrapping. 960 DIP
+        // with the navigation pane open leaves roughly 680 DIP inside this card.
+        void Fit(object sender, SizeChangedEventArgs args)
+        {
+            static double Width(Panel row) => row.Children.Sum(c => c.DesiredSize.Width) + 8 * (row.Children.Count - 1);
+            bool split = Width(tabs) + Width(actions) + 10 > toolbar.ActualWidth;
+            Grid.SetColumnSpan(tabs, split ? 2 : 1);
+            Grid.SetColumn(actions, split ? 0 : 1);
+            Grid.SetColumnSpan(actions, split ? 2 : 1);
+            Grid.SetRow(actions, split ? 1 : 0);
+            toolbar.RowSpacing = split ? 8 : 0;
+        }
+        toolbar.SizeChanged += Fit;
+        tabs.SizeChanged += Fit;
+        actions.SizeChanged += Fit;
         var searchRow = Stack(toolbar, search);
-        searchRow.Padding = new Thickness(12, 9, 12, 9);
+        searchRow.Padding = new Thickness(14, 10, 14, 10);
         root.Children.Add(searchRow);
         root.Children.Add(progress);
         root.Children.Add(list);
 
+        var times = new List<(TextBlock Cell, DateTimeOffset? Value)>();
+        var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        clock.Tick += (_, _) => { foreach (var (cell, value) in times) cell.Text = Relative(value); };
+        list.Loaded += (_, _) => clock.Start();
+        list.Unloaded += (_, _) => clock.Stop();
         const int pageSize = 48;
         void Render(bool reset = true)
         {
@@ -252,13 +314,18 @@ internal sealed partial class ProvidersPage : NativePage
             var matching = Filtered().ToArray();
             int count = matching.Count(e => e.Remote);
             update.Content = filters.Type == "all" && !filters.Pending ? L("全部更新") : LF($"更新所选范围（{count}）");
-            update.IsEnabled = count > 0;
+            update.IsEnabled = read == null && count > 0;
             var query = filters.Search.Trim();
             var rows = query.Length == 0 ? matching : matching.Where(e =>
-                $"{e.Label} {e.Name} {e.Count} {e.State} {e.PathLabel}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+            {
+                var (origin, tail) = e.PathParts;
+                return $"{e.Label} {e.Name} {e.Count} {e.State} {origin}{tail}".Contains(query, StringComparison.OrdinalIgnoreCase);
+            }).ToArray();
             int lastPage = Math.Max(0, (rows.Length - 1) / pageSize);
             filters.Page = Math.Clamp(filters.Page, 0, lastPage);
+            times.Clear();
             var table = new StackPanel();
+            AutomationProperties.SetAutomationId(table, "ResourceTable");
             table.Children.Add(TableRow(true, Cell(L("类型"), true), Cell(L("名称"), true), Cell(L("最后更新"), true),
                 Cell(L("路径"), true), Cell(L("状态"), true), new Grid()));
             if (rows.Length == 0)
@@ -273,32 +340,50 @@ internal sealed partial class ProvidersPage : NativePage
             {
                 var name = Dashboard.Quiet(entry.Name, () => Detail(entry));
                 var caption = Cell(entry.Name);
-                caption.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                caption.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
                 var total = Cell(entry.Count, true);
                 total.FontSize = Ui.Scale(10);
                 var title = Dashboard.Line(caption, total);
-                total.MaxWidth = Ui.Scale(72);
-                title.ColumnSpacing = 6;
+                title.ColumnDefinitions[0].Width = GridLength.Auto;
+                title.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+                title.ColumnSpacing = 8;
                 name.Content = title;
                 name.Padding = new Thickness(0);
+                name.BorderThickness = new Thickness(0);
                 name.HorizontalAlignment = name.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 name.MinWidth = 0;
                 name.MinHeight = 26;
-                string hint = $"{entry.Name}  {entry.Count}  {entry.PathLabel}";
+                name.SizeChanged += (_, e) => caption.MaxWidth = Math.Max(40, e.NewSize.Width - Ui.Scale(43));
+                var (origin, tail) = entry.PathParts;
+                string hint = $"{entry.Name}  {entry.Count}  {origin}{tail}";
                 AutomationProperties.SetName(name, hint);
                 ToolTipService.SetToolTip(name, hint);
                 var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                var health = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
                 if (entry.Kind == "proxy")
-                    tools.Children.Add(IconButton(L("健康检查"), "\uE9D9", () => Health(entry), entry.Name));
+                {
+                    var check = IconButton(L("健康检查"), AppIcons.Create("Activity", 15), () => ShowHealth(entry, health, read), entry.Name);
+                    AutomationProperties.SetAutomationId(check, "ResourceHealthButton");
+                    tools.Children.Add(check);
+                }
                 if (entry.Kind is "proxy" or "rule")
-                    tools.Children.Add(IconButton(L("查看内容"), "\uE7B3", async () =>
+                {
+                    var inspect = IconButton(L("查看内容"), new FontIcon { Glyph = "\uE7B3", FontSize = 15 }, async () =>
                     {
                         var result = await Call("profiles:get-provider-content", entry.Kind, entry.Name);
                         await View(owner, $"{entry.Name} · {result.Str("format")}", result.Str("content"));
-                    }, entry.Name));
+                    }, entry.Name);
+                    inspect.IsEnabled = read == null;
+                    tools.Children.Add(inspect);
+                }
                 if (entry.Remote)
-                    tools.Children.Add(IconButton(L("更新"), "\uE72C", () => Update(new[] { entry }), entry.Name));
-                var status = Cell(entry.State, true);
+                {
+                    var refresh = IconButton(L("更新"), AppIcons.Create("RotateCw", 15), () => Update([entry]), entry.Name);
+                    refresh.IsEnabled = read == null;
+                    tools.Children.Add(refresh);
+                }
+                var status = Cell(entry.State, !entry.Ready);
+                status.FontSize = Ui.Scale(11);
                 var color = entry.Error.Length > 0 ? "SystemFillColorCriticalBrush" :
                     entry.Ready ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush";
                 var dot = new Border
@@ -306,11 +391,36 @@ internal sealed partial class ProvidersPage : NativePage
                     Width = 6, Height = 6, CornerRadius = new CornerRadius(3),
                     Background = (Brush)Application.Current.Resources[color]
                 };
-                var state = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { dot, status } };
+                if (entry.Error.Length > 0) caption.Foreground = status.Foreground = dot.Background;
+                var state = Dashboard.Line(dot, status);
+                state.ColumnDefinitions[0].Width = GridLength.Auto;
+                state.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+                state.ColumnSpacing = 6;
                 ToolTipService.SetToolTip(state, entry.Error.Length > 0 ? entry.Error : entry.State);
-                var row = TableRow(false, Cell(entry.Label, true), name, Cell(entry.TimeText.Length > 0 ? entry.TimeText : "—", true),
-                    Cell(entry.PathLabel, true), state, tools);
-                if (table.Children.Count % 2 == 0) row.Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+                var date = Cell(Relative(entry.Updated), true);
+                date.FontSize = Ui.Scale(12);
+                ToolTipService.SetToolTip(date, entry.Updated.HasValue ? entry.TimeText : L("更新时间未知"));
+                times.Add((date, entry.Updated));
+                var path = Dashboard.Line(Cell(origin, true), Cell(tail, true));
+                path.ColumnDefinitions[1].MaxWidth = Ui.Scale(110);
+                path.ColumnSpacing = 0;
+                path.HorizontalAlignment = HorizontalAlignment.Left;
+                ToolTipService.SetToolTip(path, origin + tail);
+                var row = TableRow(false, Cell(entry.Label, true), name, date, path, state, tools);
+                if (entry.Kind == "proxy")
+                {
+                    row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 39 });
+                    row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    Grid.SetRow(health, 1);
+                    Grid.SetColumnSpan(health, 6);
+                    row.Children.Add(health);
+                }
+                var background = table.Children.Count % 2 == 0
+                    ? (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"]
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                row.Background = background;
+                row.PointerEntered += (_, _) => row.Background = (Brush)Application.Current.Resources["SubtleFillColorTertiaryBrush"];
+                row.PointerExited += (_, _) => row.Background = background;
                 table.Children.Add(row);
             }
             if (lastPage > 0)
@@ -351,18 +461,81 @@ internal sealed partial class ProvidersPage : NativePage
         };
         Render(false);
         var card = Card(remoteOnly ? "" : L("内核集合"), controls);
-        if (remoteOnly) card.Padding = new Thickness(0, 0, 0, 6);
+        if (remoteOnly)
+        {
+            card.Padding = new Thickness(0);
+            card.CornerRadius = new CornerRadius(14);
+        }
         return card;
     }
 
-    private static Button IconButton(string title, string glyph, Func<Task> action, string item = "")
+    private static async Task ShowHealth(Entry entry, ContentControl panel, Func<string, Task<JsonElement>>? read)
     {
-        var button = Dashboard.Quiet(title, action, glyph);
-        button.Width = button.Height = 27;
+        var results = Stack();
+        var close = Dashboard.Quiet(L("收起"), () =>
+        {
+            panel.Visibility = Visibility.Collapsed;
+            panel.Content = null;
+            return Task.CompletedTask;
+        });
+        var title = Cell(L("测速中…"), true);
+        panel.Content = Stack(Dashboard.Line(title, close), results);
+        panel.Padding = new Thickness(8, 0, 8, 12);
+        AutomationProperties.SetAutomationId(panel, "ResourceHealth");
+        panel.Visibility = Visibility.Visible;
+        JsonElement[] nodes;
+        try
+        {
+            if (read == null) await Call("mihomo:health-check-proxy-provider", entry.Name);
+            var snapshot = read == null ? await Call("mihomo:get-proxy-providers") : await read("mihomo:get-proxy-providers");
+            if (panel.Visibility == Visibility.Collapsed || (read == null && !panel.IsLoaded)) return;
+            var provider = snapshot.Get("providers").Get(entry.Name);
+            if (provider.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException(L("项目已不存在，请刷新后重试。"));
+            nodes = provider.Get("proxies").Rows().ToArray();
+        }
+        catch (Exception error)
+        {
+            title.Text = L("健康检查");
+            results.Children.Add(Label(error.Message));
+            return;
+        }
+        title.Text = $"{L("健康检查")} · {LF($"{nodes.Length} 个节点")}";
+        const int size = 12;
+        void Show(int page)
+        {
+            results.Children.Clear();
+            if (nodes.Length == 0) results.Children.Add(Cell(L("暂无记录"), true));
+            foreach (var node in nodes.Skip(page * size).Take(size))
+            {
+                var sample = node.Get("history").Rows().LastOrDefault();
+                long ms = sample.Int("delay");
+                var delay = Cell(ms > 0 ? $"{ms} ms" : L("未测得"));
+                if (sample.ValueKind == JsonValueKind.Object) delay.Foreground = PoliciesPage.LatencyBrush(ms);
+                var time = Recorded(sample, "time")?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—";
+                results.Children.Add(Dashboard.Line(Cell(node.Str("name", "—")), Row(delay, Cell(time, true)), 320));
+            }
+            if (nodes.Length <= size) return;
+            int pages = (nodes.Length + size - 1) / size;
+            var previous = Dashboard.Quiet(L("上一页"), () => { Show(page - 1); return Task.CompletedTask; });
+            var next = Dashboard.Quiet(L("下一页"), () => { Show(page + 1); return Task.CompletedTask; });
+            previous.IsEnabled = page > 0;
+            next.IsEnabled = page + 1 < pages;
+            results.Children.Add(Row(previous, Cell($"{page + 1} / {pages}"), next));
+        }
+        Show(0);
+    }
+
+    private static Button IconButton(string title, IconElement icon, Func<Task> action, string item = "")
+    {
+        var button = Dashboard.Quiet(title, action);
+        button.Content = icon;
+        button.Width = button.Height = 26;
         button.MinWidth = button.MinHeight = 0;
         button.Padding = new Thickness(0);
-        if (button.Content is FontIcon icon) icon.FontSize = 15;
-        if (item.Length > 0) AutomationProperties.SetName(button, $"{title} · {item}");
+        button.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        ToolTipService.SetToolTip(button, title);
+        AutomationProperties.SetName(button, item.Length > 0 ? $"{title} · {item}" : title);
         return button;
     }
 
@@ -394,15 +567,15 @@ internal sealed partial class ProvidersPage : NativePage
         }
         void Arrange(double width)
         {
-            bool compact = width < Ui.Scale(670);
-            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(62));
-            bool narrow = width < Ui.Scale(530);
-            row.ColumnDefinitions[2].Width = new GridLength(narrow ? 0 : Ui.Scale(105));
+            bool compact = width < Ui.Scale(598);
+            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(LanguageTag == "en-US" ? 88 : 64));
+            bool narrow = width < Ui.Scale(442);
+            row.ColumnDefinitions[2].Width = new GridLength(narrow ? 0 : Ui.Scale(80));
             cells[2].Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-            row.ColumnDefinitions[3].Width = compact ? new GridLength(0) : new GridLength(1.35, GridUnitType.Star);
+            row.ColumnDefinitions[3].Width = compact ? new GridLength(0) : new GridLength(1.6, GridUnitType.Star);
             cells[3].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            row.ColumnDefinitions[4].Width = new GridLength(Ui.Scale(83));
-            row.ColumnDefinitions[5].Width = new GridLength(81);
+            row.ColumnDefinitions[4].Width = new GridLength(Ui.Scale(LanguageTag == "en-US" ? 76 : 60));
+            row.ColumnDefinitions[5].Width = new GridLength(78);
         }
         Arrange(820);
         row.SizeChanged += (_, e) => Arrange(e.NewSize.Width);

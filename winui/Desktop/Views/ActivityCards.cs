@@ -562,11 +562,11 @@ internal sealed partial class ActivityPage
             token.ThrowIfCancellationRequested();
             bool tun = status[1].Str("phase") == "active";
             bool proxy = status[0].Str("phase") == "enabled";
-            runtimeDot.Background = Ui.Window.ContrastEnabled ? Color("TextFillColorPrimaryBrush")
+            runtimeHalo.Background = runtimeDot.Background = Ui.Window.ContrastEnabled ? Color("TextFillColorPrimaryBrush")
                 : tun ? Ink(10, 132, 255) : proxy ? Ink(52, 199, 89) : Ink(142, 142, 147);
             ToolTipService.SetToolTip(runtimeDot, tun ? L("TUN 模式") : proxy ? L("系统代理") : L("未启用"));
         }
-        catch (CoreException) { runtimeDot.Background = Color("TextFillColorSecondaryBrush"); }
+        catch (CoreException) { runtimeHalo.Background = runtimeDot.Background = Color("TextFillColorSecondaryBrush"); }
         await ReadCards(token);
     }
 

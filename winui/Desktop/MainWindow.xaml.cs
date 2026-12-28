@@ -24,7 +24,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private bool _closed;
     private bool _starting;
     private bool _closing;
-    private ContentDialog? _discardPrompt;
+    private AppDialog? _discardPrompt;
+    internal AppDialog? ActiveDialog => OverlayLayer.Children.OfType<AppDialog>().FirstOrDefault();
     internal Panel Overlays => OverlayLayer;
     internal List<SidebarEntry> Layout { get; private set; } = [];
 
@@ -41,7 +42,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         refresh.Invoked += async (_, args) =>
         {
             args.Handled = true;
-            if (Reload.IsEnabled) await RefreshAsync(manual: true);
+            if (ActiveDialog == null && Reload.IsEnabled) await RefreshAsync(manual: true);
         };
         Surface.KeyboardAccelerators.Add(refresh);
         SizeToDisplay();
@@ -62,6 +63,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Closed += (_, _) =>
         {
             _closed = true;
+            trayPopup?.DisposeWindow();
             _timer.Stop();
             _request?.Cancel();
         };
@@ -171,9 +173,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             _starting = false;
             if (Smoke.Enabled)
             {
+                if (initial.Bool("tray")) await CheckTrayBridgeAsync();
                 await HostTestAsync();
                 return;
             }
+            if (initial.Bool("tray")) await EnableTrayAsync();
             if (!initial.Bool("show", true)) AppWindow.Hide();
             else if (!AppWindow.IsVisible) Activate();
             Navigate(_items.ContainsKey("activity") ? "activity" : _items.Keys.First());
@@ -256,6 +260,22 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     {
         if (message == "restart") SingleInstance.Restart();
         if (_closed) return;
+        if (message.StartsWith("tray-open:", StringComparison.Ordinal))
+        {
+            _ = OpenTrayAsync(message["tray-open:".Length..]);
+            return;
+        }
+        if (message.StartsWith("tray-error:", StringComparison.Ordinal))
+        {
+            OnTrayError(new InvalidOperationException(message["tray-error:".Length..]));
+            return;
+        }
+        if (message == "tray-mode-changed")
+        {
+            if (AppWindow.IsVisible && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
+                _ = RefreshAsync();
+            return;
+        }
         if (message == "request-quit")
         {
             _ = RequestCloseAsync(quit: true);
@@ -294,6 +314,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             if (!quit && !(await Ui.Call("winui:close", HasEdits)).Bool("confirmQuit")) return;
             if (HasEdits) Reveal();
             if (LocalForms.ExitReminder is { } remind) { remind(); return; }
+            if (ActiveDialog is { } dialog) { dialog.Hide(); return; }
             if (await MayDiscardAsync(L("退出应用将丢失本页未保存的修改。")))
                 await Ui.Call("winui:quit");
         }
@@ -304,13 +325,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private async Task<bool> MayDiscardAsync(string message)
     {
         // A modal editor owns its own cancellation prompt. Never replace its backing page.
-        if (_discardPrompt != null || LocalForms.ExitReminder != null) return false;
+        if (ActiveDialog != null || _discardPrompt != null || LocalForms.ExitReminder != null) return false;
         if (!HasEdits) return true;
         try
         {
             var dialog = _discardPrompt = Ui.Dialog(L("有未保存的修改"), ScrollContent(Label(message)), L("放弃修改"));
             dialog.CloseButtonText = L("继续编辑");
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return await dialog.ShowAsync();
         }
         catch (Exception error) { Report(error, L("操作已取消")); return false; }
         finally { _discardPrompt = null; }
@@ -333,6 +354,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
 
     private async void BackClicked(object sender, RoutedEventArgs args)
     {
+        if (ActiveDialog is { } dialog) { dialog.Hide(); return; }
         if (OverlayLayer.Children.OfType<SplitView>().FirstOrDefault(view => view.IsPaneOpen) is { } drawer)
         {
             drawer.IsPaneOpen = false;

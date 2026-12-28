@@ -125,14 +125,19 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom)$' })
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup)$' })
         if ($pages.Count -ne 108) { throw "Expected all 27 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
         foreach ($theme in @('', '-dark')) {
-            foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom",
-                "policies${theme}-drawer", "policies-compact${theme}-drawer",
-                "profiles${theme}-drawer", "profiles-compact${theme}-drawer",
-                "profile-proxy${theme}", "profile-proxy-compact${theme}")) {
+            foreach ($shot in @("appearance-compact${theme}-bottom", "tray${theme}-popup", "tray-modules${theme}-popup")) {
                 if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
+            }
+            foreach ($size in @('', '-compact')) {
+                $suffix = "${size}${theme}"
+                foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "profile-proxy${suffix}",
+                    "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
+                    "profiles${suffix}-modal", "resources${suffix}-health")) {
+                    if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
+                }
             }
         }
         if ($EvidenceDirectory) {

@@ -10,11 +10,12 @@ internal sealed partial class ResourcesPage : EditorPage
 {
     private readonly ProvidersPage.Filters filters = new();
     private readonly ContentControl catalog = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    internal Func<string, Task<JsonElement>>? ReadCatalog { get; set; }
     protected override Task LoadAsync(CancellationToken token) => LoadResourcesAsync(token);
 
     private async Task LoadResourcesAsync(CancellationToken token, bool providersOnly = false)
     {
-        var panel = await ProvidersPage.Build(this, true, () => LoadResourcesAsync(default, true), token, filters);
+        var panel = await ProvidersPage.Build(this, true, () => LoadResourcesAsync(default, true), token, filters, ReadCatalog);
         token.ThrowIfCancellationRequested();
         if (filters.Updating) return;
         catalog.Content = panel;
@@ -25,7 +26,9 @@ internal sealed partial class ResourcesPage : EditorPage
         if (providersOnly && HasUnsavedChanges) return;
         ResetEditors();
         Body.Spacing = 12;
-        Body.Children.Add(Hint(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。")));
+        var intro = Hint(L("代理集合、规则集合、重写模块与脚本，以及地理数据库。"));
+        intro.Margin = new Thickness(0, 0, 0, 4);
+        Body.Children.Add(intro);
         Body.Children.Add(catalog);
         var divider = Divider();
         divider.Margin = new Thickness(0, 14, 0, 6);

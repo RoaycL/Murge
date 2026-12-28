@@ -247,10 +247,10 @@ internal sealed partial class GeneralPage : EditorPage
             L("恢复将覆盖当前配置并重启应用。请先备份当前配置。确定继续吗？");
         var acknowledge = new CheckBox { Content = L("我已了解此操作无法撤销。") };
         var dialog = Dialog(L("恢复配置并重启"), Stack(ScrollContent(Label(message), 230), acknowledge), L("恢复并重启"));
-        dialog.IsPrimaryButtonEnabled = false;
-        acknowledge.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
-        acknowledge.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await Call("backup:restore", preview.Str("token"));
+        dialog.Accept.IsEnabled = false;
+        acknowledge.Checked += (_, _) => dialog.Accept.IsEnabled = true;
+        acknowledge.Unchecked += (_, _) => dialog.Accept.IsEnabled = false;
+        if (await dialog.ShowAsync()) await Call("backup:restore", preview.Str("token"));
     }
 
     private Border WebDav(JsonElement settings)

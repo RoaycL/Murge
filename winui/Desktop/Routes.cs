@@ -51,6 +51,7 @@ internal sealed record Route(string Id, string TitleKey, string Icon, Func<Page>
         new("about", "关于", "Info", () => new AboutPage()),
         new("dns", "DNS 查询", "Search", () => new DnsPage()),
         new("providers", "资源提供方", "Layers", () => new ProvidersPage()),
+        new("profile-proxy", "代理设置", "Route", () => new ProfileProxyPage()),
         new("local-rules", "本地规则", "ListTree", () => new LocalRulesPage()),
         new("local-nodes", "本地节点与策略组", "Route", () => new LocalNodesPage()),
         new("sidebar", "侧边栏布局", "PanelLeft", () => new SidebarPage())
@@ -73,6 +74,7 @@ internal sealed partial class MorePage : NativePage
         "about" => L("应用版本、更新与诊断信息"),
         "dns" => L("测试域名解析，管理 DNS 缓存"),
         "providers" => L("查看和更新代理集合与规则集合"),
+        "profile-proxy" => L("模式与端口"),
         "local-rules" => L("管理本地分流规则与订阅修改"),
         "local-nodes" => L("导入节点，创建和编辑策略组"),
         "devices" => L("局域网设备与流量"),
@@ -133,7 +135,7 @@ internal sealed partial class MorePage : NativePage
     protected override Task LoadAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        string[] tools = ["dns", "providers", "local-rules", "local-nodes"];
+        string[] tools = ["dns", "providers", "local-rules", "local-nodes", "profile-proxy"];
         var settings = Route.All.Where(r => r.Group == "" && r.Id is not ("more" or "sidebar") && !tools.Contains(r.Id));
         var hidden = Ui.Window.Layout.Where(e => !e.Visible).Select(e => Route.Find(e.Id)).ToArray();
         void Section(string title, IEnumerable<Route> routes) =>

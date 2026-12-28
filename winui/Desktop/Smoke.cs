@@ -364,6 +364,18 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.ProfileProxyPage editor)
+                        {
+                            var port = Descendants<TextBox>(editor).Single(b => b.PlaceholderText == L("mixed-port，例如 7890"));
+                            var previous = port.Text;
+                            port.Text = "65536";
+                            if (!editor.HasUnsavedChanges)
+                                throw new InvalidOperationException("An invalid profile port must still trigger the unsaved changes prompt.");
+                            port.Text = previous;
+                            if (editor.HasUnsavedChanges || !Descendants<Button>(editor).Any(b =>
+                                b.Tag is "rule" && AutomationProperties.GetName(b) == LF($"{L("规则判定")}，当前模式")))
+                                throw new InvalidOperationException("Expected the active profile's mode and no pending changes after reverting the port.");
+                        }
                         if (page is Views.ProfilesPage library)
                         {
                             var buttons = Descendants<Button>(library).Where(b => b.IsLoaded && b.ActualWidth > 0).ToArray();

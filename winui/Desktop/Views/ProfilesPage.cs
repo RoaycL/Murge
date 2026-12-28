@@ -191,7 +191,7 @@ internal sealed partial class ProfilesPage : NativePage
         if (!active) actions.Add(Option(L("使用此配置"), Activate));
         actions.Add(Option(L("配置详情"), ShowDetails));
         actions.Add(Option(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
-        if (active) actions.Add(Option(L("模式与端口"), () => EditScalars(id, name)));
+        if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
         actions.Add(Option(L("重命名"), async () =>
         {
             if (await Prompt(L("重命名配置"), L("配置名称"), name) is { } text)
@@ -318,41 +318,6 @@ internal sealed partial class ProfilesPage : NativePage
     {
         await Call(channel, args);
         await LoadAsync(default);
-    }
-
-    private async Task EditScalars(string id, string name)
-    {
-        var original = await Call("profiles:get", id);
-        var document = original.Str("document");
-        // Match the top-level scalar lines supported by profiles:edit-document.
-        string Scalar(string key)
-        {
-            var line = document.Split('\n').FirstOrDefault(s => s.StartsWith(key + ":", StringComparison.Ordinal));
-            return line == null ? "" : line[(key.Length + 1)..].Split('#', 2)[0].Trim().Trim('\'', '"');
-        }
-        string[] values = ["", "rule", "global", "direct"];
-        var mode = Choice(L("配置模式"), new[] { L("保持原值"), L("规则"), L("全局"), L("直连") });
-        mode.SelectedIndex = Math.Max(0, Array.IndexOf(values, Scalar("mode").ToLowerInvariant()));
-        var port = Field(L("混合端口（留空保持原值）"), Scalar("mixed-port"));
-        var initial = (mode.SelectedIndex, port.Text);
-        if (await Edit(this, LF($"模式与端口 · {name}"), L("保存"), async () =>
-        {
-            var edits = new List<object>();
-            if (mode.SelectedIndex > 0 && mode.SelectedIndex != initial.SelectedIndex)
-                edits.Add(new { key = "mode", value = values[mode.SelectedIndex] });
-            if (!string.IsNullOrWhiteSpace(port.Text) && port.Text.Trim() != initial.Text)
-            {
-                if (!ushort.TryParse(port.Text, out var number))
-                    throw new InvalidOperationException(L("混合端口应为 0 至 65535 之间的整数。"));
-                edits.Add(new { key = "mixed-port", value = number.ToString() });
-            }
-            if (edits.Count == 0) return;
-            var current = await Call("profiles:get", id);
-            if (!current.Get("meta").Bool("active") || current.Str("document") != document)
-                throw new InvalidOperationException(L("使用中的配置已更改，请刷新后重试。"));
-            await Call("profiles:edit-document", id, edits);
-        }, Label(L("只修改当前配置文档中的相应字段，保留其他内容与注释。运行端口由“内核设置”接管。"), true),
-            mode, port)) await LoadAsync(default);
     }
 
     private async Task ImportUrl()

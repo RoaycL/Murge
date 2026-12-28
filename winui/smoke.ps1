@@ -104,10 +104,12 @@ try {
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
         $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom)$' })
-        if ($pages.Count -ne 104) { throw "Expected all 26 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
+        if ($pages.Count -ne 108) { throw "Expected all 27 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
         foreach ($theme in @('', '-dark')) {
             foreach ($shot in @("connections-compact${theme}-drawer", "appearance-compact${theme}-bottom",
-                "policies${theme}-drawer", "policies-compact${theme}-drawer")) {
+                "policies${theme}-drawer", "policies-compact${theme}-drawer",
+                "profiles${theme}-drawer", "profiles-compact${theme}-drawer",
+                "profile-proxy${theme}", "profile-proxy-compact${theme}")) {
                 if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
             }
         }

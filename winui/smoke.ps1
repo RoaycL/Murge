@@ -93,6 +93,28 @@ function Wait-Controller([Diagnostics.Process]$Core, [int]$Port, [string]$Secret
     throw 'The authenticated loopback controller did not become ready'
 }
 
+# The controller can answer /version before the mixed listener is bound.
+# Keep the first connected socket for the tunnel so the probe itself cannot
+# appear as another connection in the screenshots.
+function Connect-SmokeProxy([Diagnostics.Process]$Core, [int]$Port) {
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Core.HasExited) { throw "mihomo exited before mixed port $Port was ready (code $($Core.ExitCode))" }
+        $socket = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+        try {
+            $socket.Connect([Net.IPAddress]::Loopback, $Port)
+            return $socket
+        } catch {
+            $socket.Dispose()
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [Net.Sockets.SocketException] -or
+                $cause.SocketErrorCode -ne [Net.Sockets.SocketError]::ConnectionRefused) { throw }
+            Start-Sleep -Milliseconds 150
+        }
+    } while ($elapsed.Elapsed.TotalSeconds -lt 8)
+    throw "mihomo controller is ready but mixed port 127.0.0.1:$Port kept refusing connections for 8 seconds"
+}
+
 $work = [IO.Directory]::CreateTempSubdirectory('winui smoke ')
 $core = $null
 try {
@@ -168,13 +190,12 @@ rules:
     # Keep an actual CONNECT tunnel alive while the UI reads the controller.
     # Both ends and the proxy are on loopback. No external traffic is needed.
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $client = [Net.Sockets.TcpClient]::new()
+    $client = Connect-SmokeProxy $core $mixedPort
     $peer = $null
     try {
         $listener.Start()
         $target = "127.0.0.1:$($listener.LocalEndpoint.Port)"
         $accepted = $listener.AcceptTcpClientAsync()
-        $client.Connect([Net.IPAddress]::Loopback, $mixedPort)
         $request = [Text.Encoding]::ASCII.GetBytes("CONNECT $target HTTP/1.1`r`nHost: $target`r`n`r`nprobe")
         $client.GetStream().Write($request, 0, $request.Length)
         if (-not $accepted.Wait(8000)) { throw 'Loopback tunnel was not established' }

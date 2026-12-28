@@ -17,8 +17,10 @@ internal sealed partial class ProfilesPage : NativePage
         PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
     };
     private Button? _origin;
-    private readonly StackPanel contents = new() { Spacing = 14 };
+    private readonly StackPanel contents = new() { Spacing = 0 };
+    private readonly StackPanel actionsPanel = new() { Spacing = 8 };
     private readonly TextBlock drawerTitle = Dashboard.Heading("");
+    private readonly TextBlock drawerSubtitle = Label("", true);
     private readonly ScrollViewer drawerScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
     public ProfilesPage()
@@ -27,12 +29,21 @@ internal sealed partial class ProfilesPage : NativePage
         close.Content = AppIcons.Create("PanelRightClose", 18);
         drawerTitle.FontSize = Ui.Scale(20);
         drawerScroll.Content = contents;
+        var heading = Stack(drawerTitle, drawerSubtitle);
+        heading.Spacing = 2;
+        var footer = new Border
+        {
+            Child = actionsPanel, Padding = new Thickness(0, 12, 0, 0),
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush")
+        };
         var sheet = new Grid
         {
-            RowSpacing = 14, RowDefinitions = { new() { Height = GridLength.Auto }, new() },
-            Children = { Dashboard.Line(drawerTitle, close), drawerScroll }
+            RowSpacing = 14, RowDefinitions = { new() { Height = GridLength.Auto }, new(), new() { Height = GridLength.Auto } },
+            Children = { Dashboard.Line(heading, close), drawerScroll, footer }
         };
+        close.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetRow(drawerScroll, 1);
+        Grid.SetRow(footer, 2);
         Details.Pane = new Border
         {
             Style = StyleFor("PanelCard"), Background = BrushFor("DesktopPopoverBrush"),
@@ -134,6 +145,15 @@ internal sealed partial class ProfilesPage : NativePage
 
     private static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
 
+    private void Detail(string key, string value)
+    {
+        contents.Children.Add(new Border
+        {
+            Child = Dashboard.Line(Label(key, true), Label(value)), Padding = new Thickness(0, 7, 0, 7),
+            BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush")
+        });
+    }
+
     private static Brush ProfileColor(string id)
     {
         // Same unsigned UTF-16 hash as the original profile picker.
@@ -151,22 +171,81 @@ internal sealed partial class ProfilesPage : NativePage
         var source = profile.Get("source");
         string id = profile.Str("id"), name = profile.Str("name");
         var active = profile.Bool("active");
+        var remote = source.Str("type") == "url";
         var menu = new MenuFlyout();
         var actions = menu.Items;
         var kind = Kind(profile);
         var updated = Updated(profile.Int("updatedAt"));
         var details = LF($"更新时间  {updated.Local}\n文件大小  {Format.Bytes(profile.Int("size"))}");
         Task Activate() => Mutate("profiles:activate", id);
+        async Task EditProfile() => await DocumentEditor(await Call("profiles:get", id));
+        async Task Remove()
+        {
+            if (!active && await Confirm(L("删除配置"), LF($"确定删除“{name}”？")))
+                await Mutate("profiles:delete", id);
+        }
+        async Task OpenFile()
+        {
+            var opened = await Call("profiles:open-file", id);
+            await Notice(L("编辑工作副本"), (opened.Bool("keptUnapplied") ? L("保留了此前尚未应用的工作副本。\n") : "") +
+                L("在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。"));
+        }
+        async Task ViewProfile()
+        {
+            var viewer = Field(L("YAML 文档"), (await Call("profiles:get", id)).Str("document"), 14);
+            viewer.IsReadOnly = true;
+            await Dialog(name, viewer).ShowAsync();
+        }
+        async Task SaveCopy()
+        {
+            var document = (await Call("profiles:get", id)).Str("document");
+            var copy = await Call("profiles:import", new
+            {
+                name = LF($"{name} 副本"), document, source = new { type = "manual" }, activate = false
+            });
+            await FinishImport(copy, false);
+        }
+        async Task ToggleAirport()
+        {
+            if (!await Confirm(airport ? L("取消作为机场") : L("用作机场"),
+                airport ? L("移除该订阅为其他配置提供的节点？") : L("将这份配置的节点作为同名代理集合，供其他配置中的策略组使用？"))) return;
+            string warning = await LocalStore.Change(settings =>
+            {
+                var ids = LocalStore.Array(settings, "airports");
+                var current = ids.FirstOrDefault(v => v?.ToString() == id);
+                if (airport && current != null) ids.Remove(current);
+                else if (!airport && current == null) ids.Add(id);
+            });
+            await LoadAsync(default);
+            await LocalStore.Feedback(warning);
+        }
         Button? open = null;
         Task ShowDetails()
         {
             _origin = open;
             drawerTitle.Text = name;
+            drawerSubtitle.Text = $"{kind.Badge} · {updated.Relative}";
             contents.Children.Clear();
-            contents.Children.Add(Label($"{kind.Description} · {updated.Relative}", true));
-            contents.Children.Add(Label(details));
-            if (active) contents.Children.Add(Badge(L("使用中"), BrushFor("UploadBrush")));
-            if (airport) contents.Children.Add(Badge(L("机场")));
+            Detail(L("来源"), kind.Badge);
+            Detail(L("更新时间"), updated.Relative);
+            ToolTipService.SetToolTip(contents.Children.Last(), details);
+            Detail(L("状态"), active ? L("使用中") : L("未启用"));
+            var share = SettingsLayout.Switch(L("用作机场"), airport, false);
+            share.Toggled += async (_, _) =>
+            {
+                if (!share.IsEnabled || share.IsOn == airport) return;
+                share.IsEnabled = false;
+                try { await ToggleAirport(); }
+                catch (Exception error) { Ui.Window.Report(error, L("用作机场")); }
+                finally { share.IsOn = airport; share.IsEnabled = true; }
+            };
+            var help = Label(LF($"每次生成配置时，这个订阅的节点会作为外部策略「{name}」加入。策略组写 use: [{name}] 就能引用，再用 filter 按地区筛选。订阅照常在这里更新。"), true);
+            var description = Stack(Dashboard.Heading(L("用作机场")), help);
+            description.Spacing = 4;
+            var sharing = Dashboard.Line(description, share);
+            sharing.Margin = new Thickness(0, 12, 0, 10);
+            contents.Children.Add(sharing);
+            if (active) contents.Children.Add(Label(L("正在使用的订阅还能用 use: [当前订阅] 引用，切换订阅后自动指向新的那个。"), true));
             var usage = source.Get("usage");
             if (usage.ValueKind == JsonValueKind.Object)
             {
@@ -178,11 +257,25 @@ internal sealed partial class ProfilesPage : NativePage
             }
             var expires = source.Int("expire");
             if (expires > 0) contents.Children.Add(Label(LF($"到期时间 {(expires <= 253402300799 ? Time(expires * 1000) : "—")}"), true));
-            var commands = Row();
-            if (!active) commands.Children.Add(ActionButton(L("使用此配置"), Activate, true));
-            commands.Children.Add(ActionButton(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
-            commands.Children.Add(new Button { Content = L("更多"), Flyout = menu, Style = StyleFor("SecondaryAction") });
-            contents.Children.Add(commands);
+            var use = ActionButton(active ? L("正在使用") : L("使用此配置"), Activate, true);
+            use.HorizontalAlignment = HorizontalAlignment.Stretch;
+            var edit = remote ? ActionButton(L("查看配置"), ViewProfile) : ActionButton(L("编辑配置"), EditProfile);
+            var file = remote ? ActionButton(L("另存为本地副本"), SaveCopy) : ActionButton(L("打开文件"), OpenFile);
+            var delete = ActionButton(L("删除"), Remove);
+            delete.Foreground = BrushFor("SystemFillColorCriticalBrush");
+            use.IsEnabled = delete.IsEnabled = !active;
+            var commands = Dashboard.Columns(edit, file, delete);
+            commands.ColumnSpacing = 8;
+            if (remote) commands.ColumnDefinitions[1].Width = GridLength.Auto;
+            foreach (var button in new[] { edit, file, delete })
+            {
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.Padding = new Thickness(6, 3, 6, 3);
+                button.FontSize = Ui.Scale(12);
+            }
+            actionsPanel.Children.Clear();
+            actionsPanel.Children.Add(use);
+            actionsPanel.Children.Add(commands);
             Details.Visibility = Visibility.Visible;
             Details.IsPaneOpen = true;
             drawerScroll.ChangeView(null, 0, null, true);
@@ -190,7 +283,7 @@ internal sealed partial class ProfilesPage : NativePage
         }
         if (!active) actions.Add(Option(L("使用此配置"), Activate));
         actions.Add(Option(L("配置详情"), ShowDetails));
-        actions.Add(Option(L("编辑 YAML"), async () => await DocumentEditor(await Call("profiles:get", id))));
+        actions.Add(Option(L("编辑 YAML"), EditProfile));
         if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
         actions.Add(Option(L("重命名"), async () =>
         {
@@ -209,37 +302,15 @@ internal sealed partial class ProfilesPage : NativePage
                 }, input, Label(L("保存后可点击“更新订阅”获取新配置。"), true))) await LoadAsync(default);
             }));
         }
-        actions.Add(Option(airport ? L("取消作为机场") : L("用作机场"), async () =>
-        {
-            if (!await Confirm(airport ? L("取消作为机场") : L("用作机场"),
-                airport ? L("移除该订阅为其他配置提供的节点？") : L("将这份配置的节点作为同名代理集合，供其他配置中的策略组使用？"))) return;
-            string warning = await LocalStore.Change(settings =>
-            {
-                var ids = LocalStore.Array(settings, "airports");
-                var current = ids.FirstOrDefault(v => v?.ToString() == id);
-                if (airport && current != null) ids.Remove(current);
-                else if (!airport && current == null) ids.Add(id);
-            });
-            await LoadAsync(default);
-            await LocalStore.Feedback(warning);
-        }));
-        actions.Add(Option(L("外部编辑"), async () =>
-        {
-            var opened = await Call("profiles:open-file", id);
-            await Notice(L("编辑工作副本"), (opened.Bool("keptUnapplied") ? L("保留了此前尚未应用的工作副本。\n") : "") +
-                L("在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。"));
-        }));
+        actions.Add(Option(airport ? L("取消作为机场") : L("用作机场"), ToggleAirport));
+        actions.Add(Option(L("外部编辑"), OpenFile));
         actions.Add(Option(L("读取工作副本"), async () =>
         {
             var temporary = await Call("profiles:read-external", id);
             if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException(L("该配置没有工作副本。"));
             await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
         }));
-        if (!profile.Bool("active"))
-            actions.Add(Option(L("删除"), async () =>
-            {
-                if (await Confirm(L("删除配置"), LF($"确定删除“{name}”？"))) await Mutate("profiles:delete", id);
-            }));
+        if (!active) actions.Add(Option(L("删除"), Remove));
         var more = new Button
         {
             Content = AppIcons.Create("Ellipsis", 16), Flyout = menu,
@@ -248,7 +319,6 @@ internal sealed partial class ProfilesPage : NativePage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, LF($"{name} 的更多操作"));
         ToolTipService.SetToolTip(more, LF($"{name} 的更多操作"));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        var remote = source.Str("type") == "url";
         var primary = remote
             ? Dashboard.Quiet(L("更新订阅"), () => Mutate("profiles:update-from-source", id))
             : Dashboard.Quiet(active ? L("重新应用") : L("使用此配置"), Activate);

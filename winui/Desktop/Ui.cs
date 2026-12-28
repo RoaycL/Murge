@@ -149,28 +149,32 @@ internal static class Ui
         return grid;
     }
 
-    internal static void EnableSearch(Page page, TextBox field, string name, MenuFlyout? menu = null)
+    internal static void EnableSearch(FrameworkElement owner, TextBox field, string name, MenuFlyout? menu = null)
     {
         field.Visibility = string.IsNullOrEmpty(field.Text) ? Visibility.Collapsed : Visibility.Visible;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(field, name);
-        void Reveal()
+        bool Reveal()
         {
-            if (Window.Overlays.Children.OfType<SplitView>().Any(view => view.IsPaneOpen)) return;
+            var open = Window.Overlays.Children.OfType<SplitView>().FirstOrDefault(view => view.IsPaneOpen);
+            // A drawer and its host page share Ctrl+F. Only the foreground search may consume it.
+            if (open != (owner as SplitView) || !field.IsEnabled) return false;
             field.Visibility = Visibility.Visible;
             field.Focus(FocusState.Keyboard);
             field.SelectAll();
             field.StartBringIntoView();
+            return true;
         }
         var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
         {
             Key = Windows.System.VirtualKey.F, Modifiers = Windows.System.VirtualKeyModifiers.Control
         };
-        shortcut.Invoked += (_, args) => { args.Handled = true; Reveal(); };
-        page.KeyboardAccelerators.Add(shortcut);
+        if (owner is SplitView) shortcut.ScopeOwner = owner;
+        shortcut.Invoked += (_, args) => args.Handled = Reveal();
+        owner.KeyboardAccelerators.Add(shortcut);
         var find = new MenuFlyoutItem { Text = name, KeyboardAcceleratorTextOverride = "Ctrl+F" };
         find.Click += (_, _) => Reveal();
         if (menu != null) menu.Items.Insert(0, find);
-        else page.ContextFlyout = new MenuFlyout { Items = { find } };
+        else owner.ContextFlyout = new MenuFlyout { Items = { find } };
         field.KeyDown += (_, args) =>
         {
             if (args.Key != Windows.System.VirtualKey.Escape) return;

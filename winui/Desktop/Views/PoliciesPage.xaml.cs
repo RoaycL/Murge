@@ -43,6 +43,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _groupIcon = new(GroupIcon);
         EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
+        MemberHeading.FontSize = Ui.Scale(23);
+        GroupType.FontSize = Ui.Scale(11);
+        var memberMenu = new MenuFlyout();
+        MemberList.ContextFlyout = memberMenu;
+        EnableSearch(Drawer, MemberSearch, L("搜索节点"), memberMenu);
         Drawer.PaneClosing += (_, _) =>
         {
             ResetProbes();
@@ -61,8 +66,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (Core.IsStandalone)
         {
             PolicyTools.Visibility = Management.Visibility = Visibility.Visible;
-            var test = Dashboard.Quiet(L("整组测速"), ProbeGroup);
-            test.FontSize = Ui.Scale(11);
+            var test = Dashboard.Quiet(L("测试当前组"), ProbeGroup);
+            test.FontSize = Ui.Scale(12);
+            test.Foreground = Tint("TextFillColorSecondaryBrush");
             test.Padding = new Thickness(6, 1, 6, 1);
             test.MinHeight = 24;
             MemberTools.Content = test;
@@ -151,6 +157,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void ShowMembers(string name)
     {
         MemberSearch.Text = "";
+        MemberSearch.Visibility = Visibility.Collapsed;
         _preferredGroup = name;
         SelectionError.IsOpen = false;
         ParentGroup.Visibility = _parents.TryPeek(out var parent) ? Visibility.Visible : Visibility.Collapsed;
@@ -333,9 +340,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void ResizeTiles(object sender, SizeChangedEventArgs args)
     {
         if (MemberList.ItemsPanelRoot is not ItemsWrapGrid grid) return;
-        double width = Math.Max(1, args.NewSize.Width - 6);
-        grid.ItemWidth = Math.Floor(width / Math.Max(1, (int)(width / 152)));
-        grid.ItemHeight = Math.Max(104, Ui.Scale(104));
+        double width = Math.Max(1, args.NewSize.Width - 2);
+        grid.ItemWidth = Math.Floor(width / Math.Max(1, (int)(width / 142)));
+        grid.ItemHeight = 14 + Math.Max(94, Ui.Scale(94));
     }
 
     private static string KindName(string type) => type switch
@@ -370,11 +377,21 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void DisplayMember(Border tile)
     {
         if (tile.DataContext is not string name) return;
-        if (name == MemberList.SelectedItem as string) tile.BorderBrush = Tint("AccentFillColorDefaultBrush");
+        bool selected = name == MemberList.SelectedItem as string;
+        if (selected) tile.BorderBrush = Tint("AccentFillColorDefaultBrush");
         else tile.ClearValue(Border.BorderBrushProperty);
+        if (tile.FindName("MemberFill") is Border fill)
+        {
+            fill.Background = Tint(selected ? "AccentFillColorDefaultBrush" : "ButtonBackground");
+            fill.Opacity = selected ? 0.12 : 1;
+        }
+        if (tile.FindName("NodeName") is TextBlock titleBlock) titleBlock.FontSize = Ui.Scale(16);
         var nested = _byName.GetValueOrDefault(name);
         if (tile.FindName("NestedType") is TextBlock kind)
+        {
+            kind.Visibility = nested == null ? Visibility.Collapsed : Visibility.Visible;
             kind.Text = nested == null ? "" : KindName(nested.Type);
+        }
         if (tile.FindName("EnterGroup") is Button enter)
         {
             enter.Visibility = nested == null ? Visibility.Collapsed : Visibility.Visible;
@@ -386,8 +403,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         test.Visibility = Core.IsStandalone ? Visibility.Visible : Visibility.Collapsed;
         bool testing = _testing.Contains(name);
         test.IsEnabled = !testing && GroupProgress.Text.Length == 0;
-        var status = testing ? L("测速中…") : _delays.GetValueOrDefault(name, L("节点测速"));
-        ((TextBlock)test.Content).Text = status;
+        var status = testing ? L("测速中…") : _delays.GetValueOrDefault(name, L("选择测试"));
+        var latency = (TextBlock)test.Content;
+        latency.Text = status;
+        latency.FontSize = Ui.Scale(15);
+        latency.Opacity = testing || _delays.ContainsKey(name) ? 1 : 0.72;
         AutomationProperties.SetName(test, $"{name} · {L("节点测速")}");
         ToolTipService.SetToolTip(test, status);
     }
@@ -564,7 +584,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             foreach (var tile in _members) DisplayMember(tile);
             MemberHeading.Text = group?.Name ?? L("节点");
             ToolTipService.SetToolTip(MemberHeading, MemberHeading.Text);
-            GroupType.Text = group == null ? "" : LF($"{KindName(group.Type)} · {members.Length} 个节点");
+            GroupType.Text = group == null ? "" : string.Join(" › ", _parents.Reverse().Append(KindName(group.Type)));
+            ToolTipService.SetToolTip(GroupType, group == null ? "" : LF($"{KindName(group.Type)} · {members.Length} 个节点"));
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? L("暂无当前节点") : LF($"当前使用  {group.Current}");
             FixedMember.Visibility = group is { CanPin: true } ? Visibility.Visible : Visibility.Collapsed;
@@ -574,7 +595,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             EmptyMembers.Text = group is null ? L("请选择策略组") :
                 group.Members.Length == 0 ? L("当前策略组没有节点") : L("无匹配的节点");
             EmptyMembers.Visibility = members.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ApplyButton.Visibility = selectable ? Visibility.Visible : Visibility.Collapsed;
             UpdateAction();
         }
         finally
@@ -605,6 +625,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         ApplyButton.Content = _switch != null ? L("应用中…") : _active?.CanPin == true ? L("固定节点") : L("切换节点");
         ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&
             MemberList.SelectedItem is string name && name != _active.Confirmed;
+        ApplyButton.Visibility = ApplyButton.IsEnabled || _switch != null ? Visibility.Visible : Visibility.Collapsed;
+        MemberFooter.Visibility = ApplyButton.Visibility == Visibility.Visible || _active is { CanPin: true } or { CanChoose: false }
+            || MemberSearch.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectionHint.Text = _active is null ? "" : !_active.CanChoose ? L("此策略组不支持手动切换") :
             _active.CanPin ? L("固定节点不可用时，内核会自动选择其他可用节点。") :
             ApplyButton.IsEnabled ? LF($"已选  {MemberList.SelectedItem}") : "";

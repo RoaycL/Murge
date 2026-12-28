@@ -388,8 +388,12 @@ public sealed partial class MainWindow
                             ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
                             for (int i = 0; i < 25 && !library.Details.IsPaneOpen; i++) await Task.Delay(50);
                             await Task.Delay(300);
+                            var footer = Descendants<Button>(library.Details.Pane)
+                                .Where(b => b.IsLoaded && b.ActualWidth > 0 && b.ActualHeight > 0)
+                                .Select(b => b.Content as string).ToHashSet();
                             if (!library.Details.IsPaneOpen ||
-                                !Descendants<Button>(library.Details.Pane).Any(b => b.IsLoaded && b.Content as string == L("使用此配置")) ||
+                                !footer.IsSupersetOf(new[] { L("使用此配置"), L("编辑配置"), L("打开文件"), L("删除") }) ||
+                                !Descendants<ToggleSwitch>(library.Details.Pane).Any(t => t.IsLoaded && AutomationProperties.GetName(t) == L("用作机场")) ||
                                 !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
                                 throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));

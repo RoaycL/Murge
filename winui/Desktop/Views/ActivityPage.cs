@@ -123,7 +123,7 @@ internal sealed partial class ActivityPage : NativePage
             Dashboard.Line(Caption(L("直连延迟")), Row(directLatency, Dashboard.Quiet(L("网络诊断"), OpenDiagnostics))),
             Dashboard.Line(Caption(L("带宽")), Dashboard.Quiet(L("带宽测速"), TestBandwidth)), bandwidth,
             Row(service, ActionButton(L("检测可用性"), TestServices)), services,
-            Row(Dashboard.Quiet(L("查询出口 IP"), RevealIp), Dashboard.Quiet(L("隐藏出口 IP"), HideIp)), ip);
+            Row(Dashboard.Quiet(L("查询出口 IP"), QueryIp), Dashboard.Quiet(L("隐藏出口 IP"), HideIp)), ip);
         foreach (var text in new[] { services, ip, bandwidth })
         {
             text.Visibility = Visibility.Collapsed;
@@ -238,30 +238,36 @@ internal sealed partial class ActivityPage : NativePage
         return parts.Length == 4 ? $"{parts[0]}.•••.•••.{parts[^1]}" : "•••";
     }
 
-    private async Task ToggleIp()
+    private Task ToggleIp()
     {
-        if (ip.Text.Length != 0) await HideIp();
-        else await RevealIp();
+        if (ip.Text.Length != 0) return HideIp();
+        if (externalIp == null) return QueryIp();
+        RevealIp(externalIp, ++ipRequest);
+        return Task.CompletedTask;
     }
 
-    private async Task RevealIp()
+    // A tray selection can change the exit without changing the network, profile or mode.
+    // Only the eye toggle may reuse a masked address. Explicit queries always contact the core.
+    private async Task QueryIp()
     {
-        var current = ++ipRequest;
-        if (externalIp == null)
+        ClearIp();
+        int current = ipRequest;
+        ip.Text = external.Text = L("正在查询出口 IP…");
+        JsonElement result;
+        try { result = await Call("runtime:get-external-ip"); }
+        catch { if (current == ipRequest) ClearIp(); throw; }
+        if (!IsLoaded || current != ipRequest) return;
+        if (result.ValueKind != JsonValueKind.String || result.GetString() is not { Length: > 0 } found)
         {
-            ip.Text = external.Text = L("正在查询出口 IP…");
-            JsonElement result;
-            try { result = await Call("runtime:get-external-ip"); }
-            catch { if (current == ipRequest) ClearIp(); throw; }
-            if (!IsLoaded || current != ipRequest) return;
-            if (result.ValueKind != JsonValueKind.String || result.GetString() is not { Length: > 0 } found)
-            {
-                ClearIp();
-                throw new InvalidOperationException(L("无法获取出口 IP，请检查内核与网络。"));
-            }
-            externalIp = found;
+            ClearIp();
+            throw new InvalidOperationException(L("无法获取出口 IP，请检查内核与网络。"));
         }
-        ip.Text = external.Text = externalIp;
+        RevealIp(found, current);
+    }
+
+    private void RevealIp(string address, int current)
+    {
+        ip.Text = external.Text = externalIp = address;
         _ = MaskAfterDelay(current);
     }
 

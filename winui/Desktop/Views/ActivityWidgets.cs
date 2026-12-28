@@ -78,7 +78,7 @@ internal sealed partial class ActivityPage
         AddCard("externalIp", L("外部 IP"), Row(Small(L("网络信息"), ShowNetwork, "\uE76C"),
             Small(L("查询出口 IP"), async () =>
             {
-                await HideIp();
+                ClearIp();
                 var current = ipRequest;
                 var result = await Call("network-metadata:resolve", true);
                 if (current != ipRequest || !IsLoaded) return;

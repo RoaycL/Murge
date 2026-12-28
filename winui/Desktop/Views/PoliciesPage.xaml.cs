@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Shapes;
 
 namespace Client.Views;
 
@@ -14,7 +16,12 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private readonly LocalIcon _groupIcon;
     private readonly Dictionary<string, int> _order = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PolicyGroup> _byName = new(StringComparer.Ordinal);
-    private readonly HashSet<Border> _tiles = [];
+    private readonly HashSet<Border> _members = [];
+    private readonly HashSet<string> _testing = new(StringComparer.Ordinal);
+    private readonly Stack<string> _parents = new();
+    private readonly Dictionary<string, string> _delays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GroupTile> _tiles = new(StringComparer.Ordinal);
+    private string[]? _visibleGroups;
     private string? _mode;
     private bool _changingMode;
     private long _nextOrderRead;
@@ -34,38 +41,37 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         InitializeComponent();
         _groupIcon = new(GroupIcon);
+        EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
-        Drawer.PaneClosing += (_, _) => ++_probe;
+        MemberHeading.FontSize = Ui.Scale(23);
+        GroupType.FontSize = Ui.Scale(11);
+        var memberMenu = new MenuFlyout();
+        MemberList.ContextFlyout = memberMenu;
+        EnableSearch(Drawer, MemberSearch, L("搜索节点"), memberMenu);
+        Drawer.PaneClosing += (_, _) =>
+        {
+            ResetProbes();
+        };
         Drawer.PaneClosed += (_, _) =>
         {
             if (Drawer.IsPaneOpen) return;
             Drawer.Visibility = Visibility.Collapsed;
             if (!IsLoaded) return;
             if (_switch == null) _pending = null;
-            if (GroupList.SelectedIndex >= 0 && GroupList.ContainerFromIndex(GroupList.SelectedIndex) is ListViewItem item)
-                item.Focus(FocusState.Programmatic);
+            if (_active != null && _tiles.TryGetValue(_active.Name, out var item))
+                item.Button.Focus(FocusState.Programmatic);
+            else if (GroupSearch.Visibility == Visibility.Visible) GroupSearch.Focus(FocusState.Programmatic);
+            else Management.Focus(FocusState.Programmatic);
         };
         if (Core.IsStandalone)
         {
-            NewGroup.Visibility = Visibility.Visible;
-            var progress = Label("", true);
-            PolicyTools.Visibility = Visibility.Visible;
-            Management.Children.Add(Dashboard.Quiet(L("本地节点与策略组"), () => { Ui.Navigate("/local-nodes"); return Task.CompletedTask; }));
-            Management.Children.Add(Dashboard.Quiet(L("代理集合"), () => { Ui.Navigate("/providers"); return Task.CompletedTask; }));
-            MemberTools.Children.Add(Row(
-                ActionButton(L("节点测速"), async () =>
-                {
-                    if (_active is not { } group || MemberList.SelectedItem is not string member)
-                        throw new InvalidOperationException(L("请先选择要测试的节点。"));
-                    int revision = _probe;
-                    string text;
-                    try { text = await Probe(group.Name, member); }
-                    catch (CoreException) when (revision != _probe) { return; }
-                    if (revision == _probe && Drawer.IsPaneOpen && IsLoaded &&
-                        _active?.Name == group.Name && MemberList.SelectedItem as string == member)
-                        await Notice(L("节点测速"), $"{member}\n{text}");
-                }),
-                ActionButton(L("整组测速"), ProbeGroup), progress));
+            PolicyTools.Visibility = Management.Visibility = Visibility.Visible;
+            var test = Dashboard.Quiet(L("测试当前组"), ProbeGroup);
+            test.FontSize = Ui.Scale(12);
+            test.Foreground = Tint("TextFillColorSecondaryBrush");
+            test.Padding = new Thickness(6, 1, 6, 1);
+            test.MinHeight = 24;
+            MemberTools.Content = test;
 
             async Task ProbeGroup()
             {
@@ -86,17 +92,28 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                         catch (Exception error) { status = error.Message; }
                         if (revision != _probe) return;
                         results[index] = $"{member}    {status}";
-                        progress.Text = LF($"测速 {++completed}/{results.Length}");
+                        _delays[member] = status;
+                        foreach (var tile in _members)
+                            if (tile.DataContext as string == member) DisplayMember(tile);
+                        GroupProgress.Text = LF($"测速 {++completed}/{results.Length}");
                     }
                 }
-                progress.Text = L("测速中…");
+                GroupProgress.Text = L("测速中…");
+                foreach (var tile in _members) DisplayMember(tile);
                 try
                 {
                     await Task.WhenAll(Enumerable.Range(0, Math.Min(8, results.Length)).Select(_ => Worker()));
                     if (revision == _probe && Drawer.IsPaneOpen && IsLoaded)
                         await LocalForms.View(this, group.Name, string.Join("\n", results));
                 }
-                finally { progress.Text = ""; }
+                finally
+                {
+                    if (revision == _probe)
+                    {
+                        GroupProgress.Text = "";
+                        foreach (var tile in _members) DisplayMember(tile);
+                    }
+                }
             }
         }
         Unloaded += (_, _) =>
@@ -110,29 +127,47 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         };
     }
 
-    private void GroupClicked(object sender, ItemClickEventArgs args)
-    {
-        if (args.ClickedItem is string name) OpenMembers(name);
-    }
+    private void Manage(object sender, RoutedEventArgs args) => Ui.Navigate((string)((MenuFlyoutItem)sender).Tag);
 
     internal void OpenMembers(string name)
     {
         if (_switch != null || !_byName.ContainsKey(name)) return;
-        _preferredGroup = name;
-        MemberSearch.Text = "";
-        SelectionError.IsOpen = false;
-        Render();
+        _parents.Clear();
+        ShowMembers(name);
         Drawer.Visibility = Visibility.Visible;
         Drawer.IsPaneOpen = true;
     }
 
-    private void CloseMembers(object sender, RoutedEventArgs args) => Drawer.IsPaneOpen = false;
-
-    private async void CreateGroup(object sender, RoutedEventArgs args)
+    private void EnterNestedGroup(object sender, RoutedEventArgs args)
     {
-        try { await EditLocal(null, true); }
-        catch (Exception error) { Ui.Window.Report(error, L("未能新建策略组")); }
+        if (_switch != null || sender is not Button { DataContext: string name } ||
+            _active == null || !_byName.ContainsKey(name)) return;
+        _parents.Push(_active.Name);
+        ShowMembers(name);
     }
+
+    private void BackToGroup(object sender, RoutedEventArgs args)
+    {
+        if (_switch != null) return;
+        while (_parents.TryPop(out var name))
+            if (_byName.ContainsKey(name)) { ShowMembers(name); return; }
+        Drawer.IsPaneOpen = false;
+    }
+
+    private void ShowMembers(string name)
+    {
+        MemberSearch.Text = "";
+        MemberSearch.Visibility = Visibility.Collapsed;
+        _preferredGroup = name;
+        SelectionError.IsOpen = false;
+        ParentGroup.Visibility = _parents.TryPeek(out var parent) ? Visibility.Visible : Visibility.Collapsed;
+        string back = $"{L("返回")} · {parent}";
+        ToolTipService.SetToolTip(ParentGroup, back);
+        AutomationProperties.SetName(ParentGroup, back);
+        Render(navigate: true);
+    }
+
+    private void CloseMembers(object sender, RoutedEventArgs args) => Drawer.IsPaneOpen = false;
 
     private async Task EditLocal(string? id, bool group = false)
     {
@@ -156,60 +191,158 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         finally { _editingLocal = false; }
     }
 
+    private sealed record GroupTile(Button Button, TextBlock Kind, TextBlock Current, Border Selected, LocalIcon Icon);
+
+    private static Grid Cards(IEnumerable<FrameworkElement> tiles)
+    {
+        var grid = TileGrid(tiles, 150, 10);
+        grid.RowSpacing = 10;
+        return grid;
+    }
+
+    private static Brush Tint(string key) => (Brush)Application.Current.Resources[key];
+
+    private static Button Tile(string title, Func<Task> click, UIElement content)
+    {
+        var button = ActionButton(title, click);
+        button.Style = StyleFor("SubtleButtonStyle");
+        button.CornerRadius = new CornerRadius(10);
+        button.Padding = new Thickness(0);
+        button.BorderThickness = new Thickness(0);
+        button.MinHeight = Math.Max(86, Ui.Scale(80));
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.VerticalAlignment = VerticalAlignment.Stretch;
+        button.VerticalContentAlignment = VerticalAlignment.Stretch;
+        button.Content = content;
+        AutomationProperties.SetName(button, title);
+        ToolTipService.SetToolTip(button, title);
+        return button;
+    }
+
+    private Button AddCard(bool group)
+    {
+        string title = group ? L("新建策略组") : L("添加节点");
+        var frame = new Rectangle
+        {
+            RadiusX = 10, RadiusY = 10, Stroke = Tint("DividerStrokeColorDefaultBrush"),
+            StrokeDashArray = new DoubleCollection { 4, 3 }
+        };
+        var plus = new Border
+        {
+            Background = Tint("ButtonBackground"), CornerRadius = new CornerRadius(6),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Width = 22, Height = 22, Child = new FontIcon { Glyph = "\uE710", FontSize = 12 }
+        };
+        return Tile(title, () => EditLocal(null, group), new Grid { Children = { frame, plus } });
+    }
+
+    private static TextBlock Caption(string text) => new()
+    {
+        Text = text, FontSize = Ui.Scale(10), TextTrimming = TextTrimming.CharacterEllipsis,
+        Foreground = Tint("TextFillColorSecondaryBrush")
+    };
+
+    private static GroupTile CardTile(string name, Func<Task> click, bool local = false)
+    {
+        var kind = Caption("");
+        var current = Caption("");
+        current.VerticalAlignment = VerticalAlignment.Bottom;
+        var title = new TextBlock
+        {
+            Text = name, FontSize = Ui.Scale(12), FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var selected = new Border
+        {
+            Background = Tint("AccentFillColorDefaultBrush"), Opacity = 0.08,
+            CornerRadius = new CornerRadius(10), Visibility = Visibility.Collapsed
+        };
+        var image = new Image { Width = 25, Height = 25, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top };
+        var grid = new Grid { Padding = new Thickness(10), ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition());
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(title, 1);
+        Grid.SetRow(current, 2);
+        grid.Children.Add(kind);
+        grid.Children.Add(title);
+        grid.Children.Add(current);
+        if (!local)
+        {
+            var next = AppIcons.Create("ChevronRight", 14);
+            next.Foreground = Tint("TextFillColorSecondaryBrush");
+            next.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(next, 1);
+            Grid.SetRowSpan(next, 3);
+            Grid.SetColumn(image, 1);
+            Grid.SetRowSpan(image, 2);
+            image.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+                next.VerticalAlignment = image.Visibility == Visibility.Visible ? VerticalAlignment.Bottom : VerticalAlignment.Center);
+            grid.Children.Add(next);
+            grid.Children.Add(image);
+        }
+        var button = Tile(name, click, new Grid { Children = { selected, grid } });
+        button.Background = Tint("CardBackgroundFillColorDefaultBrush");
+        button.BorderThickness = new Thickness(1);
+        return new(button, kind, current, selected, new LocalIcon(image));
+    }
+
     private void ShowLocalNodes(JsonElement state)
     {
-        Button Tile(string title, string? id)
+        Button Node(JsonElement item)
         {
-            var button = ActionButton(title, () => EditLocal(id));
-            button.Content = new TextBlock
-            {
-                Text = id == null ? "＋" : title, FontSize = Ui.Scale(id == null ? 20 : 13),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
-            ToolTipService.SetToolTip(button, title);
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.Height = 86;
-            button.CornerRadius = new CornerRadius(10);
-            button.Style = StyleFor("SubtleButtonStyle");
-            button.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
-            return button;
+            var config = item.Get("config");
+            var tile = CardTile(config.Str("name"), () => EditLocal(item.Str("id")), true);
+            tile.Kind.Text = config.Str("type");
+            tile.Current.Text = config.Str("server");
+            tile.Button.Opacity = item.Bool("enabled", true) ? 1 : 0.55;
+            return tile.Button;
         }
-        var tiles = state.Get("settings").Get("nodes").Rows()
-            .Select(n => Tile(n.Get("config").Str("name"), n.Str("id")));
-        NodeTiles.Content = TileGrid(tiles.Append(Tile(L("添加节点"), null)), 178, 10);
+        NodeTiles.Content = Cards(state.Get("settings").Get("nodes").Rows().Select(Node).Append(AddCard(false)));
         LocalPanel.Visibility = Visibility.Visible;
     }
 
-    private void ResizeGroups(object sender, SizeChangedEventArgs args)
+    private void ShowGroups(PolicyGroup[] groups)
     {
-        if (GroupList == null) return;
-        double height = args.NewSize.Height;
-        Sections.RowSpacing = height < 480 ? 6 : 12;
-        GroupList.MaxHeight = Math.Max(96, height - 146);
-        MemberList.MaxHeight = Math.Max(108, height - 176);
-    }
-
-    private void FitShelf(object sender, SizeChangedEventArgs args) => SizeShelf(args.NewSize.Width);
-
-    private void SizeShelf(double width)
-    {
-        if (width < 1) return;
-        int columns = Math.Max(1, (int)(width / 184));
-        double cell = Math.Floor(width / columns);
-        int occupied = Math.Clamp(GroupList.Items.Count, 1, Math.Max(1, columns - 1));
-        bool inline = columns > 1 && Core.IsStandalone;
-        NewGroup.Visibility = inline ? Visibility.Visible : Visibility.Collapsed;
-        NewGroup.Width = cell - Math.Min(cell, 10);
-        Shelf.ColumnDefinitions[0].Width = inline ? new GridLength(cell * occupied) : new GridLength(1, GridUnitType.Star);
+        // The add action occupies the next cell, including at a row boundary.
+        // Keep buttons across polls so updating summaries doesn't swallow focus.
+        if (_visibleGroups == null || !_visibleGroups.SequenceEqual(groups.Select(g => g.Name)))
+        {
+            _visibleGroups = groups.Select(g => g.Name).ToArray();
+            foreach (var old in _tiles.Values) old.Icon.Clear();
+            _tiles.Clear();
+            var buttons = new List<Button>();
+            foreach (var name in _visibleGroups)
+            {
+                var tile = CardTile(name, () => { OpenMembers(name); return Task.CompletedTask; });
+                _tiles[name] = tile;
+                buttons.Add(tile.Button);
+            }
+            if (Core.IsStandalone) buttons.Add(AddCard(true));
+            GroupList.Content = Cards(buttons);
+        }
+        foreach (var group in groups)
+        {
+            var tile = _tiles[group.Name];
+            bool selected = group.Name == _active?.Name;
+            tile.Selected.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+            tile.Button.BorderBrush = Tint(selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
+            tile.Kind.Text = KindName(group.Type);
+            tile.Current.Text = group.Current.Length == 0 ? LF($"{group.Members.Length} 个节点") : group.Current;
+            ToolTipService.SetToolTip(tile.Button, $"{group.Name} · {tile.Current.Text}");
+            tile.Icon.Show(group.Icon, group.Name);
+        }
     }
 
     private void ResizeTiles(object sender, SizeChangedEventArgs args)
     {
-        if (sender is not ListView list || list.ItemsPanelRoot is not ItemsWrapGrid grid) return;
-        double width = Math.Max(1, args.NewSize.Width - 4);
-        int columns = Math.Max(1, (int)(width / (list == GroupList ? 178 : 152)));
-        grid.ItemWidth = Math.Floor(width / columns);
+        if (MemberList.ItemsPanelRoot is not ItemsWrapGrid grid) return;
+        double width = Math.Max(1, args.NewSize.Width - 2);
+        grid.ItemWidth = Math.Floor(width / Math.Max(1, (int)(width / 142)));
+        grid.ItemHeight = 14 + Math.Max(94, Ui.Scale(94));
     }
 
     private static string KindName(string type) => type switch
@@ -218,31 +351,94 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         "LoadBalance" => L("负载均衡"), "Relay" => L("链式代理"), _ => type
     };
 
-    // Keep string items for native selection and only update the realized tiles.
-    private void TileLoaded(object sender, RoutedEventArgs args)
+    private void MemberLoaded(object sender, RoutedEventArgs args)
     {
         var tile = (Border)sender;
-        _tiles.Add(tile);
-        DisplayTile(tile);
+        _members.Add(tile);
+        DisplayMember(tile);
     }
 
-    private void TileUnloaded(object sender, RoutedEventArgs args) => _tiles.Remove((Border)sender);
+    private void MemberUnloaded(object sender, RoutedEventArgs args) => _members.Remove((Border)sender);
 
-    private void TileChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    private void MemberDataChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (sender is Border { IsLoaded: true } tile) DisplayTile(tile);
+        if (sender is Border { IsLoaded: true } tile) DisplayMember(tile);
     }
 
-    private void DisplayTile(Border tile)
+    private void ResetProbes()
     {
-        if (tile.DataContext is not string name || !_byName.TryGetValue(name, out var group)) return;
-        tile.BorderBrush = (Brush)Application.Current.Resources[
-            _active?.Name == name ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
-        if (tile.FindName("Kind") is TextBlock kind) kind.Text = KindName(group.Type);
-        if (tile.FindName("Using") is TextBlock current)
+        ++_probe;
+        _testing.Clear();
+        _delays.Clear();
+        GroupProgress.Text = "";
+        MemberTools.IsEnabled = true;
+    }
+
+    private void DisplayMember(Border tile)
+    {
+        if (tile.DataContext is not string name) return;
+        bool selected = name == MemberList.SelectedItem as string;
+        if (selected) tile.BorderBrush = Tint("AccentFillColorDefaultBrush");
+        else tile.ClearValue(Border.BorderBrushProperty);
+        if (tile.FindName("MemberFill") is Border fill)
         {
-            current.Text = string.IsNullOrEmpty(group.Current) ? LF($"{group.Members.Length} 个节点") : group.Current;
-            ToolTipService.SetToolTip(current, current.Text);
+            fill.Background = Tint(selected ? "AccentFillColorDefaultBrush" : "ButtonBackground");
+            fill.Opacity = selected ? 0.12 : 1;
+        }
+        if (tile.FindName("NodeName") is TextBlock titleBlock) titleBlock.FontSize = Ui.Scale(16);
+        var nested = _byName.GetValueOrDefault(name);
+        if (tile.FindName("NestedType") is TextBlock kind)
+        {
+            kind.Visibility = nested == null ? Visibility.Collapsed : Visibility.Visible;
+            kind.Text = nested == null ? "" : KindName(nested.Type);
+        }
+        if (tile.FindName("EnterGroup") is Button enter)
+        {
+            enter.Visibility = nested == null ? Visibility.Collapsed : Visibility.Visible;
+            string title = $"{L("策略组详情")} · {name}";
+            ToolTipService.SetToolTip(enter, title);
+            AutomationProperties.SetName(enter, title);
+        }
+        if (tile.FindName("TestNode") is not Button test) return;
+        test.Visibility = Core.IsStandalone ? Visibility.Visible : Visibility.Collapsed;
+        bool testing = _testing.Contains(name);
+        test.IsEnabled = !testing && GroupProgress.Text.Length == 0;
+        var status = testing ? L("测速中…") : _delays.GetValueOrDefault(name, L("选择测试"));
+        var latency = (TextBlock)test.Content;
+        latency.Text = status;
+        latency.FontSize = Ui.Scale(15);
+        latency.Opacity = testing || _delays.ContainsKey(name) ? 1 : 0.72;
+        AutomationProperties.SetName(test, $"{name} · {L("节点测速")}");
+        ToolTipService.SetToolTip(test, status);
+    }
+
+    private async void TestClicked(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: string name } || _active is not { } group ||
+            GroupProgress.Text.Length != 0 || !_testing.Add(name)) return;
+        int revision = _probe;
+        MemberTools.IsEnabled = false;
+        foreach (var tile in _members)
+            if (tile.DataContext as string == name) DisplayMember(tile);
+        try
+        {
+            var text = await Probe(group.Name, name);
+            if (revision != _probe || !Drawer.IsPaneOpen || !IsLoaded) return;
+            _delays[name] = text;
+        }
+        catch (Exception error)
+        {
+            if (revision == _probe && Drawer.IsPaneOpen && IsLoaded) await Notice(L("节点测速"), error.Message);
+        }
+        finally
+        {
+            if (revision == _probe)
+            {
+                _testing.Remove(name);
+                MemberTools.IsEnabled = _testing.Count == 0;
+                foreach (var tile in _members)
+                    if (tile.DataContext as string == name) DisplayMember(tile);
+            }
         }
     }
 
@@ -351,30 +547,29 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (list.SelectedIndex != index) list.SelectedIndex = index;
     }
 
-    private void Render()
+    private void Render(bool navigate = false)
     {
         _rendering = true;
         try
         {
             var query = GroupSearch.Text.Trim();
             var groups = query.Length == 0 ? _groups : _groups.Where(g => Matches(g.Name, query)).ToArray();
-            var group = groups.FirstOrDefault(g => g.Name == _preferredGroup) ?? groups.FirstOrDefault();
+            var group = (navigate || Drawer.IsPaneOpen ? _groups : groups)
+                .FirstOrDefault(g => g.Name == _preferredGroup) ?? groups.FirstOrDefault();
             _preferredGroup ??= group?.Name;
             bool sameGroup = _active?.Name == group?.Name && _active?.Type == group?.Type;
             if (!sameGroup)
             {
-                ++_probe;
+                ResetProbes();
                 SelectionError.IsOpen = false;
             }
             if (_pending is not null && (group is null || !sameGroup || !group.CanChoose ||
                 _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
-            if (!sameGroup && Drawer.IsPaneOpen) Drawer.IsPaneOpen = false;
+            if (!sameGroup && Drawer.IsPaneOpen && !navigate) Drawer.IsPaneOpen = false;
             GroupHeading.Text = query.Length == 0 ? L("策略组") : LF($"策略组  {groups.Length}");
-            ShowList(GroupList, groups.Select(g => g.Name).ToArray(), group?.Name);
-            SizeShelf(Shelf.ActualWidth);
-            foreach (var tile in _tiles) DisplayTile(tile);
+            ShowGroups(groups);
             EmptyGroups.Text = _groups.Length == 0 ? L("暂无策略组") : L("无匹配的策略组");
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -386,9 +581,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
             ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
+            foreach (var tile in _members) DisplayMember(tile);
             MemberHeading.Text = group?.Name ?? L("节点");
             ToolTipService.SetToolTip(MemberHeading, MemberHeading.Text);
-            GroupType.Text = group == null ? "" : LF($"{KindName(group.Type)} · {members.Length} 个节点");
+            GroupType.Text = group == null ? "" : string.Join(" › ", _parents.Reverse().Append(KindName(group.Type)));
+            ToolTipService.SetToolTip(GroupType, group == null ? "" : LF($"{KindName(group.Type)} · {members.Length} 个节点"));
             CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
                 ? L("暂无当前节点") : LF($"当前使用  {group.Current}");
             FixedMember.Visibility = group is { CanPin: true } ? Visibility.Visible : Visibility.Collapsed;
@@ -398,7 +595,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             EmptyMembers.Text = group is null ? L("请选择策略组") :
                 group.Members.Length == 0 ? L("当前策略组没有节点") : L("无匹配的节点");
             EmptyMembers.Visibility = members.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ApplyButton.Visibility = selectable ? Visibility.Visible : Visibility.Collapsed;
             UpdateAction();
         }
         finally
@@ -412,18 +608,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (!_rendering && IsLoaded) Render();
     }
 
-    private void GroupChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_rendering) return;
-        if (GroupList.SelectedItem is not string name) { Render(); return; }
-        _preferredGroup = name;
-        MemberSearch.Text = "";
-        SelectionError.IsOpen = false;
-        Render();
-    }
-
     private void MemberChanged(object sender, SelectionChangedEventArgs e)
     {
+        foreach (var tile in _members) DisplayMember(tile);
         if (_rendering || _active?.CanChoose != true) return;
         _pending = MemberList.SelectedItem as string;
         SelectionError.IsOpen = false;
@@ -433,10 +620,14 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void UpdateAction()
     {
         GroupSearch.IsEnabled = GroupList.IsEnabled = _switch is null;
+        ParentGroup.IsEnabled = _switch is null;
         MemberSearch.IsEnabled = MemberList.IsEnabled = _switch is null && _active is not null;
         ApplyButton.Content = _switch != null ? L("应用中…") : _active?.CanPin == true ? L("固定节点") : L("切换节点");
         ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&
             MemberList.SelectedItem is string name && name != _active.Confirmed;
+        ApplyButton.Visibility = ApplyButton.IsEnabled || _switch != null ? Visibility.Visible : Visibility.Collapsed;
+        MemberFooter.Visibility = ApplyButton.Visibility == Visibility.Visible || _active is { CanPin: true } or { CanChoose: false }
+            || MemberSearch.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectionHint.Text = _active is null ? "" : !_active.CanChoose ? L("此策略组不支持手动切换") :
             _active.CanPin ? L("固定节点不可用时，内核会自动选择其他可用节点。") :
             ApplyButton.IsEnabled ? LF($"已选  {MemberList.SelectedItem}") : "";

@@ -1,12 +1,47 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
 
 internal sealed partial class OverridesPage : NativePage
 {
-    private string _search = "";
+    private readonly TextBox search = new() { PlaceholderText = L("搜索名称、作用范围或类型") };
+    private Action? _render;
+
+    public OverridesPage()
+    {
+        EnableSearch(this, search, L("搜索覆写"));
+        search.TextChanged += (_, _) => _render?.Invoke();
+    }
+
+    private static Brush BrushFor(string key) => (Brush)Application.Current.Resources[key];
+
+    private static Border Badge(string text, string color, byte r, byte g, byte b)
+    {
+        var caption = new TextBlock
+        {
+            Text = text, FontSize = Ui.Scale(10), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis, Foreground = BrushFor(color)
+        };
+        return new Border
+        {
+            CornerRadius = new CornerRadius(6), Child = caption,
+            Padding = new Thickness(5, 2, 5, 2), VerticalAlignment = VerticalAlignment.Center,
+            Background = Ui.Window.ContrastEnabled ? BrushFor("ButtonBackground")
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(36, r, g, b))
+        };
+    }
+
+    private static Button FooterAction(string text, Func<Task> action)
+    {
+        var button = ActionButton(text, action);
+        button.FontSize = Ui.Scale(12);
+        button.BorderBrush = BrushFor("DividerStrokeColorDefaultBrush");
+        if (!Ui.Window.ContrastEnabled) button.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(13, 127, 127, 127));
+        return button;
+    }
 
     protected override async Task LoadAsync(CancellationToken token)
     {
@@ -18,17 +53,15 @@ internal sealed partial class OverridesPage : NativePage
         string Scope(JsonElement item) => item.Str("scope") == "global" ? L("全局") :
             profiles.FirstOrDefault(p => p.Str("id") == item.Str("profileId")).Str("name", L("绑定配置已删除"));
         var items = snapshot.Get("items").Rows().OrderBy(o => o.Int("order")).ToArray();
-        var validate = ActionButton(L("校验"), ValidateOverrides);
-        var preview = ActionButton(L("预演"), Preview);
-        // Both operations also work on the active profile without any overrides.
-        if (items.Length == 0) _search = "";
-        var search = new TextBox { PlaceholderText = L("搜索名称、作用范围或类型"), Text = _search };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, L("搜索覆写"));
-        var list = Stack();
-        var count = Label("", true);
+        var validate = FooterAction(L("校验"), ValidateOverrides);
+        var preview = FooterAction(L("预演"), Preview);
+        _render = null;
+        if (items.Length == 0) search.Text = "";
+        var list = new StackPanel { Spacing = 6 };
+        var count = SettingsLayout.Hint("");
         var enabled = items.Count(o => o.Bool("enabled"));
 
-        Grid Item(JsonElement item)
+        Border Item(JsonElement item)
         {
             var id = item.Str("id");
             var name = item.Str("name");
@@ -40,7 +73,8 @@ internal sealed partial class OverridesPage : NativePage
             down.IsEnabled = index < items.Length - 1;
             var toggle = new ToggleSwitch
             {
-                IsOn = active, Width = 52, MinWidth = 0, OnContent = "", OffContent = "",
+                IsOn = active, Width = 37, MinWidth = 0, OnContent = "", OffContent = "",
+                RenderTransformOrigin = new(0.5, 0.5), RenderTransform = new ScaleTransform { ScaleX = 34d / 37 },
                 VerticalAlignment = VerticalAlignment.Center
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, LF($"启用{name}"));
@@ -62,20 +96,50 @@ internal sealed partial class OverridesPage : NativePage
             {
                 if (await Confirm(L("删除覆写"), name)) await Write("overrides:remove", id);
             }, "\uE74D");
-            var info = new StackPanel { Spacing = 4 };
-            var heading = Dashboard.Heading($"{index + 1}.  {name}");
-            heading.MaxLines = 2;
-            heading.TextTrimming = TextTrimming.CharacterEllipsis;
-            ToolTipService.SetToolTip(heading, name);
-            info.Children.Add(heading);
-            info.Children.Add(Row(Dashboard.Heading(item.Str("kind").ToUpperInvariant(), true), Label(Scope(item), true)));
-            return Dashboard.Line(info, Row(up, down, edit, remove, toggle), stackBelow: 500);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            foreach (var button in new[] { up, down, edit, remove })
+            {
+                button.Width = button.Height = button.MinHeight = button.MinWidth = 26;
+                button.Padding = new Thickness(0);
+                if (button.Content is FontIcon glyph) glyph.FontSize = 14;
+                actions.Children.Add(button);
+            }
+            actions.Children.Add(toggle);
+            var kind = item.Str("kind") == "js" ? Badge("JS", "SectionBrush", 255, 179, 64)
+                : Badge("YAML", "AccentFillColorDefaultBrush", 21, 135, 248);
+            var title = new TextBlock
+            {
+                Text = name, FontSize = Ui.Scale(12), VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis, Opacity = active ? 1 : 0.6
+            };
+            ToolTipService.SetToolTip(title, name);
+            string scopeName = Scope(item);
+            var scope = item.Str("scope") == "global"
+                ? Badge(scopeName, "TextFillColorSecondaryBrush", 127, 127, 127)
+                : Badge(scopeName, "ProfileGreen", 49, 201, 90);
+            scope.MaxWidth = Ui.Scale(135);
+            ToolTipService.SetToolTip(scope, scopeName);
+            var info = new Grid
+            {
+                ColumnSpacing = 10, ColumnDefinitions = { new() { Width = GridLength.Auto }, new(), new() { Width = GridLength.Auto } },
+                Children = { kind, title, scope }
+            };
+            Grid.SetColumn(title, 1);
+            Grid.SetColumn(scope, 2);
+            var row = Dashboard.Line(info, actions, stackBelow: 440);
+            return new Border
+            {
+                Child = row, Padding = new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(10),
+                BorderBrush = BrushFor("DividerStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
+                Background = Ui.Window.ContrastEnabled ? BrushFor("ButtonBackground")
+                    : new SolidColorBrush(Windows.UI.Color.FromArgb(13, 127, 127, 127))
+            };
         }
 
         void Render()
         {
-            _search = search.Text;
-            var term = _search.Trim();
+            var term = search.Text.Trim();
+            count.Visibility = term.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Children.Clear();
             foreach (var item in items)
             {
@@ -87,25 +151,28 @@ internal sealed partial class OverridesPage : NativePage
                 list.Children.Add(Label(items.Length == 0 ? L("尚未添加覆写。可添加 YAML 或 JavaScript 来调整现有配置。") : L("没有匹配的覆写。"), true));
         }
 
-        search.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        search.TextChanged += (_, _) => Render();
+        _render = Render;
         Render();
         Body.Children.Clear();
-        Body.Children.Add(Label(L("按顺序在配置启动前应用 YAML、脚本与资源覆写。"), true));
-        Body.Children.Add(new Border
-        {
-            Height = 1, Margin = new Thickness(0, 18, 0, 0),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
-        });
-        Body.Children.Add(Dashboard.Line(Stack(Dashboard.Heading(L("配置覆写")),
-            Label(L("在订阅配置之上叠加自定义规则、分组或 DNS。可全局生效，也可仅绑定到一份配置。"), true)),
-            ActionButton(L("＋ 新增"), () => Editor(default, profiles), true)));
-        if (items.Length > 0) Body.Children.Add(Stack(search, count, list));
+        Body.Spacing = 14;
+        Body.Children.Add(SettingsLayout.Hint(L("按顺序在配置启动前应用 YAML、脚本与规则增强。")));
+        var divider = SettingsLayout.Divider();
+        divider.Margin = new Thickness(0, 32, 0, 4);
+        Body.Children.Add(divider);
+        var intro = SettingsLayout.SectionIntro(L("配置覆写"),
+            L("在订阅配置之上叠加自定义规则、分组或 DNS，无需改动订阅文件；下次启动内核时生效。"));
+        ToolTipService.SetToolTip(intro, LF($"共 {items.Length} 项，已启用 {enabled} 项"));
+        var add = ActionButton(L("＋ 新增"), () => Editor(default, profiles), true);
+        add.FontSize = Ui.Scale(12);
+        Body.Children.Add(Dashboard.Line(intro, add));
+        Body.Children.Add(search);
+        Body.Children.Add(count);
+        Body.Children.Add(list);
         var actions = Row(validate, preview);
         if (last.ValueKind == JsonValueKind.Object)
         {
             int savedCount = last.Get("snapshot").Rows().Count();
-            var restore = ActionButton(L("回滚到最后可用"), async () =>
+            var restore = FooterAction(L("回滚到最后可用"), async () =>
             {
                 if (!await Confirm(L("恢复上次可用的覆写"), L("当前覆写列表将由上一次校验通过的版本替换。"))) return;
                 var current = await Call("overrides:last-known-good");
@@ -115,11 +182,15 @@ internal sealed partial class OverridesPage : NativePage
             });
             restore.IsEnabled = items.Length > 0 || savedCount > 0;
             var hint = LF($"{Time(last.Int("capturedAt"))}   ·   {savedCount} 项");
-            ToolTipService.SetToolTip(restore, hint);
+            ToolTipService.SetToolTip(restore, LF($"上次可用的覆写   ·   {hint}"));
             Body.Children.Add(Dashboard.Line(actions, restore));
-            if (restore.IsEnabled) Body.Children.Add(Label(LF($"上次可用的覆写   ·   {hint}"), true));
         }
-        else Body.Children.Add(actions);
+        else
+        {
+            var unavailable = FooterAction(L("回滚到最后可用"), () => Task.CompletedTask);
+            unavailable.IsEnabled = false;
+            Body.Children.Add(Dashboard.Line(actions, unavailable));
+        }
     }
 
     private async Task Write(string channel, params object?[] args)
@@ -149,7 +220,7 @@ internal sealed partial class OverridesPage : NativePage
     private async Task Editor(JsonElement item, JsonElement[] profiles)
     {
         if (!await EditDocument(this, item, profiles)) return;
-        if (item.Str("id").Length == 0) _search = "";
+        if (item.Str("id").Length == 0) search.Text = "";
         if (IsLoaded) await LoadAsync(default);
     }
 

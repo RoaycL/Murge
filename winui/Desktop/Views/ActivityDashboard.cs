@@ -12,9 +12,14 @@ internal sealed partial class ActivityPage
     private readonly TextBlock directBytes = Dashboard.Heading("—"), proxyBytes = Dashboard.Heading("—");
     private readonly TextBlock period = Caption("");
     private readonly Border[] bars = new Border[23];
+    private readonly Border runtimeDot = new() { Width = 11, Height = 11, CornerRadius = new CornerRadius(6),
+        Background = Color("TextFillColorSecondaryBrush") };
     private readonly ColumnDefinition directShare = new(), proxyShare = new();
 
     private static Brush Color(string key) => (Brush)Application.Current.Resources[key];
+
+    private static Brush Ink(byte r, byte g, byte b, byte alpha = 255) =>
+        new SolidColorBrush(Windows.UI.Color.FromArgb(alpha, r, g, b));
 
     private static Border Summary(FrameworkElement heading, FrameworkElement value, FrameworkElement footer)
     {
@@ -31,14 +36,15 @@ internal sealed partial class ActivityPage
         return new Border
         {
             Style = StyleFor("PanelCard"), Padding = new Thickness(16, 11, 16, 14),
-            MinHeight = 184, Child = grid
+            MinHeight = 154, Child = grid, CornerRadius = new CornerRadius(19)
         };
     }
 
     private static Button Outline(string text, Func<Task> task)
     {
         var button = Dashboard.Quiet(text, task);
-        button.MinWidth = 99;
+        button.MinWidth = 100;
+        button.MinHeight = 28;
         button.FontSize = Ui.Scale(12);
         button.BorderBrush = Color("DividerStrokeColorDefaultBrush");
         button.BorderThickness = new Thickness(1);
@@ -62,14 +68,24 @@ internal sealed partial class ActivityPage
 
     private static Grid Segments(string[] names, Action<int> changed)
     {
-        var panel = new Grid { CornerRadius = new CornerRadius(7), Background = Color("ButtonBackground"), Padding = new Thickness(2) };
+        var panel = new Grid { CornerRadius = new CornerRadius(7),
+            Background = Ui.Window.ContrastEnabled ? Color("ButtonBackground") : Ink(127, 127, 127, (byte)(names.Length == 2 ? 33 : 20)),
+            Padding = new Thickness(2) };
         void Select(int index)
         {
             for (int i = 0; i < names.Length; i++)
             {
                 var item = (Button)panel.Children[i];
-                if (i == index) item.Background = Color("NavigationViewItemBackgroundSelected");
-                else item.ClearValue(Control.BackgroundProperty);
+                if (i == index)
+                {
+                    item.Background = Ui.Window.ContrastEnabled ? Color("NavigationViewItemBackgroundSelected") : Ink(142, 142, 148);
+                    if (!Ui.Window.ContrastEnabled) item.Foreground = Ink(255, 255, 255);
+                }
+                else
+                {
+                    item.ClearValue(Control.BackgroundProperty);
+                    item.ClearValue(Control.ForegroundProperty);
+                }
                 AutomationProperties.SetName(item, names[i] + (i == index ? L("，已选中") : ""));
             }
         }
@@ -84,9 +100,13 @@ internal sealed partial class ActivityPage
             });
             button.CornerRadius = new CornerRadius(6);
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.FontSize = Ui.Scale(11);
-            button.MinHeight = 24;
-            button.Padding = new Thickness(4, 2, 4, 2);
+            button.FontSize = Ui.Scale(names.Length == 2 ? 11 : 10);
+            button.MinHeight = names.Length == 2 ? 20 : 19;
+            button.MinWidth = 0;
+            button.Padding = new Thickness(3, 0, 3, 0);
+            button.BorderThickness = new Thickness(0);
+            button.Content = new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis };
+            ToolTipService.SetToolTip(button, name);
             panel.ColumnDefinitions.Add(new ColumnDefinition());
             Grid.SetColumn(button, index);
             panel.Children.Add(button);
@@ -97,13 +117,15 @@ internal sealed partial class ActivityPage
 
     private void BuildDashboard()
     {
-        StackPanel Number(TextBlock value, TextBlock suffix)
+        Viewbox Number(TextBlock value, TextBlock suffix)
         {
             value.FontSize = Ui.Scale(34);
+            value.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
             suffix.FontSize = Ui.Scale(13);
             suffix.VerticalAlignment = VerticalAlignment.Bottom;
             suffix.Margin = new Thickness(0, 0, 0, 6);
-            return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { value, suffix } };
+            return new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left,
+                Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { value, suffix } } };
         }
 
         StackPanel Detail(TextBlock label, TextBlock value)
@@ -111,14 +133,17 @@ internal sealed partial class ActivityPage
             value.FontSize = Ui.Scale(15);
             label.TextWrapping = TextWrapping.NoWrap;
             label.TextTrimming = TextTrimming.CharacterEllipsis;
+            label.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ToolTipService.SetToolTip(label, label.Text));
             return new StackPanel { Spacing = 3, Children = { label, value } };
         }
 
         cards.Add("latency", (L("网络延迟"), Summary(
-            Dashboard.Line(Caption(L("网络延迟")), Outline(L("网络诊断"), TestLatency)),
+            Dashboard.Line(new StackPanel { Orientation = Orientation.Horizontal, Children =
+                { Caption(L("网络延迟")), retest } }, Outline(L("网络诊断"), OpenDiagnostics)),
             Number(latency, Dashboard.Heading("ms")),
             Breakdown(Detail(Caption(L("路由")), gateway), Detail(Caption("DNS"), dnsDelay), Detail(node, proxyDelay)))));
-        cards.Add("traffic", (L("上传与下载"), new Border { Child = Dashboard.Columns(upRate.View, downRate.View) }));
+        cards.Add("upload", (L("上传"), upRate.View));
+        cards.Add("download", (L("下载"), downRate.View));
 
         Button LinkCount(string title, string route, TextBlock count)
         {
@@ -126,9 +151,12 @@ internal sealed partial class ActivityPage
             button.Padding = new Thickness(0);
             button.HorizontalContentAlignment = HorizontalAlignment.Left;
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            count.FontSize = Ui.Scale(23);
+            count.FontSize = Ui.Scale(24);
+            count.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
             count.IsTextSelectionEnabled = false;
-            button.Content = new StackPanel { Children = { count, Caption(title) } };
+            var label = Caption(title);
+            label.FontSize = Ui.Scale(10);
+            button.Content = new StackPanel { Children = { count, label } };
             count.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
                 AutomationProperties.SetName(button, LF($"查看{title}，共 {count.Text} 项")));
             return button;
@@ -140,29 +168,42 @@ internal sealed partial class ActivityPage
         connections.IsTextSelectionEnabled = false;
         connections.FontSize = Ui.Scale(34);
         connections.Style = StyleFor("BodyStrongTextBlockStyle");
-        open.Content = Dashboard.Line(Row(connections, Caption(L("查看连接"))), AppIcons.Create("ChevronRight", 14));
+        connections.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+        var linkLabel = Caption(L("查看连接"));
+        linkLabel.FontSize = Ui.Scale(10);
+        linkLabel.VerticalAlignment = VerticalAlignment.Bottom;
+        linkLabel.Margin = new Thickness(0, 0, 0, 6);
+        var arrow = AppIcons.Create("ChevronRight", 15);
+        arrow.Foreground = Color("TextFillColorSecondaryBrush");
+        open.Content = Dashboard.Line(Row(connections, linkLabel), arrow);
         connections.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             AutomationProperties.SetName(open, LF($"查看连接，共 {connections.Text} 条")));
-        cards.Add("connections", (L("活动连接"), Summary(Caption(L("活动连接")), open, Breakdown(
+        cards.Add("connections", (L("活动连接"), Summary(Dashboard.Line(Caption(L("活动连接")), runtimeDot), open, Breakdown(
             LinkCount(L("进程"), "/processes", processes), LinkCount(L("设备"), "/devices", devices), LinkCount(L("域名"), "/connections", domains)))));
 
         var scope = Segments([L("全部"), L("仅代理")], i => { proxyOnly = i != 0; ShowRanking(); });
-        scope.Width = 132;
-        var graph = new Grid { Height = 66 };
+        scope.Width = Ui.Scale(132);
+        var graph = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Height = 62,
+            Margin = new Thickness(4, 9, 4, 0) };
+        graph.SizeChanged += (_, args) => graph.Spacing = Math.Clamp((args.NewSize.Width - bars.Length * 5) / (bars.Length - 1), 0, 8);
         AutomationProperties.SetName(graph, L("最近下载速率"));
         for (int i = 0; i < bars.Length; ++i)
         {
             var bar = new Border { Style = StyleFor("UsageBar"), Background = Color("DownloadBrush"), Height = 0, Width = 5 };
-            graph.ColumnDefinitions.Add(new ColumnDefinition());
-            Grid.SetColumn(bar, i);
+            bar.CornerRadius = new CornerRadius(2, 2, 0, 0);
             graph.Children.Add(bars[i] = bar);
         }
         period.HorizontalAlignment = HorizontalAlignment.Right;
-        var history = new StackPanel { Spacing = 3, Children = { graph, Dashboard.Line(Caption(L("最近")), period) } };
+        var recent = Caption(L("最近"));
+        recent.FontSize = period.FontSize = Ui.Scale(10);
+        recent.Opacity = period.Opacity = .72;
+        var history = new StackPanel { Spacing = 1, Children = { graph, Dashboard.Line(recent, period),
+            new Border { Height = 1, Background = Color("DividerStrokeColorDefaultBrush") } } };
         var tabs = Segments([L("进程与设备"), L("域名"), L("策略")], i => { rank = i; ShowRanking(); });
-        top.Spacing = 6;
-        top.MinHeight = 155;
-        cards.Add("top", (L("流量排行"), Card("", Dashboard.Line(Caption(L("流量")), scope), history, tabs, top)));
+        var chart = new Border { Style = StyleFor("PanelCard"), CornerRadius = new CornerRadius(19),
+            Padding = new Thickness(16, 15, 16, 15), Child = new StackPanel { Spacing = 8,
+                Children = { Dashboard.Line(Caption(L("流量")), scope), history, tabs, top.Panel } } };
+        cards.Add("top", (L("流量排行"), chart));
 
         var split = new Grid { Height = 22, CornerRadius = new CornerRadius(6), Background = Color("ButtonBackground") };
         split.ColumnDefinitions.Add(directShare);
@@ -171,10 +212,17 @@ internal sealed partial class ActivityPage
         var proxy = new Border { Background = Color("DownloadBrush") };
         Grid.SetColumn(proxy, 1);
         split.Children.Add(proxy);
+        var historyLink = Dashboard.Quiet(L("查看历史"), ShowUsage);
+        historyLink.MinHeight = 23;
+        historyLink.HorizontalAlignment = historyLink.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        historyLink.Padding = new Thickness(0);
+        historyLink.Content = split;
+        AutomationProperties.SetName(historyLink, L("查看历史"));
+        directBytes.FontSize = proxyBytes.FontSize = Ui.Scale(16);
         var summary = new StackPanel { Spacing = 3, Children =
         {
             Dashboard.Line(Caption("DIRECT"), Caption(L("代理"))),
-            Dashboard.Line(directBytes, proxyBytes), split
+            Dashboard.Line(directBytes, proxyBytes), historyLink
         }};
         var total = Summary(Dashboard.Line(Caption(L("总计")), Outline(L("查看历史"), ShowUsage)), Number(totalBytes, unit), summary);
         ToolTipService.SetToolTip(total, L("本次打开活动页以来观测到的直连和代理流量。"));
@@ -183,7 +231,7 @@ internal sealed partial class ActivityPage
 
     // Keep only active counters. Closed connections stay in the observed totals, not in memory.
     private Dictionary<(string Id, string Start), (long Up, long Down)> counters = [];
-    private readonly Dictionary<string, (long All, long Proxy, bool Proxied)>[] rankings = [new(), new(), new()];
+    private readonly Dictionary<string, (long All, long Proxy, bool Proxied, string Icon)>[] rankings = [new(), new(), new()];
     private long observedDirect, observedProxy;
 
     private void ResetTraffic()
@@ -223,7 +271,9 @@ internal sealed partial class ActivityPage
             {
                 var group = rankings[index];
                 var before = group.GetValueOrDefault(name);
-                group[name] = (before.All + delta, before.Proxy + (direct ? 0 : delta), before.Proxied || !direct);
+                string path = index == 0 ? meta.Str("processPath") : "";
+                group[name] = (before.All + delta, before.Proxy + (direct ? 0 : delta), before.Proxied || !direct,
+                    path.Length > 0 ? path : before.Icon ?? "");
             }
             Add(0, app.Length > 0 ? app : source.Length > 0 ? source : L("未知进程"));
             Add(1, host.Length > 0 ? host : L("未知目标"));
@@ -239,33 +289,78 @@ internal sealed partial class ActivityPage
         devices.Text = sources.Count.ToString("N0");
         domains.Text = hosts.Count.ToString("N0");
         directCount.Text = LF($"直连 {directCountNow:N0} 条");
-        var parts = Format.Bytes(observedDirect + observedProxy).Split(' ');
+        var parts = SizeText(observedDirect + observedProxy).Split(' ');
         totalBytes.Text = parts[0];
         unit.Text = parts.ElementAtOrDefault(1) ?? "";
-        directBytes.Text = Format.Bytes(observedDirect);
-        proxyBytes.Text = Format.Bytes(observedProxy);
+        directBytes.Text = SizeText(observedDirect);
+        proxyBytes.Text = SizeText(observedProxy);
         var observed = Math.Max(1, observedDirect + (double)observedProxy);
         directShare.Width = new GridLength(observedDirect / observed, GridUnitType.Star);
         proxyShare.Width = new GridLength(observedProxy / observed, GridUnitType.Star);
     }
 
+    private sealed class RankDisplay
+    {
+        internal readonly StackPanel Panel = new() { Spacing = 0 };
+        internal readonly List<(Grid Row, TextBlock Name, TextBlock Count, Border Fill, LocalIcon Icon, TextBlock Initials)> Rows = [];
+        internal readonly TextBlock Empty = Caption("");
+    }
+
     private void ShowRanking()
     {
+        if (order.Contains("top")) ShowRanking(top, rank, proxyOnly, 5);
+        if (order.Contains("ranking")) ShowRanking(rankWidget, widgetRank, false, 8);
+    }
+
+    private void ShowRanking(RankDisplay display, int rank, bool proxyOnly, int limit)
+    {
+        var top = display.Panel;
+        var rows = display.Rows;
+        var noRank = display.Empty;
         var ranked = rankings[rank].Where(row => !proxyOnly || row.Value.Proxied)
-            .Select(row => (row.Key, Size: proxyOnly ? row.Value.Proxy : row.Value.All))
-            .OrderByDescending(row => row.Size).Take(5).ToArray();
-        top.Children.Clear();
-        if (ranked.Length == 0) top.Children.Add(Caption(proxyOnly ? L("尚未观测到代理流量。") : L("尚未观测到连接。")));
-        foreach (var row in ranked)
+            .Select(row => (row.Key, Size: proxyOnly ? row.Value.Proxy : row.Value.All, row.Value.Icon))
+            .OrderByDescending(row => row.Size).Take(limit).ToArray();
+        if (top.Children.Count == 0) top.Children.Add(noRank);
+        noRank.Visibility = ranked.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        noRank.Text = proxyOnly ? L("尚未观测到代理流量。") : L("尚未观测到连接。");
+        while (rows.Count < ranked.Length)
         {
-            var name = new TextBlock { Text = row.Key, FontSize = Ui.Scale(12), TextTrimming = TextTrimming.CharacterEllipsis };
-            ToolTipService.SetToolTip(name, row.Key);
-            var bar = new ProgressBar { Minimum = 0, Maximum = Math.Max(1, ranked[0].Size), Value = row.Size };
-            AutomationProperties.SetName(bar, row.Key);
-            top.Children.Add(new StackPanel { Spacing = 2, Children =
+            var name = new TextBlock { FontSize = Ui.Scale(12), TextTrimming = TextTrimming.CharacterEllipsis };
+            var count = new TextBlock { FontSize = Ui.Scale(12) };
+            var initials = new TextBlock { FontSize = Ui.Scale(10), HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            var image = new Image { Visibility = Visibility.Collapsed };
+            var icon = new Grid { Width = 18, Height = 18, CornerRadius = new CornerRadius(5),
+                Background = Ink(127, 127, 127, 33), Children = { initials, image } };
+            var fill = new Border { HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(2),
+                Background = Ui.Window.ContrastEnabled ? Color("TextFillColorPrimaryBrush") : Ink(174, 179, 188) };
+            var bar = new Border { Height = 3, Width = 44, CornerRadius = new CornerRadius(2),
+                Background = Ink(127, 127, 127, 38), HorizontalAlignment = HorizontalAlignment.Left, Child = fill };
+            var info = Dashboard.Line(new StackPanel { Spacing = 4, Children = { name, bar } }, count);
+            var row = new Grid { ColumnSpacing = 6, MinHeight = 31 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(info, 1);
+            row.Children.Add(icon);
+            row.Children.Add(info);
+            rows.Add((row, name, count, fill, new LocalIcon(image, initials), initials));
+            top.Children.Add(row);
+        }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            row.Row.Visibility = i < ranked.Length ? Visibility.Visible : Visibility.Collapsed;
+            if (i >= ranked.Length) continue;
+            var entry = ranked[i];
+            if (row.Name.Text != entry.Key)
             {
-                Dashboard.Line(name, Caption(Format.Bytes(row.Size))), bar
-            } });
+                row.Name.Text = entry.Key;
+                ToolTipService.SetToolTip(row.Name, entry.Key);
+                row.Initials.Text = string.Concat(entry.Key.EnumerateRunes().Take(2));
+            }
+            row.Icon.Show(entry.Icon);
+            row.Count.Text = SizeText(entry.Size);
+            row.Fill.Width = 44d * entry.Size / Math.Max(1, ranked[0].Size);
         }
     }
 }

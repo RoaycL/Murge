@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
@@ -27,10 +28,14 @@ internal sealed partial class LogsPage : NativePage
     {
         ItemsSource = new[] { L("全部级别"), L("调试"), L("信息"), L("警告"), L("错误") }, SelectedIndex = 0
     };
-    private readonly CheckBox pause = new() { Content = L("暂停刷新") };
+    private readonly ToggleButton pause = new()
+    {
+        Content = new FontIcon { Glyph = "\uE769", FontSize = 13 }, MinHeight = 28, MinWidth = 30, Padding = new Thickness(6)
+    };
+    private readonly TextBlock empty = Label("", true);
     private readonly TextBlock count = Label("", true);
     private readonly TextBlock detail = Label("");
-    private readonly ListView list = new() { Height = 240, Padding = new Thickness(0) };
+    private readonly ListView list = new() { Padding = new Thickness(0) };
     internal ListView LogList => list;
     private readonly List<LogEntry> lines = [];
     private readonly ComboBox modules = new() { Visibility = Visibility.Collapsed, MaxWidth = 210 };
@@ -76,31 +81,64 @@ internal sealed partial class LogsPage : NativePage
         level.SelectionChanged += (_, _) => Filter();
         modules.SelectionChanged += (_, _) => Filter();
         search.TextChanged += (_, _) => Filter();
-        pause.Checked += (_, _) => Filter();
+        void SetPaused(bool paused)
+        {
+            var hint = paused ? L("恢复刷新") : L("暂停刷新");
+            ((FontIcon)pause.Content).Glyph = paused ? "\uE768" : "\uE769";
+            AutomationProperties.SetName(pause, hint);
+            ToolTipService.SetToolTip(pause, hint);
+        }
+        SetPaused(false);
+        pause.Checked += (_, _) => { SetPaused(true); Filter(); };
         pause.Unchecked += async (_, _) =>
         {
+            SetPaused(false);
             Filter();
             if (IsLoaded) await Ui.Window.RefreshAsync();
         };
-        var core = new SelectorBarItem { Text = L("内核") };
-        var application = new SelectorBarItem { Text = L("应用") };
-        var source = new SelectorBar { Items = { core, application }, SelectedItem = core };
-        AutomationProperties.SetName(source, L("日志来源"));
-        source.SelectionChanged += async (_, _) =>
+
+        var source = new StackPanel
         {
-            if (switching || source.SelectedItem == null || app == (source.SelectedItem == application)) return;
-            switching = true;
-            source.IsEnabled = false;
-            try { await LoadSource(!app, CancellationToken.None); }
-            catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("切换日志来源失败")); }
-            finally
-            {
-                source.SelectedItem = app ? application : core;
-                source.IsEnabled = true;
-                switching = false;
-                if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
-            }
+            Orientation = Orientation.Horizontal, Padding = new Thickness(2), CornerRadius = new CornerRadius(7),
+            Background = Ink("ButtonBackground")
         };
+        AutomationProperties.SetName(source, L("日志来源"));
+        ToggleButton Segment(string text, bool application)
+        {
+            var button = new ToggleButton
+            {
+                Content = text, MinWidth = 60, MinHeight = 22, Padding = new Thickness(9, 0, 9, 0),
+                BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(5), FontSize = Ui.Scale(11),
+                IsChecked = app == application, Tag = application, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            };
+            button.Resources["ToggleButtonBackgroundChecked"] = Ink("TextFillColorSecondaryBrush");
+            button.Resources["ToggleButtonForegroundChecked"] = Ink("TextOnAccentFillColorPrimaryBrush");
+            button.Click += async (_, _) =>
+            {
+                if (switching || app == application) { SelectSource(); return; }
+                switching = true;
+                SelectSource();
+                try { await LoadSource(application, CancellationToken.None); }
+                catch (Exception error) { if (IsLoaded) Ui.Window.Report(error, L("切换日志来源失败")); }
+                finally
+                {
+                    switching = false;
+                    SelectSource();
+                    if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
+                }
+            };
+            return button;
+        }
+        source.Children.Add(Segment(L("内核"), false));
+        source.Children.Add(Segment(L("应用"), true));
+        void SelectSource()
+        {
+            foreach (var button in source.Children.OfType<ToggleButton>())
+            {
+                button.IsChecked = app == (bool)button.Tag;
+                button.IsEnabled = !switching;
+            }
+        }
         clear.Content = ActionButton(L("清空"), async () =>
         {
             if (!await Confirm(L("清空内核日志"), L("只清空内存中的内核日志，不会删除磁盘文件。"))) return;
@@ -121,8 +159,16 @@ internal sealed partial class LogsPage : NativePage
         ToolTipService.SetToolTip(clear, L("清空内核日志"));
         ToolTipService.SetToolTip(export, L("导出筛选结果"));
         Filter();
-        var header = Dashboard.Line(count, Row(source, clear, export), stackBelow: 455);
-        var hint = Label(L("日志包含诊断信息，发送前请检查。"), true);
+        foreach (var button in new[] { (Button)clear.Content, (Button)export.Content })
+        {
+            button.FontSize = Ui.Scale(12);
+            button.MinHeight = 27;
+            button.Padding = new Thickness(11, 2, 11, 2);
+        }
+        var header = Row(source, clear, export);
+        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(header);
+        var hint = Label(L("最近 3 天日志与运行诊断，导出时自动脱敏"), true);
+        ToolTipService.SetToolTip(hint, L("日志包含诊断信息，发送前请检查。"));
         hint.FontSize = Ui.Scale(11);
         var title = Dashboard.Heading(L("问题排查"));
         title.FontSize = Ui.Scale(12);
@@ -135,21 +181,30 @@ internal sealed partial class LogsPage : NativePage
         help.CornerRadius = new CornerRadius(10);
         help.SizeChanged += (_, e) => hint.Visibility = e.NewSize.Width < Ui.Scale(645) ? Visibility.Collapsed : Visibility.Visible;
         level.MinWidth = Ui.Scale(112);
-        var controls = Stack(header, help, Dashboard.Line(search, Row(modules, level, pause), stackBelow: 520));
-        controls.Spacing = Body.Spacing = 12;
-        var table = new Border { Child = list, Style = StyleFor("PanelCard"), CornerRadius = new CornerRadius(10), Padding = new Thickness(0) };
-        Body.Children.Add(controls);
-        Body.Children.Add(table);
-        Body.Children.Add(details);
-        void FitTable()
+        level.FontSize = modules.FontSize = search.FontSize = Ui.Scale(12);
+        level.MinHeight = modules.MinHeight = search.MinHeight = 29;
+        search.Padding = new Thickness(11, 4, 10, 4);
+        var controls = Stack(count, help, Dashboard.Line(search, Row(modules, level, pause), stackBelow: 510));
+        controls.Spacing = 15;
+        empty.HorizontalAlignment = HorizontalAlignment.Center;
+        empty.VerticalAlignment = VerticalAlignment.Top;
+        empty.Margin = new Thickness(12);
+        var table = new Border
         {
-            double extra = details.Visibility == Visibility.Visible ? details.ActualHeight + Body.Spacing : 0;
-            list.Height = Math.Max(140, ActualHeight - controls.ActualHeight - Body.Spacing - Body.Padding.Bottom - extra - 2);
-        }
-        SizeChanged += (_, _) => FitTable();
-        controls.SizeChanged += (_, _) => FitTable();
-        details.SizeChanged += (_, _) => FitTable();
-        details.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => FitTable());
+            Child = new Grid { Children = { list, empty } }, Style = StyleFor("PanelCard"),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(0)
+        };
+        // Keep one bounded, virtualized log viewport; the shell holds the header.
+        var layout = new Grid
+        {
+            RowSpacing = 12, Padding = new Thickness(0, 0, 12, 16),
+            RowDefinitions = { new() { Height = GridLength.Auto }, new(), new() { Height = GridLength.Auto } },
+            Children = { controls, table, details }
+        };
+        Grid.SetRow(table, 1);
+        Grid.SetRow(details, 2);
+        layout.SizeChanged += (_, e) => details.MaxHeight = Math.Clamp(e.NewSize.Height * .22, 50, 112);
+        Content = layout;
     }
 
     private static Button Tool(string title, IconElement icon, Func<Task> action, bool accent = false)
@@ -224,6 +279,8 @@ internal sealed partial class LogsPage : NativePage
         var summary = lines.Count == 0 ? L("暂无日志") : visible.Length == 0 ? L("没有匹配的日志") :
             visible.Length == lines.Count ? LF($"{visible.Length} 条") : LF($"{visible.Length} / {lines.Count} 条");
         count.Text = $"{(app ? L("应用日志") : pause.IsChecked == true ? L("已暂停") : L("内核日志"))} · {summary}";
+        empty.Text = summary;
+        empty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         clear.IsEnabled = !app && lines.Count > 0;
         export.IsEnabled = visible.Length > 0;
         if (prior.SequenceEqual(visible)) return;

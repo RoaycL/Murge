@@ -27,6 +27,7 @@ enum Request {
     },
     Overview {},
     Connections {},
+    ConnectionSnapshot {},
     Policies {},
     Rules {},
     Close {
@@ -109,19 +110,18 @@ fn connection_row(connection: &Value) -> Result<Value, IpcError> {
         _ => format!("{ip}:{port}"),
     };
     // The controller supplies the final hop first.
-    let chain = connection["chains"]
+    let hops = connection["chains"]
         .as_array()
         .into_iter()
         .flatten()
         .rev()
         .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(" → ");
+        .collect::<Vec<_>>();
     Ok(json!({
         "id": id, "host": if host.is_empty() { ip } else { host }, "address": address,
         "process": text(meta, "process"), "processPath": text(meta, "processPath"), "network": text(meta, "network"),
         "rule": format!("{} {}",text(connection, "rule"),text(connection, "rulePayload")).trim(),
-        "chain": chain, "start": text(connection,"start"),
+        "chain": hops.join(" → "), "hops": hops, "start": text(connection,"start"),
         "upload": connection["upload"].as_i64().ok_or_else(invalid_response)?,
         "download": connection["download"].as_i64().ok_or_else(invalid_response)?,
     }))
@@ -175,15 +175,23 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                 "upload": stats["uploadTotal"], "download":stats["downloadTotal"], "memory":stats["memory"]
             }))
         }
-        Request::Connections {} => {
+        Request::Connections {} | Request::ConnectionSnapshot {} => {
             let snapshot = client.get_connections().await?;
-            snapshot["connections"]
+            let rows = snapshot["connections"]
                 .as_array()
                 .ok_or_else(invalid_response)?
                 .iter()
                 .map(connection_row)
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array)
+                .collect::<Result<Vec<_>, _>>()?;
+            if matches!(request, Request::ConnectionSnapshot {}) {
+                Ok(json!({
+                    "rows": rows,
+                    "upload": snapshot["uploadTotal"].as_i64().ok_or_else(invalid_response)?,
+                    "download": snapshot["downloadTotal"].as_i64().ok_or_else(invalid_response)?,
+                }))
+            } else {
+                Ok(Value::Array(rows))
+            }
         }
         Request::Rules {} => {
             let snapshot = client.get_rules().await?;

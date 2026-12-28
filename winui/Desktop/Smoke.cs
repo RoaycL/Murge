@@ -1,5 +1,8 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Net;
@@ -38,11 +41,27 @@ public sealed partial class MainWindow
         finally { root.Delete(true); }
     }
 
+    private static void CheckConnectionOrder()
+    {
+        static ConnectionRow RowAt(string time) => new("id", "", "", "", "", "", "", 0, 0, time);
+        var whole = RowAt("2026-11-01T10:00:00Z");
+        var newer = RowAt("2026-11-01T10:00:00.500Z");
+        var local = RowAt("2026-11-01T17:59:59+08:00");
+        var missing = RowAt("");
+        if (!new[] { missing, local, whole, newer }.OrderByDescending(Views.ConnectionsPage.StartedAt)
+                .SequenceEqual(new[] { newer, whole, local, missing }))
+            throw new InvalidOperationException("Connection order must use instants, with unknown times last.");
+    }
+
     private async Task SmokeTestAsync(bool live)
     {
         try
         {
-            if (!live) CheckSavedWindow();
+            if (!live)
+            {
+                CheckSavedWindow();
+                CheckConnectionOrder();
+            }
             Smoke.Record("Reading product name");
             Title = Core.ProductName();
             foreach (var id in new[] { "overview", "connections", "policies", "rules" })
@@ -113,11 +132,23 @@ public sealed partial class MainWindow
                       - name: Smoke
                         type: select
                         proxies: [DIRECT, REJECT]
+                      - {name: Work, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Media, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Downloads, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Personal, type: select, proxies: [DIRECT, REJECT]}
+                      - {name: Home, type: select, proxies: [DIRECT, REJECT]}
                     rules:
                       - DOMAIN-SUFFIX,example.test,DIRECT
                       - MATCH,REJECT
                     """
             });
+            // Inactive profiles exercise the tile grid and expose unwanted inline activation controls.
+            foreach (var name in new[] { "Home", "Work", "Travel" })
+                await Ui.Call("profiles:import", new
+                {
+                    name, source = new { type = "manual" }, activate = false,
+                    document = "mode: rule\nrules:\n  - MATCH,DIRECT\n"
+                });
             stage = "apply a global override before the suffix and after MATCH";
             Smoke.Record(stage);
             const string overrideName = "全局分流";
@@ -244,20 +275,23 @@ public sealed partial class MainWindow
                             var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
                             if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
-                            if (compact)
-                            {
-                                await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
-                                detail.ConnectionDrawer.IsPaneOpen = false;
-                                for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
-                                if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
-                                    throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
-                            }
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            detail.ConnectionDrawer.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
+                            if (detail.SaveRuleButton != null || ((ListView)detail.FindName("ConnectionList")).SelectedIndex != -1)
+                                throw new InvalidOperationException("Dismissing the drawer left a stale selection.");
                         }
                         else if (page is Views.PoliciesPage policies)
                         {
                             if (policies.MemberDrawer.IsPaneOpen || Overlays.Children.Count != 1 ||
                                 Overlays.Children[0] != policies.MemberDrawer)
                                 throw new InvalidOperationException("The policy shelf must start with only its own drawer, closed.");
+                        }
+                        else if (page is Views.ProcessesPage or Views.ProfilesPage)
+                        {
+                            if (Overlays.Children.Count != 1 || Overlays.Children[0] is not SplitView { IsPaneOpen: false } sheet ||
+                                (page is Views.ProfilesPage profiles && sheet != profiles.Details))
+                                throw new InvalidOperationException("Expected only the current page's closed detail drawer.");
                         }
                         else if (Overlays.Children.Count != 0)
                             throw new InvalidOperationException("A previous page left its drawer attached.");
@@ -301,7 +335,17 @@ public sealed partial class MainWindow
                                 !tools.Children.OfType<ComboBox>().Any())
                                 throw new InvalidOperationException("The sort controls are missing from the header.");
                         }
-                        else if (page is not Views.ProfilesPage && HeaderAccessory.Child != null)
+                        else if (page is Views.ProfilesPage or Views.ConnectionsPage or Views.LogsPage or Views.SubStorePage)
+                        {
+                            if (HeaderAccessory.Child is not Panel { IsLoaded: true, ActualWidth: > 0 })
+                                throw new InvalidOperationException("Page actions are missing from the header.");
+                        }
+                        else if (route.Id is "overrides" or "network" or "kernel-settings" or "dns-sniffer")
+                        {
+                            if (HeaderAccessory.Child is not BitmapIcon { IsLoaded: true })
+                                throw new InvalidOperationException("The settings header icon is missing.");
+                        }
+                        else if (HeaderAccessory.Child != null)
                             throw new InvalidOperationException("Header action remained after navigation.");
                         if (page is Views.MitmStatusPage)
                         {
@@ -320,6 +364,44 @@ public sealed partial class MainWindow
                             Heading.TransformToVisual(Surface).TransformPoint(new(0, 0)).Y)
                             throw new InvalidOperationException("The back button overlaps the title.");
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.ProfileProxyPage editor)
+                        {
+                            var port = Descendants<TextBox>(editor).Single(b => b.PlaceholderText == L("mixed-port，例如 7890"));
+                            var previous = port.Text;
+                            port.Text = "65536";
+                            if (!editor.HasUnsavedChanges)
+                                throw new InvalidOperationException("An invalid profile port must still trigger the unsaved changes prompt.");
+                            port.Text = previous;
+                            if (editor.HasUnsavedChanges || !Descendants<Button>(editor).Any(b =>
+                                b.Tag is "rule" && AutomationProperties.GetName(b) == LF($"{L("规则判定")}，当前模式")))
+                                throw new InvalidOperationException("Expected the active profile's mode and no pending changes after reverting the port.");
+                        }
+                        if (page is Views.ProfilesPage library)
+                        {
+                            var buttons = Descendants<Button>(library).Where(b => b.IsLoaded && b.ActualWidth > 0).ToArray();
+                            if (buttons.Count(b => AutomationProperties.GetName(b) == L("重新应用")) != 1 ||
+                                buttons.Any(b => b.Content as string == L("使用此配置")))
+                                throw new InvalidOperationException("Expected one reapply icon and no inline activation button.");
+                            // Opening an inactive tile must only show details. It must not switch the active profile.
+                            var home = buttons.Single(b => AutomationProperties.GetName(b)?.StartsWith("Home · ", StringComparison.Ordinal) == true);
+                            var peer = new ButtonAutomationPeer(home);
+                            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                            for (int i = 0; i < 25 && !library.Details.IsPaneOpen; i++) await Task.Delay(50);
+                            await Task.Delay(300);
+                            var footer = Descendants<Button>(library.Details.Pane)
+                                .Where(b => b.IsLoaded && b.ActualWidth > 0 && b.ActualHeight > 0)
+                                .Select(b => b.Content as string).ToHashSet();
+                            if (!library.Details.IsPaneOpen ||
+                                !footer.IsSupersetOf(new[] { L("使用此配置"), L("编辑配置"), L("打开文件"), L("删除") }) ||
+                                !Descendants<ToggleSwitch>(library.Details.Pane).Any(t => t.IsLoaded && AutomationProperties.GetName(t) == L("用作机场")) ||
+                                !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
+                                throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
+                            await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
+                            library.Details.IsPaneOpen = false;
+                            for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
+                            if (library.Details.Visibility != Visibility.Collapsed)
+                                throw new InvalidOperationException("The profile drawer did not dismiss.");
+                        }
                         if (!compact && theme == "light" && page is Views.RulesPage testedRules)
                         {
                             stage = "filter and restore local and override rows without mutating settings";
@@ -686,10 +768,8 @@ public sealed partial class MainWindow
                     throw new InvalidOperationException($"Unexpected test route: {row.Host} / {row.Rule} / {row.Chain}.");
                 break;
             case Views.PoliciesPage policy:
-                var groups = (ListView)page.FindName("GroupList");
-                groups.SelectedItem = "Smoke";
-                if (groups.SelectedItem as string != "Smoke" ||
-                    policy.SelectedMember != "DIRECT")
+                policy.OpenMembers("Smoke");
+                if (!policy.MemberDrawer.IsPaneOpen || policy.SelectedMember != "DIRECT")
                     throw new InvalidOperationException("Missing live selector or current member.");
                 break;
             case Views.RulesPage:

@@ -16,6 +16,7 @@ internal abstract partial class NativePage : Page, IRefreshPage
     {
         Content = new ScrollViewer
         {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = Body
@@ -85,6 +86,14 @@ internal static class Ui
 
     internal static Style StyleFor(string key) => (Style)Application.Current.Resources[key];
 
+    // A system shadow follows the card's corner radius and respects Windows effects settings.
+    internal static void Elevate(UIElement surface)
+    {
+        if (Window.ContrastEnabled) return;
+        surface.Shadow = new ThemeShadow();
+        surface.Translation = new System.Numerics.Vector3(0, 0, 12);
+    }
+
     public static Border Card(string title, params UIElement[] children)
     {
         var panel = new Border { Child = Stack(children), Style = StyleFor("PanelCard") };
@@ -140,14 +149,53 @@ internal static class Ui
         return grid;
     }
 
+    internal static void EnableSearch(FrameworkElement owner, TextBox field, string name, MenuFlyout? menu = null)
+    {
+        field.Visibility = string.IsNullOrEmpty(field.Text) ? Visibility.Collapsed : Visibility.Visible;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(field, name);
+        bool Reveal()
+        {
+            var open = Window.Overlays.Children.OfType<SplitView>().FirstOrDefault(view => view.IsPaneOpen);
+            // A drawer and its host page share Ctrl+F. Only the foreground search may consume it.
+            if (open != (owner as SplitView) || !field.IsEnabled) return false;
+            field.Visibility = Visibility.Visible;
+            field.Focus(FocusState.Keyboard);
+            field.SelectAll();
+            field.StartBringIntoView();
+            return true;
+        }
+        var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = Windows.System.VirtualKey.F, Modifiers = Windows.System.VirtualKeyModifiers.Control
+        };
+        if (owner is SplitView) shortcut.ScopeOwner = owner;
+        shortcut.Invoked += (_, args) => args.Handled = Reveal();
+        owner.KeyboardAccelerators.Add(shortcut);
+        var find = new MenuFlyoutItem { Text = name, KeyboardAcceleratorTextOverride = "Ctrl+F" };
+        find.Click += (_, _) => Reveal();
+        if (menu != null) menu.Items.Insert(0, find);
+        else owner.ContextFlyout = new MenuFlyout { Items = { find } };
+        field.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Escape) return;
+            args.Handled = true;
+            field.Text = "";
+            field.Visibility = Visibility.Collapsed;
+        };
+        field.LostFocus += (_, _) =>
+        {
+            if (field.Text.Length == 0) field.Visibility = Visibility.Collapsed;
+        };
+    }
+
     public static Button ActionButton(string text, Func<Task> action, bool primary = false)
     {
         var button = new Button
         {
             Content = text, VerticalAlignment = VerticalAlignment.Bottom,
-            CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 5, 12, 5), MinHeight = 30
+            CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 3, 12, 3), MinHeight = 30
         };
-        if (primary) button.Style = StyleFor("AccentButtonStyle");
+        button.Style = StyleFor(primary ? "AccentButtonStyle" : "SecondaryAction");
         var busy = false;
         button.Click += async (_, _) =>
         {
@@ -175,9 +223,9 @@ internal static class Ui
 
     // Both detail panes cover the navigation rail. Keep light dismiss, keyboard
     // access and acrylic fallback consistent when the window or theme changes.
-    internal static void PrepareDrawer(Page owner, Grid root, SplitView drawer, Button dismiss)
+    internal static void PrepareDrawer(Page owner, Grid? root, SplitView drawer, Button dismiss)
     {
-        root.Children.Remove(drawer);
+        root?.Children.Remove(drawer);
         owner.Loaded += (_, _) => Window.Overlays.Children.Add(drawer);
         owner.Unloaded += (_, _) =>
         {

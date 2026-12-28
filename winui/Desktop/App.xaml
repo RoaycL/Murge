@@ -23,7 +23,7 @@
             <x:Double x:Key="CaptionFontSize">11</x:Double>
             <x:Double x:Key="DetailFontSize">12</x:Double>
             <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="#191A1D" />
-            <SolidColorBrush x:Key="TextFillColorSecondaryBrush" Color="#636C79" />
+            <SolidColorBrush x:Key="TextFillColorSecondaryBrush" Color="#858B95" />
             <SolidColorBrush x:Key="NavigationViewItemBackgroundSelected" Color="#C2D7DCE4" />
             <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#1587F8" />
@@ -31,6 +31,7 @@
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#C21587F8" />
             <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="White" />
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#1164B9" />
+            <SolidColorBrush x:Key="FormPanelBrush" Color="#0D7F7F7F" />
             <SolidColorBrush x:Key="ButtonBackground" Color="#207F7F7F" />
             <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TextControlBackground" Color="#3DFFFFFF" />
@@ -47,15 +48,96 @@
             <StaticResource x:Key="AccentButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
             <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
             <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
-            <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
-            <StaticResource x:Key="ToggleSwitchKnobFillOnPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
-            <StaticResource x:Key="ToggleSwitchKnobFillOnPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="AccentFillColorDefaultBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="AccentFillColorTertiaryBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="AccentFillColorDefaultBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <SolidColorBrush x:Key="SwitchTrackOff" Color="#D6D9DE" />
+            <SolidColorBrush x:Key="SwitchKnobBrush" Color="White" />
+            <SolidColorBrush x:Key="ProfileGreen" Color="#31C95A" />
+            <!-- Keep ToggleSwitch's thumb, transform and state contract for drag, keyboard and UIA. -->
+            <Style TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="26" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleSwitch">
+                            <Grid Background="Transparent" CornerRadius="10">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="SwitchAreaGrid.Opacity" Value="0.9" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="SwitchAreaGrid.Opacity" Value="0.76" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="SwitchAreaGrid.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                    <VisualStateGroup x:Name="ToggleStates">
+                                        <VisualStateGroup.Transitions>
+                                            <VisualTransition To="On" GeneratedDuration="0:0:0.15" />
+                                            <VisualTransition To="Off" GeneratedDuration="0:0:0.15" />
+                                        </VisualStateGroup.Transitions>
+                                        <VisualState x:Name="Dragging" />
+                                        <VisualState x:Name="Off" />
+                                        <VisualState x:Name="On">
+                                            <VisualState.Setters>
+                                                <Setter Target="ToggleKnob.Fill" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                            </VisualState.Setters>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="SwitchKnobBounds" Storyboard.TargetProperty="Opacity" To="1" Duration="0" />
+                                                <DoubleAnimation Storyboard.TargetName="KnobTranslateTransform" Storyboard.TargetProperty="X" To="17" Duration="0" />
+                                            </Storyboard>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                    <VisualStateGroup x:Name="ContentStates">
+                                        <VisualState x:Name="OffContent" />
+                                        <VisualState x:Name="OnContent">
+                                            <VisualState.Setters>
+                                                <Setter Target="OnContentPresenter.Visibility" Value="Visible" />
+                                                <Setter Target="OffContentPresenter.Visibility" Value="Collapsed" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <Grid x:Name="SwitchAreaGrid" Control.IsTemplateFocusTarget="True" HorizontalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Width="37" Height="20" VerticalAlignment="Center">
+                                        <Rectangle RadiusX="10" RadiusY="10" Fill="{ThemeResource SwitchTrackOff}" />
+                                        <Rectangle x:Name="SwitchKnobBounds" Width="37" Height="20" RadiusX="10" RadiusY="10"
+                                                   Fill="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0" />
+                                        <Grid x:Name="SwitchKnob" HorizontalAlignment="Left" Width="20" Height="20">
+                                            <Grid.RenderTransform>
+                                                <TranslateTransform x:Name="KnobTranslateTransform" />
+                                            </Grid.RenderTransform>
+                                            <Ellipse x:Name="ToggleKnob" Width="16" Height="16" Fill="{ThemeResource SwitchKnobBrush}" />
+                                        </Grid>
+                                    </Grid>
+                                    <ContentPresenter x:Name="OffContentPresenter" Grid.Column="1" Content="{TemplateBinding OffContent}"
+                                                      ContentTemplate="{TemplateBinding OffContentTemplate}" VerticalAlignment="Center" />
+                                    <ContentPresenter x:Name="OnContentPresenter" Grid.Column="1" Content="{TemplateBinding OnContent}"
+                                                      ContentTemplate="{TemplateBinding OnContentTemplate}" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <Thumb x:Name="SwitchThumb" Grid.ColumnSpan="2" AutomationProperties.AccessibilityView="Raw">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Rectangle Fill="Transparent" />
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Grid>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
@@ -65,6 +147,37 @@
             <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="TextFillColorSecondaryBrush" />
             <SolidColorBrush x:Key="NavigationViewItemForegroundSelected" Color="#191A1D" />
             <StaticResource x:Key="TextControlBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <Style x:Key="SidebarSection" TargetType="NavigationViewItemHeader">
+                <Setter Property="IsEnabled" Value="False" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="NavigationViewItemHeader">
+                            <Grid x:Name="NavigationViewItemHeaderRootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="PaneStates">
+                                        <VisualState x:Name="HeaderTextVisible" />
+                                        <VisualState x:Name="HeaderTextCollapsed">
+                                            <VisualState.Setters>
+                                                <Setter Target="InnerHeaderGrid.Visibility" Value="Collapsed" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <Grid x:Name="InnerHeaderGrid" Margin="18,17,7,5">
+                                    <TextBlock x:Name="HeaderText" FontSize="12" LineHeight="16" FontWeight="Normal"
+                                               Text="{TemplateBinding Content}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="SecondaryAction" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource ButtonBackground}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ButtonBorderBrush}" />
+            </Style>
             <Style x:Key="SectionHeading" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
                 <Setter Property="FontSize" Value="{ThemeResource SectionFontSize}" />
                 <Setter Property="Foreground" Value="{ThemeResource SectionBrush}" />
@@ -74,7 +187,7 @@
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="CornerRadius" Value="19" />
                 <Setter Property="Padding" Value="16,14" />
             </Style>
             <Style x:Key="ColumnLabel" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">

@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Media;
 using static Client.Views.SettingsLayout;
 using System.Text.Json.Nodes;
 
@@ -25,15 +26,45 @@ internal static class SettingsLayout
         return new StackPanel { Spacing = 4, Children = { heading, Hint(description) } };
     }
 
-    internal static Border FieldGroup(string title, params UIElement[] fields)
+    internal static Grid FieldGroup(string title, params UIElement[] fields)
     {
         var panel = Stack(fields);
-        panel.Spacing = 8;
-        panel.Children.Insert(0, Hint(title));
-        var card = Card("", panel);
-        card.CornerRadius = new CornerRadius(10);
-        card.Padding = new Thickness(12, 8, 12, 12);
-        return card;
+        panel.Spacing = 10;
+        var halfLine = Ui.Scale(8);
+        var frame = new Border
+        {
+            Margin = new Thickness(0, halfLine, 0, 0),
+            Padding = new Thickness(12, 10 + halfLine, 12, 12),
+            CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["FormPanelBrush"],
+            Child = panel
+        };
+        var legend = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(12, 0, 0, 0), Padding = new Thickness(6, 0, 6, 0),
+            Background = (Brush)Application.Current.Resources["ContentPanelBrush"], Child = Hint(title)
+        };
+        return new Grid { Children = { frame, legend } };
+    }
+
+    internal static ToggleSwitch Switch(string name, bool value, bool showCaption = true)
+    {
+        TextBlock Caption()
+        {
+            var text = Hint(name);
+            text.Margin = new Thickness(8, 0, 0, 0);
+            return text;
+        }
+        var toggle = new ToggleSwitch
+        {
+            IsOn = value, MinHeight = 34, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            OnContent = showCaption ? Caption() : "", OffContent = showCaption ? Caption() : ""
+        };
+        AutomationProperties.SetName(toggle, name);
+        return toggle;
     }
 
     internal static Grid Fields(params Control[] fields)
@@ -48,7 +79,25 @@ internal static class SettingsLayout
             }
             if (field is TextBox text && text.Header is string label) text.Header = Hint(label);
         }
-        return TileGrid(fields, 190, 10);
+        var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+        foreach (var field in fields) grid.Children.Add(field);
+        void Arrange(double width)
+        {
+            var columns = Math.Clamp((int)((width + 10) / (Ui.Scale(180) + 10)), 1, Math.Min(fields.Length, 3));
+            if (grid.ColumnDefinitions.Count == columns) return;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+            for (var i = 0; i < fields.Length; i++)
+            {
+                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(fields[i], i % columns);
+                Grid.SetRow(fields[i], i / columns);
+            }
+        }
+        Arrange(0);
+        grid.SizeChanged += (_, args) => Arrange(args.NewSize.Width);
+        return grid;
     }
 }
 
@@ -61,13 +110,14 @@ internal sealed partial class KernelSettingsPage : EditorPage
         var interfaces = await Call("app:list-network-interfaces");
         token.ThrowIfCancellationRequested();
         ResetEditors();
+        Body.Spacing = 12;
         Body.Children.Add(Hint(L("内核随应用运行，可切换稳定版、预览版、Smart 或指定版本。")));
         Body.Children.Add(VersionCard(manager));
         Body.Children.Add(Divider());
         Body.Children.Add(SectionIntro(L("内核运行设置"), L("管理日志级别、IPv6、并发连接、延迟计算、进程识别、出站网卡和监听端口。启用后会覆盖配置文件中的对应设置。")));
 
         var form = new SettingsForm(settings, this);
-        var network = new ComboBox { Header = L("出站网卡"), IsEditable = true, PlaceholderText = L("自动选择"), MinWidth = 200, MaxWidth = 340 };
+        var network = new ComboBox { Header = L("出站网卡"), IsEditable = true, PlaceholderText = L("自动选择") };
         foreach (var item in interfaces.Rows()) network.Items.Add(item.GetString());
         network.Text = settings.Str("interfaceName");
         form.Edits.Watch(() => network.Text);
@@ -95,7 +145,14 @@ internal sealed partial class KernelSettingsPage : EditorPage
             return Dashboard.Line(text, control, threshold);
         }
 
-        Body.Children.Add(form.Flag("enabled", L("使用本地内核参数覆盖订阅")));
+        Grid ToggleRow(string key, string title, string? description = null)
+        {
+            var toggle = form.Flag(key, title, showCaption: false);
+            if (description != null) return Setting(title, description, toggle, 0);
+            var heading = Dashboard.Heading(title);
+            heading.FontSize = Ui.Scale(12);
+            return Dashboard.Line(heading, toggle);
+        }
         var host = form.Pick("controllerHost", L("控制器监听地址"), ("127.0.0.1", L("127.0.0.1（仅本机）")), ("0.0.0.0", L("0.0.0.0（所有网卡）")));
         host.Header = null;
         host.FontSize = Ui.Scale(12);
@@ -106,15 +163,16 @@ internal sealed partial class KernelSettingsPage : EditorPage
             Setting(L("SOCKS 端口"), L("独立 SOCKS5 入口"), Port("socksPort", L("SOCKS5 端口"))), Divider(),
             Setting(L("HTTP 端口"), L("独立 HTTP 代理入口"), Port("httpPort", L("HTTP 端口"))), Divider(),
             Setting(L("控制器监听"), L("选择监听网卡并填写端口"), Row(host, Port("controllerPort", L("控制器端口"), 112)), 510), Divider(),
-            Row(form.Flag("controllerPanel", L("使用内核面板")), form.Flag("allowLan", L("允许局域网访问代理端口"))),
-            Hint(L("仅在可信网络向其他设备开放代理和控制器。代理端口的局域网开关即时生效。"))));
-        network.MinWidth = 160;
+            ToggleRow("controllerPanel", L("使用内核面板")), Divider(),
+            ToggleRow("allowLan", L("允许局域网访问代理端口"), L("仅在可信网络向其他设备开放代理和控制器。代理端口的局域网开关即时生效。"))));
+        Body.Children.Add(FieldGroup(L("启用"), form.Flag("enabled", L("使用本地内核参数覆盖订阅"))));
         Body.Children.Add(FieldGroup(L("运行参数"),
             Fields(form.Pick("logLevel", L("日志级别"), ("silent", L("静默")), ("error", L("错误")), ("warning", L("警告")), ("info", L("信息")), ("debug", L("调试"))),
                 form.Pick("findProcessMode", L("匹配进程"), ("off", L("关闭")), ("strict", L("按需")), ("always", L("始终"))), network),
-            Hint(L("本组参数仅在启用本地覆盖后生效。出站网卡留空时自动选择。")),
-            Fields(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", L("TCP 并发连接")), form.Flag("unifiedDelay", L("统一延迟"))),
-            Row(form.Flag("storeSelected", L("记住策略组选择")), form.Flag("storeFakeIp", L("保留 Fake-IP 映射")))));
+            Hint(L("本组参数仅在启用本地覆盖后生效。出站网卡留空时自动选择。"))));
+        Body.Children.Add(FieldGroup(L("功能开关"),
+            Fields(form.Flag("ipv6", "IPv6"), form.Flag("tcpConcurrent", L("TCP 并发连接")), form.Flag("unifiedDelay", L("统一延迟")),
+                form.Flag("storeSelected", L("记住策略组选择")), form.Flag("storeFakeIp", L("保留 Fake-IP 映射")))));
         submit.HorizontalAlignment = HorizontalAlignment.Right;
         Body.Children.Add(submit);
         Body.Children.Add(Card(L("相关配置"), Row(SettingsForm.Inspect("core", L("内核")),
@@ -226,11 +284,11 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
     private static string SafePreview(string text) => string.Join("\n", text.Split('\n').Select(line =>
         line.Contains("://") && line.Contains('@') ? L("（已隐藏认证地址）") : line));
 
-    public CheckBox Flag(string key, string label)
+    public ToggleSwitch Flag(string key, string label, bool showCaption = true)
     {
-        var field = new CheckBox { Content = label, IsChecked = source.Bool(key), MinWidth = 0 };
-        Edits.Watch(() => field.IsChecked);
-        _read.Add(model => model[key] = field.IsChecked == true);
+        var field = SettingsLayout.Switch(label, source.Bool(key), showCaption);
+        Edits.Watch(() => field.IsOn);
+        _read.Add(model => model[key] = field.IsOn);
         return field;
     }
 
@@ -253,7 +311,7 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
     {
         var field = new NumberBox
         {
-            Header = label, Minimum = min, Maximum = max, Value = source.Int(key),
+            Header = label, Minimum = min, Maximum = max, Value = source.Int(key), FontSize = Ui.Scale(12),
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Width = 132
         };
         Edits.Watch(() => NumberInput(field));
@@ -292,8 +350,9 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
             return new TextBox { Header = label, IsReadOnly = true, Text = L("该列表包含认证信息，已隐藏。保存时将保留原值。") };
         var field = new TextBox
         {
-            Header = label, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            MinHeight = 76, MaxHeight = 160,
+            Header = Hint(label), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            MinHeight = 76, MaxHeight = 160, Height = Ui.Scale(94),
+            FontFamily = new FontFamily("Consolas"), FontSize = Ui.Scale(12),
             Text = string.Join(Environment.NewLine, initial)
         };
         Edits.Watch(() => field.Text.ReplaceLineEndings("\n"));

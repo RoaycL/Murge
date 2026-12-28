@@ -1,5 +1,8 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
@@ -24,6 +27,18 @@ internal sealed partial class ProvidersPage : NativePage
             TimeText.Length == 0 ? L("更新时间未知") : L("就绪");
         public string Label => Category(Kind);
 
+        // Keep credentials, query strings and subscription tokens out of the table.
+        public string PathLabel
+        {
+            get
+            {
+                if (!Uri.TryCreate(Config.Str("url", Data.Str("url")), UriKind.Absolute, out var url) ||
+                    url.Scheme is not ("http" or "https")) return "—";
+                // Even a filename such as <subscription-id>.yaml may identify the subscriber.
+                return url.Host;
+            }
+        }
+
         public async Task Update()
         {
             switch (Kind)
@@ -46,6 +61,8 @@ internal sealed partial class ProvidersPage : NativePage
         internal string Type = "all";
         internal bool Pending;
         internal bool Updating;
+        internal string Search = "";
+        internal int Page;
     }
 
     private readonly Filters filters = new();
@@ -104,14 +121,22 @@ internal sealed partial class ProvidersPage : NativePage
             if (entries.Any(e => e.Kind == "module") || filters.Type == "module") categories.Add("module");
             if (entries.Any(e => e.Kind == "script") || filters.Type == "script") categories.Add("script");
         }
-        var filter = new SelectorBar();
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(filter, L("资源类型"));
+        var tabs = Row();
+        AutomationProperties.SetName(tabs, L("资源类型"));
         foreach (var category in categories)
         {
             int total = category == "all" ? entries.Count : entries.Count(e => e.Kind == category);
-            filter.Items.Add(new SelectorBarItem { Text = $"{Category(category)}  {total}", Tag = category });
+            var tab = new ToggleButton
+            {
+                Content = $"{Category(category)}  {total}", Tag = category, IsChecked = category == filters.Type,
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(9, 3, 9, 3), MinWidth = 0, MinHeight = 26, FontSize = Ui.Scale(12)
+            };
+            tab.Resources["ToggleButtonBackgroundChecked"] = Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+            tab.Resources["ToggleButtonForegroundChecked"] = Application.Current.Resources["TextFillColorPrimaryBrush"];
+            tabs.Children.Add(tab);
         }
-        filter.SelectedItem = filter.Items.FirstOrDefault(i => (string)i.Tag == filters.Type) ?? filter.Items[0];
         var pending = new ToggleSwitch
         {
             OnContent = "", OffContent = "", Width = 40, MinWidth = 0, IsOn = filters.Pending,
@@ -120,6 +145,7 @@ internal sealed partial class ProvidersPage : NativePage
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pending, L("仅显示未就绪"));
         var list = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var root = Stack();
+        root.Spacing = 0;
         var controls = new ContentControl { Content = root, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var progress = Label("", true);
         progress.Visibility = Visibility.Collapsed;
@@ -161,74 +187,225 @@ internal sealed partial class ProvidersPage : NativePage
             }
         }
 
-        UIElement Detail(Entry item)
+        async Task Health(Entry item)
         {
-            var stack = Stack(Label(item.Name), Label(LF($"{item.Count}   ·   最近更新  {(item.TimeText.Length > 0 ? item.TimeText : "—")}"), true));
-            if (item.Error.Length > 0) stack.Children.Add(Label(item.Error));
-            var tools = new List<UIElement>();
-            if (item.Remote) tools.Add(ActionButton(L("更新"), () => Update(new[] { item })));
+            await Call("mihomo:health-check-proxy-provider", item.Name);
+            var data = (await Call("mihomo:get-proxy-providers")).Get("providers").Get(item.Name);
+            var rows = data.Get("proxies").Rows().Select(node =>
+            {
+                long delay = node.Get("history").Rows().LastOrDefault().Int("delay");
+                return $"{node.Str("name")}    {(delay > 0 ? LF($"{delay} 毫秒") : L("未测得"))}";
+            });
+            await View(owner, item.Name, string.Join("\n", rows));
+        }
+
+        Task Detail(Entry item)
+        {
+            var config = item.Config;
+            var description = LF($"{item.Count}   ·   最近更新  {(item.TimeText.Length > 0 ? item.TimeText : "—")}");
             if (item.Kind is "proxy" or "rule")
             {
-                stack.Children.Add(Label(LF($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  ") +
-                    (item.Config.Get("interval") is { ValueKind: JsonValueKind.Number } interval && interval.GetDouble() > 0
-                        ? LF($"{interval.GetDouble():g} 秒") : L("未指定")), true));
-                tools.Add(ActionButton(L("查看配置"), () =>
-                {
-                    var config = item.Config;
-                    string text = config.ValueKind != JsonValueKind.Object ? L("当前配置未单独声明该集合。")
-                        : JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
-                    return View(owner, item.Name, text);
-                }));
-                tools.Add(ActionButton(L("查看内容"), async () =>
-                {
-                    var result = await Call("profiles:get-provider-content", item.Kind, item.Name);
-                    await View(owner, $"{item.Name} · {result.Str("format")}", result.Str("content"));
-                }));
-                if (item.Kind == "proxy") tools.Add(ActionButton(L("健康检查"), async () =>
-                {
-                    await Call("mihomo:health-check-proxy-provider", item.Name);
-                    var data = (await Call("mihomo:get-proxy-providers")).Get("providers").Get(item.Name);
-                    var rows = data.Get("proxies").Rows().Select(node =>
-                    {
-                        long delay = node.Get("history").Rows().LastOrDefault().Int("delay");
-                        return $"{node.Str("name")}    {(delay > 0 ? LF($"{delay} 毫秒") : L("未测得"))}";
-                    });
-                    await View(owner, item.Name, string.Join("\n", rows));
-                }));
+                description += "\n" + LF($"来源  {item.Data.Str("vehicleType", "—")}    更新间隔  ") +
+                    (config.Get("interval") is { ValueKind: JsonValueKind.Number } interval && interval.GetDouble() > 0
+                        ? LF($"{interval.GetDouble():g} 秒") : L("未指定"));
+                description += "\n\n" + (config.ValueKind != JsonValueKind.Object ? L("当前配置未单独声明该集合。")
+                    : JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
             }
-            if (tools.Count > 0) stack.Children.Add(Row(tools.ToArray()));
-            return stack;
+            if (item.Error.Length > 0) description += "\n" + item.Error;
+            return View(owner, item.Name, description);
         }
-        var update = ActionButton(L("更新远程资源"), () => Update(Filtered()));
-        var scope = Label(L("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。"), true);
-        void Render()
+
+        var update = ActionButton(L("全部更新"), () => Update(Filtered()));
+        update.FontSize = Ui.Scale(12);
+        update.Padding = new Thickness(10, 2, 10, 2);
+        var scope = L("批量更新包含当前分类中符合勾选条件的全部远程资源，搜索仅筛选列表。");
+        ToolTipService.SetToolTip(update, scope);
+        AutomationProperties.SetHelpText(update, scope);
+        var search = new TextBox
         {
-            filters.Type = filter.SelectedItem?.Tag as string ?? "all";
+            PlaceholderText = L("搜索资源"), Text = filters.Search, IsSpellCheckEnabled = false,
+            Visibility = filters.Search.Length == 0 ? Visibility.Collapsed : Visibility.Visible
+        };
+        AutomationProperties.SetName(search, L("搜索资源"));
+        var find = IconButton(L("搜索资源"), "\uE721", () =>
+        {
+            if (search.Visibility == Visibility.Visible) { search.Text = ""; search.Visibility = Visibility.Collapsed; }
+            else { search.Visibility = Visibility.Visible; search.Focus(FocusState.Programmatic); }
+            return Task.CompletedTask;
+        });
+        var pendingLabel = Cell(L("仅显示未就绪"), true);
+        int waiting = entries.Count(entry => !entry.Ready);
+        if (waiting > 0) pendingLabel.Text += $"  {waiting}";
+        var actions = Row(find, pendingLabel, pending, update);
+        var toolbar = Dashboard.Line(tabs, actions, categories.Count > 3 ? 690 : 540);
+        var searchRow = Stack(toolbar, search);
+        searchRow.Padding = new Thickness(12, 9, 12, 9);
+        root.Children.Add(searchRow);
+        root.Children.Add(progress);
+        root.Children.Add(list);
+
+        const int pageSize = 48;
+        void Render(bool reset = true)
+        {
+            if (reset) filters.Page = 0;
             filters.Pending = pending.IsOn;
-            var rows = Filtered().ToArray();
-            int count = rows.Count(e => e.Remote);
+            var matching = Filtered().ToArray();
+            int count = matching.Count(e => e.Remote);
             update.Content = filters.Type == "all" && !filters.Pending ? L("全部更新") : LF($"更新所选范围（{count}）");
             update.IsEnabled = count > 0;
-            scope.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            var query = filters.Search.Trim();
+            var rows = query.Length == 0 ? matching : matching.Where(e =>
+                $"{e.Label} {e.Name} {e.Count} {e.State} {e.PathLabel}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+            int lastPage = Math.Max(0, (rows.Length - 1) / pageSize);
+            filters.Page = Math.Clamp(filters.Page, 0, lastPage);
+            var table = new StackPanel();
+            table.Children.Add(TableRow(true, Cell(L("类型"), true), Cell(L("名称"), true), Cell(L("最后更新"), true),
+                Cell(L("路径"), true), Cell(L("状态"), true), new Grid()));
             if (rows.Length == 0)
             {
                 var empty = Label(entries.Count == 0 && warnings.Count == 0 ? L("当前配置没有可显示的资源。") : L("没有符合条件的资源。"), true);
                 empty.TextAlignment = TextAlignment.Center;
-                empty.Margin = new Thickness(0, 14, 0, 14);
-                list.Content = Stack(Dashboard.Columns(Label(L("类型"), true), Label(L("名称"), true), Label(L("最后更新"), true),
-                    Label(L("数量"), true), Label(L("状态"), true)), empty);
+                empty.FontSize = Ui.Scale(12);
+                empty.Margin = new Thickness(14, 26, 14, 26);
+                table.Children.Add(empty);
             }
-            else list.Content = Browse(rows, L("搜索资源"),
-                e => $"{e.Label}    {e.Name}    ·    {e.State}    {e.Count}", Detail);
+            foreach (var entry in rows.Skip(pageSize * filters.Page).Take(pageSize))
+            {
+                var name = Dashboard.Quiet(entry.Name, () => Detail(entry));
+                var caption = Cell(entry.Name);
+                caption.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                var total = Cell(entry.Count, true);
+                total.FontSize = Ui.Scale(10);
+                var title = Dashboard.Line(caption, total);
+                total.MaxWidth = Ui.Scale(72);
+                title.ColumnSpacing = 6;
+                name.Content = title;
+                name.Padding = new Thickness(0);
+                name.HorizontalAlignment = name.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                name.MinWidth = 0;
+                name.MinHeight = 26;
+                string hint = $"{entry.Name}  {entry.Count}  {entry.PathLabel}";
+                AutomationProperties.SetName(name, hint);
+                ToolTipService.SetToolTip(name, hint);
+                var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                if (entry.Kind == "proxy")
+                    tools.Children.Add(IconButton(L("健康检查"), "\uE9D9", () => Health(entry), entry.Name));
+                if (entry.Kind is "proxy" or "rule")
+                    tools.Children.Add(IconButton(L("查看内容"), "\uE7B3", async () =>
+                    {
+                        var result = await Call("profiles:get-provider-content", entry.Kind, entry.Name);
+                        await View(owner, $"{entry.Name} · {result.Str("format")}", result.Str("content"));
+                    }, entry.Name));
+                if (entry.Remote)
+                    tools.Children.Add(IconButton(L("更新"), "\uE72C", () => Update(new[] { entry }), entry.Name));
+                var status = Cell(entry.State, true);
+                var color = entry.Error.Length > 0 ? "SystemFillColorCriticalBrush" :
+                    entry.Ready ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush";
+                var dot = new Border
+                {
+                    Width = 6, Height = 6, CornerRadius = new CornerRadius(3),
+                    Background = (Brush)Application.Current.Resources[color]
+                };
+                var state = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { dot, status } };
+                ToolTipService.SetToolTip(state, entry.Error.Length > 0 ? entry.Error : entry.State);
+                var row = TableRow(false, Cell(entry.Label, true), name, Cell(entry.TimeText.Length > 0 ? entry.TimeText : "—", true),
+                    Cell(entry.PathLabel, true), state, tools);
+                if (table.Children.Count % 2 == 0) row.Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+                table.Children.Add(row);
+            }
+            if (lastPage > 0)
+            {
+                Button PageButton(string text, int index)
+                {
+                    var button = ActionButton(text, () =>
+                    {
+                        filters.Page = index;
+                        Render(false);
+                        toolbar.StartBringIntoView();
+                        return Task.CompletedTask;
+                    });
+                    button.IsEnabled = index >= 0 && index <= lastPage;
+                    return button;
+                }
+                var pages = Row(PageButton(L("上一页"), filters.Page - 1), Cell($"{filters.Page + 1} / {lastPage + 1}"),
+                    PageButton(L("下一页"), filters.Page + 1));
+                pages.HorizontalAlignment = HorizontalAlignment.Center;
+                pages.Margin = new Thickness(0, 8, 0, 8);
+                table.Children.Add(pages);
+            }
+            list.Content = table;
         }
-        filter.SelectionChanged += (_, _) => Render();
+        foreach (var tab in tabs.Children.OfType<ToggleButton>())
+            tab.Click += (_, _) =>
+            {
+                foreach (var other in tabs.Children.OfType<ToggleButton>()) other.IsChecked = other == tab;
+                filters.Type = (string)tab.Tag;
+                Render();
+            };
         pending.Toggled += (_, _) => Render();
-        Render();
-        root.Children.Add(Dashboard.Line(filter, Row(Label(L("仅显示未就绪"), true), pending, update),
-            stackBelow: categories.Count > 3 ? 850 : 620));
-        root.Children.Add(scope);
-        root.Children.Add(progress);
-        root.Children.Add(list);
-        return Card(remoteOnly ? "" : L("内核集合"), controls);
+        search.TextChanged += (_, _) =>
+        {
+            if (filters.Search == search.Text) return;
+            filters.Search = search.Text;
+            Render();
+        };
+        Render(false);
+        var card = Card(remoteOnly ? "" : L("内核集合"), controls);
+        if (remoteOnly) card.Padding = new Thickness(0, 0, 0, 6);
+        return card;
+    }
+
+    private static Button IconButton(string title, string glyph, Func<Task> action, string item = "")
+    {
+        var button = Dashboard.Quiet(title, action, glyph);
+        button.Width = button.Height = 27;
+        button.MinWidth = button.MinHeight = 0;
+        button.Padding = new Thickness(0);
+        if (button.Content is FontIcon icon) icon.FontSize = 15;
+        if (item.Length > 0) AutomationProperties.SetName(button, $"{title} · {item}");
+        return button;
+    }
+
+    private static TextBlock Cell(string text, bool muted = false)
+    {
+        var label = Label(text, muted);
+        label.IsTextSelectionEnabled = false;
+        label.FontSize = Ui.Scale(muted ? 11 : 12);
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(label, text);
+        return label;
+    }
+
+    private static Grid TableRow(bool heading, params FrameworkElement[] cells)
+    {
+        var row = new Grid
+        {
+            Padding = new Thickness(14, 0, 14, 0), ColumnSpacing = 10, MinHeight = heading ? 30 : 40,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        };
+        foreach (var cell in cells)
+        {
+            Grid.SetColumn(cell, row.Children.Count);
+            cell.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(cell);
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+        }
+        void Arrange(double width)
+        {
+            bool compact = width < Ui.Scale(670);
+            row.ColumnDefinitions[0].Width = new GridLength(Ui.Scale(62));
+            bool narrow = width < Ui.Scale(530);
+            row.ColumnDefinitions[2].Width = new GridLength(narrow ? 0 : Ui.Scale(105));
+            cells[2].Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            row.ColumnDefinitions[3].Width = compact ? new GridLength(0) : new GridLength(1.35, GridUnitType.Star);
+            cells[3].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            row.ColumnDefinitions[4].Width = new GridLength(Ui.Scale(83));
+            row.ColumnDefinitions[5].Width = new GridLength(81);
+        }
+        Arrange(820);
+        row.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        return row;
     }
 }

@@ -8,6 +8,9 @@ namespace Client.Views;
 
 internal sealed partial class RewritePage : MitmStatusPage
 {
+    private PasswordBox? _address;
+    private string _query = "";
+
     protected override void Display(JsonElement state)
     {
         var settings = state.Get("settings");
@@ -17,8 +20,7 @@ internal sealed partial class RewritePage : MitmStatusPage
         var original = settings.Str("localModule");
         HeaderSwitch(enabled, L("重写"), enabled ? L("关闭重写并保留已有模块设置。") :
             L("启用已保存的重写配置。请确认规则和模块来自可信来源。"), "mitm:set-rewrite-enabled");
-        if (!enabled) Body.Children.Add(Note(L("重写已关闭，已保存的配置仍可查看和编辑。")));
-        else if (!state.Bool("active"))
+        if (enabled && !state.Bool("active"))
         {
             var reason = state.Str("inactiveReason");
             var hint = Note(L("HTTPS 重写需要先开启解密。") + (reason.Length > 0 ? $"（{reason}）" : ""));
@@ -45,35 +47,44 @@ internal sealed partial class RewritePage : MitmStatusPage
             edit.MinHeight = 24;
             edit.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
             var copy = Note(description);
-            copy.MinHeight = Ui.Scale(36);
             copy.VerticalAlignment = VerticalAlignment.Top;
-            return Card("", heading, copy, Dashboard.Line(details, edit, stackBelow: 270));
+            copy.MinHeight = Ui.Scale(42);
+            var footer = Dashboard.Line(details, edit, stackBelow: 248);
+            var grid = new Grid { RowSpacing = 7 };
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition());
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(copy, 1);
+            Grid.SetRow(footer, 2);
+            grid.Children.Add(heading);
+            grid.Children.Add(copy);
+            grid.Children.Add(footer);
+            return new Border
+            {
+                Style = StyleFor("PanelCard"), MinHeight = 132, Padding = new Thickness(16, 14, 16, 12), Child = grid
+            };
         }
         var categories = Stack(
-            Dashboard.Pair(Category(L("URL 重定向"), L("查看请求地址的重定向、改写和拒绝规则。"), "urlRewrites", "URL Rewrite"),
-                Category(L("Header 重写"), L("查看请求头和响应头的修改规则。"), "headerRewrites", "Header Rewrite")),
-            Dashboard.Pair(Category("Mock", L("查看本地映射和模拟响应。"), "mapLocals", "Map Local"),
-                Category(L("Body 重写"), L("查看请求正文和响应正文的替换规则。"), "bodyRewrites", "Body Rewrite")),
-            Dashboard.Pair(Category(L("脚本"), L("查看处理请求与响应的 JavaScript 脚本。"), "scripts", "Script"),
-                Category(L("分流规则"), L("查看随模块生效的分流规则。此类规则无需解密。"), "rules", "Rule")));
+            Dashboard.Pair(Category(L("URL 重定向"), L("重定向 HTTP 请求。此功能也称为 Map Remote。可以用跳转、直接改写和拒绝 3 种方法重写请求的 URL。"), "urlRewrites", "URL Rewrite"),
+                Category(L("Header 重写"), L("可以修改发送到服务器的 HTTP Header，以及修改返回响应的 Header。"), "headerRewrites", "Header Rewrite"), 580),
+            Dashboard.Pair(Category("Mock", L("您可以模拟 API 服务器并返回静态响应。此功能也可称为 Map Local 或 API Mocking。"), "mapLocals", "Map Local"),
+                Category(L("Body 重写"), L("可以重写 HTTP 请求或响应的 Body，用正则表达式或 jq 替换原始内容。"), "bodyRewrites", "Body Rewrite"), 580),
+            Dashboard.Pair(Category(L("脚本"), L("使用 JavaScript 脚本处理 HTTP 请求与响应，兼容 Surge、Loon 和 Quantumult X 的脚本。"), "scripts", "Script"),
+                Category(L("分流规则"), L("随模块一起生效的分流规则，只能使用 DIRECT 或 REJECT 策略，不需要解密。"), "rules", "Rule"), 580));
         categories.Spacing = 12;
-        Body.Children.Add(categories);
-        Body.Children.Add(Row(Note(L("计数包含模块中的规则。")),
-            Link(L("查看配置规则"), () => ShowRules(rules)), Link(L("编辑全部本地规则…"), () => EditLocal(original))));
-
-        var modules = state.Get("modules").Rows().ToArray();
-        var moduleList = Stack(
-            Dashboard.Line(Note(L("只添加你信任的模块。")), Row(
-                Link(L("管理外部资源"), () => { Navigate("resources"); return Task.CompletedTask; }),
-                ActionButton(L("添加模块"), AddModule, true)), stackBelow: 450),
-            Browse(modules, L("搜索模块"), m => LF($"{m.Str("name")}  ·  {(m.Bool("enabled") ? L("已启用") : L("已停用"))}  ·  {m.Int("ruleCount")} 条规则"),
-                ShowModule, L("暂无已保存的模块。")));
-
-        var storedKeys = summary.Int("scriptStoreKeys");
-        if (storedKeys > 0)
-            moduleList.Children.Add(Row(Note(LF($"本地存储中有 {storedKeys} 项脚本数据。")),
-                Manage(L("清空脚本数据"), L("将删除所有脚本保存在本机的数据，无法撤销。"), "mitm:clear-script-store")));
-        Body.Children.Add(Card(LF($"模块（{modules.Length}）"), moduleList));
+        if (!enabled && !Ui.Window.ContrastEnabled) categories.Opacity = 0.55;
+        var countHint = Note(enabled ? L("计数包含模块中的规则。") : L("重写已关闭，已保存的配置仍可查看和编辑。"));
+        var note = Row(countHint, Link(L("查看配置规则"), () => ShowRules(rules)),
+            Link(L("编辑全部本地规则…"), () => EditLocal(original)));
+        note.Margin = new Thickness(14, 0, 0, 0);
+        var column = Stack(categories, note);
+        var modules = ModuleList(state.Get("modules").Rows().ToArray(), summary.Int("scriptStoreKeys"));
+        var layout = Dashboard.Pair(column, modules, 1180);
+        layout.ColumnSpacing = 28;
+        layout.ColumnDefinitions[0].Width = new GridLength(1.2, GridUnitType.Star);
+        layout.Margin = new Thickness(0, 12, 0, 0);
+        layout.SizeChanged += (_, args) => layout.RowSpacing = args.NewSize.Width < 1180 ? 30 : 0;
+        Body.Children.Add(layout);
     }
 
     private Task ShowRules(JsonElement rules, string? category = null)
@@ -113,31 +124,99 @@ internal sealed partial class RewritePage : MitmStatusPage
         }, Label(L("保存会应用到当前配置。请先检查规则及脚本来源。"), true), editor);
     }
 
-    private async Task AddModule()
+    private StackPanel ModuleList(JsonElement[] modules, long storedKeys)
     {
-        var url = new PasswordBox { Header = L("模块订阅地址"), PlaceholderText = "https://" };
-        await Edit(this, L("添加模块"), L("添加"), async () =>
+        var address = new PasswordBox { PlaceholderText = L("模块订阅地址"), MinWidth = 0, FontSize = Ui.Scale(12) };
+        AutomationProperties.SetName(address, L("模块订阅地址"));
+        Track().Watch(() => address.Password.Length != 0);
+        // An unrelated module operation also refreshes the page. Preserve a pending URL in that case.
+        if (Applying && _address != null) address.Password = _address.Password;
+        _address = address;
+        var add = ActionButton(L("添加"), async () =>
         {
-            if (!Uri.TryCreate(url.Password.Trim(), UriKind.Absolute, out var address) || address.Scheme != "https")
+            var text = address.Password.Trim();
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme != "https")
                 throw new ArgumentException(L("请填写完整的 HTTPS 地址。"));
-            await Apply("mitm:add-module", url.Password.Trim());
-        }, url, Label(L("模块可能包含脚本并影响请求处理。只添加你信任的模块。"), true));
+            if (!await Confirm(L("添加模块"), L("模块可能包含脚本并影响请求处理。只添加你信任的模块。"))) return;
+            address.IsEnabled = false;
+            try
+            {
+                await Apply("mitm:add-module", text);
+                if (_address != null) _address.Password = "";
+            }
+            finally { address.IsEnabled = true; }
+        }, true);
+        add.IsEnabled = address.Password.Length > 0;
+        address.PasswordChanged += (_, _) => add.IsEnabled = address.Password.Length > 0;
+        var search = new TextBox { Text = _query, PlaceholderText = L("搜索模块"), IsSpellCheckEnabled = false };
+        AutomationProperties.SetName(search, L("搜索模块"));
+        search.Visibility = _query.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var find = Dashboard.Quiet(L("搜索模块"), () =>
+        {
+            if (search.Visibility == Visibility.Visible) { search.Text = ""; search.Visibility = Visibility.Collapsed; }
+            else { search.Visibility = Visibility.Visible; search.Focus(FocusState.Programmatic); }
+            return Task.CompletedTask;
+        }, "\uE721");
+        var rows = new StackPanel();
+        void Filter()
+        {
+            _query = search.Text;
+            rows.Children.Clear();
+            foreach (var module in modules)
+                if ($"{module.Str("name")} {module.Str("description")} {(module.Bool("enabled") ? L("已启用") : L("已停用"))} {module.Int("ruleCount")}"
+                    .Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase))
+                    rows.Children.Add(ShowModule(module));
+            if (rows.Children.Count == 0) rows.Children.Add(Note(modules.Length == 0 ? L("暂无已保存的模块。") : L("没有匹配的项目")));
+        }
+        search.TextChanged += (_, _) => Filter();
+        Filter();
+        var panel = Stack(Dashboard.Line(address, add), search, rows);
+        if (storedKeys > 0)
+            panel.Children.Add(Dashboard.Line(Note(LF($"本地存储中有 {storedKeys} 项脚本数据。")),
+                Manage(L("清空脚本数据"), L("将删除所有脚本保存在本机的数据，无法撤销。"), "mitm:clear-script-store"), 350));
+        var tools = Row(Link(L("管理外部资源"), () => { Navigate("resources"); return Task.CompletedTask; }), find);
+        return Stack(Dashboard.Line(Dashboard.Heading(LF($"模块（{modules.Length}）"), true), tools), Card("", panel));
     }
 
-    private UIElement ShowModule(JsonElement module)
+    private Border ShowModule(JsonElement module)
     {
         var id = module.Str("id");
         var name = module.Str("name", L("未命名模块"));
         var active = module.Bool("enabled");
-        var actions = Row(Manage(active ? L("停用") : L("启用"), LF($"{(active ? L("停用") : L("启用"))}「{name}」并更新配置？"), "mitm:set-module-enabled", id, !active));
+        var toggle = Switch(active, name, LF($"{(active ? L("停用") : L("启用"))}「{name}」并更新配置？"),
+            () => Apply("mitm:set-module-enabled", id, !active));
+        var actions = Row();
+        if (module.Str("content").Length > 0)
+            actions.Children.Add(Dashboard.Quiet(L("查看内容"), () => View(this, L("模块内容"), module.Str("content")), "\uE7B3"));
         if (module.Get("arguments").Rows().Any()) actions.Children.Add(ActionButton(L("参数"), () => EditOptions(module)));
-        if (module.Str("content").Length > 0) actions.Children.Add(ActionButton(L("查看内容"), () => View(this, L("模块内容"), module.Str("content"))));
         if (module.Str("url").Length > 0) actions.Children.Add(Manage(L("更新"), LF($"下载并更新「{name}」？"), "mitm:update-module", id));
-        actions.Children.Add(Manage(L("移除"), LF($"将永久移除「{name}」及其本地配置。"), "mitm:remove-module", id));
-        var panel = Stack(Label(LF($"{name}    更新于 {Time(module.Int("updatedAt"))}"), true), actions);
-        foreach (var message in Strings(module.Get("warnings")).Prepend(module.Str("error")).Prepend(module.Str("description")))
-            if (message.Length > 0) panel.Children.Add(Label(message));
-        return panel;
+        var remove = Manage(L("移除"), LF($"将永久移除「{name}」及其本地配置。"), "mitm:remove-module", id);
+        remove.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+        actions.Children.Add(remove);
+        foreach (var button in actions.Children.OfType<Button>())
+        {
+            button.MinHeight = 26;
+            button.Padding = new Thickness(8, 2, 8, 2);
+            button.FontSize = Ui.Scale(12);
+            AutomationProperties.SetName(button, $"{(button.Content is string text ? text : L("查看内容"))} · {name}");
+        }
+        actions.Children.Add(toggle);
+        var heading = Dashboard.Heading(name);
+        heading.FontSize = Ui.Scale(13);
+        var info = Stack(heading);
+        info.Spacing = 3;
+        if (module.Str("description").Length > 0) info.Children.Add(Note(module.Str("description")));
+        var updated = module.Int("updatedAt") > 0 ? Time(module.Int("updatedAt")) : "—";
+        info.Children.Add(Note(LF($"{module.Int("ruleCount")} 条规则") + "  ·  " + LF($"更新于 {updated}")));
+        if (module.Str("error").Length > 0) info.Children.Add(Label(module.Str("error")));
+        var warnings = Strings(module.Get("warnings"));
+        if (warnings.Length > 0) info.Children.Add(Link(LF($"{warnings.Length} 条未生效的内容"),
+            () => View(this, name, string.Join("\n", warnings))));
+        return new Border
+        {
+            Child = Dashboard.Line(info, actions, 515), Padding = new Thickness(0, 10, 0, 10),
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        };
     }
 
     private async Task EditOptions(JsonElement module)

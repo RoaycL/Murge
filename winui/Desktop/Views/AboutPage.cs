@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
@@ -10,7 +11,9 @@ internal sealed partial class AboutPage : NativePage
 {
     private readonly TextBlock status = Caption("");
     private readonly TextBlock notes = Label("", true);
-    private readonly Button check, download, install, beta;
+    private readonly Button check, download, install;
+    private readonly ToggleSwitch beta = new() { MinWidth = 0, Width = 40, OnContent = "", OffContent = "" };
+    private readonly Grid channel;
     private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private bool includeBeta, busy;
     private int generation;
@@ -27,8 +30,18 @@ internal sealed partial class AboutPage : NativePage
             if (await Confirm(L("重启并安装"), L("应用将退出并安装已验证的更新，安装完成后重新启动。请先保存工作。")))
                 await Update("updates:install");
         }, true);
-        beta = ActionButton(L("包括 Beta 版本"), () => Update("app-settings:set"));
-        actions.Content = Row(beta, check, download, install);
+        actions.Content = Row(check, download, install);
+        AutomationProperties.SetName(beta, L("包括 Beta 版本"));
+        beta.Toggled += async (_, _) =>
+        {
+            if (beta.IsOn == includeBeta || !beta.IsLoaded || busy) return;
+            try { await Update("app-settings:set"); }
+            catch (Exception error) { Ui.Window.Report(error, L("更新通道未保存，请刷新并重试。")); }
+            finally { beta.IsOn = includeBeta; }
+        };
+        channel = Dashboard.Line(Description(L("包括 Beta 版本"),
+            L("Beta 版本会更早提供新功能，但可能不够稳定。关闭后会等待下一个更高的正式版。")), beta);
+        channel.Visibility = Visibility.Collapsed;
         status.Text = L("正在读取更新状态…");
         notes.Visibility = Visibility.Collapsed;
     }
@@ -38,6 +51,13 @@ internal sealed partial class AboutPage : NativePage
         Text = text, TextWrapping = TextWrapping.Wrap, Style = StyleFor("ColumnLabel"),
         FontSize = Ui.Scale(11), IsTextSelectionEnabled = true
     };
+
+    private static StackPanel Description(string title, string hint)
+    {
+        var label = Dashboard.Heading(title);
+        label.FontSize = Ui.Scale(13);
+        return new StackPanel { Spacing = 4, Children = { label, Caption(hint) } };
+    }
 
     // Same 64-unit mark as BrandMark.vue, drawn at native DPI.
     private static Viewbox BrandMark()
@@ -78,35 +98,33 @@ internal sealed partial class AboutPage : NativePage
             var platform = info.Str("platform") == "win32" ? "Windows" : info.Str("platform");
             var name = Dashboard.Heading(brand.Str("productName"));
             name.FontSize = Ui.Scale(20);
-            var identity = Card("", new StackPanel { Spacing = 4, Children =
-            {
-                Row(BrandMark(), name), Caption(LF($"版本 {info.Str("version")} · {platform} / {info.Str("arch")}"))
-            }});
-            identity.Padding = new Thickness(18, 20, 18, 24);
+            Body.Spacing = 23;
+            var identity = Card("", Row(BrandMark(), name),
+                Caption(LF($"版本 {info.Str("version")} · {platform} / {info.Str("arch")}")));
+            if (brand.Str("description") is { Length: > 0 } description)
+                ((StackPanel)identity.Child).Children.Add(Caption(description));
+            identity.Padding = new Thickness(18);
             Body.Children.Add(identity);
 
-            var updates = new StackPanel { Spacing = 6, Children =
-            {
-                Dashboard.Heading(L("检查并安装更新")),
-                Caption(L("发现新版本后将自动下载并校验签名。可立即重启安装，也可在退出应用时安装。")), status
-            }};
-            Body.Children.Add(Card(L("更新"), Dashboard.Line(updates, actions, stackBelow: 560), notes));
+            var updates = Description(L("检查并安装更新"),
+                L("发现新版本后将自动下载并校验签名。可立即重启安装，也可在退出应用时安装。"));
+            Body.Children.Add(Card(L("更新"), Dashboard.Line(updates, actions, stackBelow: 410), channel, status, notes));
 
-            var links = Row();
-            if (Uri.TryCreate(brand.Str("supportUrl"), UriKind.Absolute, out var support) && support.Scheme == "https")
-                links.Children.Add(new HyperlinkButton { Content = L("反馈问题"), NavigateUri = support });
-            if (Uri.TryCreate(brand.Str("repositoryUrl"), UriKind.Absolute, out var repo) && repo.Scheme == "https")
+            var links = new StackPanel { Spacing = 13 };
+            void Link(string label, string url)
             {
-                var open = new HyperlinkButton { Content = L("打开"), NavigateUri = repo };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, L("打开源代码仓库"));
-                links.Children.Add(open);
-                var project = new StackPanel { Spacing = 4, Children = { Dashboard.Heading(L("源代码仓库")), Caption(repo.AbsoluteUri) } };
-                Body.Children.Add(Card(L("支持"), Dashboard.Line(project, links, stackBelow: 420)));
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https") return;
+                if (links.Children.Count > 0) links.Children.Add(SettingsLayout.Divider());
+                var open = new HyperlinkButton { Content = L("打开"), NavigateUri = uri, FontSize = Ui.Scale(12) };
+                AutomationProperties.SetName(open, $"{L("打开")} · {label}");
+                links.Children.Add(Dashboard.Line(Description(label, uri.AbsoluteUri), open));
             }
-            else if (links.Children.Count > 0) Body.Children.Add(Card(L("支持"), links));
+            Link(L("源代码仓库"), brand.Str("repositoryUrl"));
+            Link(L("问题与支持"), brand.Str("supportUrl"));
+            if (links.Children.Count > 0) Body.Children.Add(Card(L("支持"), links));
             Body.Children.Add(Card(L("诊断"), Caption(L("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。")),
                 Row(ActionButton(L("导出诊断报告"), LogsPage.ExportDiagnostics, true),
-                    ActionButton(L("打开日志目录"), () => Call("logs:open-folder")))));
+                    Dashboard.Quiet(L("打开日志目录"), () => Call("logs:open-folder")))));
             Body.Children.Add(Caption(brand.Str("copyright")));
         }
         var settings = await Call("app-settings:get");
@@ -122,7 +140,7 @@ internal sealed partial class AboutPage : NativePage
         if (busy) return;
         generation++;
         busy = true;
-        actions.IsEnabled = false;
+        actions.IsEnabled = beta.IsEnabled = false;
         status.Text = channel switch
         {
             "app-settings:set" => L("正在保存更新通道…"),
@@ -151,7 +169,7 @@ internal sealed partial class AboutPage : NativePage
         finally
         {
             busy = false;
-            actions.IsEnabled = phase is not ("checking" or "downloading");
+            actions.IsEnabled = beta.IsEnabled = phase is not ("checking" or "downloading");
         }
         if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
     }
@@ -160,7 +178,7 @@ internal sealed partial class AboutPage : NativePage
     {
         phase = state.Str("phase");
         actions.Visibility = Visibility.Visible;
-        actions.IsEnabled = phase is not ("checking" or "downloading");
+        actions.IsEnabled = beta.IsEnabled = phase is not ("checking" or "downloading");
         var version = state.Str("availableVersion");
         status.Text = phase switch
         {
@@ -179,7 +197,7 @@ internal sealed partial class AboutPage : NativePage
             ? Visibility.Collapsed : Visibility.Visible;
         install.Visibility = state.Bool("canInstall") ? Visibility.Visible : Visibility.Collapsed;
         download.Visibility = phase == "available" ? Visibility.Visible : Visibility.Collapsed;
-        beta.Visibility = state.Bool("channelsSupported") ? Visibility.Visible : Visibility.Collapsed;
-        beta.Content = includeBeta ? L("切回稳定版") : L("包括 Beta 版本");
+        channel.Visibility = state.Bool("channelsSupported") ? Visibility.Visible : Visibility.Collapsed;
+        beta.IsOn = includeBeta;
     }
 }

@@ -16,8 +16,9 @@
                 <Thickness x:Key="NavigationViewPaneContentGridMargin">-1,0,-1,10</Thickness>
                 <Thickness x:Key="NavigationViewItemInnerHeaderMargin">11,0</Thickness>
                 <x:Double x:Key="NavigationViewItemOnLeftIconBoxHeight">18</x:Double>
-                <Thickness x:Key="NavigationViewItemButtonMargin">4,1</Thickness>
-                <x:Double x:Key="NavigationViewItemOnLeftMinHeight">36</x:Double>
+                <Thickness x:Key="NavigationViewItemButtonMargin">4,0</Thickness>
+                <Thickness x:Key="NavigationViewItemContentPresenterMargin">0,-1,8,-1</Thickness>
+                <x:Double x:Key="NavigationViewItemOnLeftMinHeight">38</x:Double>
             </NavigationView.Resources>
             <NavigationView.PaneHeader>
                 <Grid x:Name="PaneSpace" Height="52" />
@@ -44,7 +45,6 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Grid HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
@@ -53,15 +53,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="Heading" Style="{ThemeResource TitleTextBlockStyle}"
                                        TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
-                                       FontSize="28" FontWeight="Bold" CharacterSpacing="-22" VerticalAlignment="Center"/>
+                                       FontSize="28" FontWeight="Bold" CharacterSpacing="-25" LineHeight="34" VerticalAlignment="Center"/>
                             <Border x:Name="TitleSwitch" Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed" />
                         </Grid>
                         <Border x:Name="HeaderAccessory" Grid.Column="2" VerticalAlignment="Center" />
                         <ProgressRing Grid.Column="1" Width="18" Height="18" x:Name="Progress" IsActive="False"/>
-                        <Button x:Name="Reload" Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Click="ReloadClicked">
-                            <BitmapIcon UriSource="ms-appx:///Assets/Icons/RotateCw.png" Width="16" Height="16"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        </Button>
                     </Grid>
                     <ScrollViewer x:Name="Messages" Grid.Row="1" MaxHeight="140" HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto" IsTabStop="False" Visibility="Collapsed">

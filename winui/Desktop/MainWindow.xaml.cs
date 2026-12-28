@@ -32,6 +32,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     {
         Smoke.Record("Loading MainWindow.xaml");
         InitializeComponent();
+        Reload.Click += ReloadClicked;
+        Heading.ContextFlyout = new MenuFlyout { Items = { Reload } };
         Ui.Window = this;
         ApplyLanguage(Smoke.Enabled ? "zh-CN" : "system");
         InitializeAppearance();
@@ -201,7 +203,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Surface.Language = LanguageTag;
         AutomationProperties.SetName(Back, L("返回"));
         ToolTipService.SetToolTip(Back, L("返回 (Alt+←)"));
-        AutomationProperties.SetName(Reload, L("刷新当前页面"));
+        Reload.Text = L("刷新当前页面");
     }
 
     internal async Task ChangeLanguageAsync(string preference)
@@ -233,7 +235,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         foreach (var group in entries.Where(i => i.Visible).GroupBy(i => i.Group))
         {
-            if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = L(group.Key) });
+            if (group.Key != "客户端") Navigation.MenuItems.Add(new NavigationViewItemHeader { Content = L(group.Key), Style = Ui.StyleFor("SidebarSection") });
             foreach (var entry in group) Navigation.MenuItems.Add(Make(entry.Id));
         }
         Navigation.FooterMenuItems.Add(new NavigationViewItemSeparator());
@@ -353,14 +355,34 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Back.Visibility = _history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ArrangeNavigation();
         Problem.IsOpen = ActionProblem.IsOpen = false;
-        SetHeaderAccessory(null);
+        if (id is "overrides" or "network" or "kernel-settings" or "dns-sniffer")
+        {
+            var icon = AppIcons.Create(route.Icon, 22);
+            icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["UploadBrush"];
+            icon.Margin = new Thickness(0, 16, 3, 0);
+            SetHeaderAccessory(icon);
+        }
+        else SetHeaderAccessory(null);
         UpdateRefreshHint("");
         bool framed = ContentPanel.Visibility == Visibility.Visible;
-        PageHeader.Margin = new Thickness(0, framed ? 6 : 0, id == "rules" ? 0 : 12, id switch
+        PageHeader.Margin = new Thickness(0, framed ? 8 : 0, id == "rules" ? 0 : 12, id switch
         {
-            "activity" => 12, "more" => 24, "profiles" => 31, _ => 18
+            "activity" or "policies" => 12, "more" => 24, "profiles" => 34,
+            "mitm" => 8, "logs" or "substore" => 2,
+            "overrides" or "resources" or "network" or "kernel-settings" or "dns-sniffer" => 3, _ => 18
         });
+        // The original title travels with its document. Keep virtualized tables bounded.
+        if (PageHeader.Parent is Panel parent) parent.Children.Remove(PageHeader);
         Host.Children.Clear();
+        var scroll = page.Content as ScrollViewer;
+        if (page is PoliciesPage && page.Content is Grid root)
+            scroll = root.Children.OfType<ScrollViewer>().FirstOrDefault();
+        if (scroll?.Content is UIElement document)
+        {
+            scroll.Content = null;
+            scroll.Content = new StackPanel { Children = { PageHeader, document } };
+        }
+        else PageLayout.Children.Insert(0, PageHeader);
         Host.Children.Add(page);
         return (IRefreshPage)page;
     }
@@ -378,6 +400,8 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         catch (Exception error) { Report(error); }
     }
+
+    private readonly MenuFlyoutItem Reload = new() { KeyboardAcceleratorTextOverride = "F5" };
 
     private async void ReloadClicked(object sender, RoutedEventArgs args)
     {
@@ -426,13 +450,19 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
     }
 
-    internal void SetHeaderAccessory(FrameworkElement? element, bool keepRefresh = false)
+    internal void SetHeaderAccessory(FrameworkElement? element)
     {
         bool nextToTitle = element is ToggleSwitch;
         TitleSwitch.Child = nextToTitle ? element : null;
         TitleSwitch.Visibility = nextToTitle ? Visibility.Visible : Visibility.Collapsed;
         HeaderAccessory.Child = nextToTitle ? null : element;
-        Reload.Visibility = element == null || keepRefresh ? Visibility.Visible : Visibility.Collapsed;
+        if (element is ToggleSwitch toggle)
+        {
+            toggle.Width = 37;
+            toggle.Margin = new Thickness(8, 0, 8, 0);
+            toggle.RenderTransformOrigin = new(0.5, 0.5);
+            toggle.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = 52d / 37, ScaleY = 1.4 };
+        }
     }
 
     private void ShowLastUpdate() => UpdateRefreshHint(LF($"更新于 {DateTime.Now:HH:mm:ss}"));

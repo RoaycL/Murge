@@ -51,6 +51,7 @@ internal sealed record Route(string Id, string TitleKey, string Icon, Func<Page>
         new("about", "关于", "Info", () => new AboutPage()),
         new("dns", "DNS 查询", "Search", () => new DnsPage()),
         new("providers", "资源提供方", "Layers", () => new ProvidersPage()),
+        new("profile-proxy", "代理设置", "Route", () => new ProfileProxyPage()),
         new("local-rules", "本地规则", "ListTree", () => new LocalRulesPage()),
         new("local-nodes", "本地节点与策略组", "Route", () => new LocalNodesPage()),
         new("sidebar", "侧边栏布局", "PanelLeft", () => new SidebarPage())
@@ -64,15 +65,16 @@ internal sealed partial class MorePage : NativePage
 {
     private static string Hint(string id) => id switch
     {
-        "general" => L("启动、窗口、代理守护与备份"),
-        "appearance" => L("主题、字体、动态效果与侧边栏布局"),
+        "general" => L("启动、窗口、代理守护与延迟测试"),
+        "appearance" => L("主题、对比度、动态效果与侧边栏布局"),
         "network" => L("TUN、系统代理例外与局域网网关"),
         "dns-sniffer" => L("解析模式、服务器与域名嗅探"),
         "kernel-settings" => L("端口、控制器与内核版本"),
-        "logs" => L("筛选运行日志，导出诊断报告"),
+        "logs" => L("筛选并导出运行日志"),
         "about" => L("应用版本、更新与诊断信息"),
         "dns" => L("测试域名解析，管理 DNS 缓存"),
         "providers" => L("查看和更新代理集合与规则集合"),
+        "profile-proxy" => L("模式与端口"),
         "local-rules" => L("管理本地分流规则与订阅修改"),
         "local-nodes" => L("导入节点，创建和编辑策略组"),
         "devices" => L("局域网设备与流量"),
@@ -83,7 +85,8 @@ internal sealed partial class MorePage : NativePage
     private static Button Link(Route route)
     {
         static Brush Color(string key) => (Brush)Application.Current.Resources[key];
-        var button = ActionButton(route.Title, () => { Navigate(route.Id); return Task.CompletedTask; });
+        var title = route.Id is "dns-sniffer" or "kernel-settings" ? route.PageTitle : route.Title;
+        var button = ActionButton(title, () => { Navigate(route.Id); return Task.CompletedTask; });
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.VerticalAlignment = VerticalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -93,6 +96,11 @@ internal sealed partial class MorePage : NativePage
         button.Background = Color("CardBackgroundFillColorDefaultBrush");
         button.BorderBrush = Color("DividerStrokeColorDefaultBrush");
         button.Foreground = Color("TextFillColorPrimaryBrush");
+        if (!Ui.Window.ContrastEnabled)
+        {
+            button.Shadow = new ThemeShadow();
+            button.Translation = new System.Numerics.Vector3(0, 0, 5);
+        }
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -105,8 +113,8 @@ internal sealed partial class MorePage : NativePage
         };
         var hint = Hint(route.Id);
         var text = Stack(
-            new TextBlock { Text = route.Title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap });
+            new TextBlock { Text = title, Style = StyleFor("BodyStrongTextBlockStyle"), FontSize = Ui.Scale(13), TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), LineHeight = Ui.Scale(16), TextWrapping = TextWrapping.Wrap });
         text.VerticalAlignment = VerticalAlignment.Center;
         text.Spacing = 4;
         var arrow = AppIcons.Create("ChevronRight", 16);
@@ -117,7 +125,7 @@ internal sealed partial class MorePage : NativePage
         grid.Children.Add(text);
         grid.Children.Add(arrow);
         button.Content = grid;
-        AutomationProperties.SetName(button, route.Title);
+        AutomationProperties.SetName(button, title);
         AutomationProperties.SetHelpText(button, hint);
         return button;
     }
@@ -127,14 +135,18 @@ internal sealed partial class MorePage : NativePage
     protected override Task LoadAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        string[] tools = ["dns", "providers", "local-rules", "local-nodes"];
+        string[] tools = ["dns", "providers", "local-rules", "local-nodes", "profile-proxy"];
         var settings = Route.All.Where(r => r.Group == "" && r.Id is not ("more" or "sidebar") && !tools.Contains(r.Id));
         var hidden = Ui.Window.Layout.Where(e => !e.Visible).Select(e => Route.Find(e.Id)).ToArray();
         void Section(string title, IEnumerable<Route> routes) =>
-            Body.Children.Add(Stack(new TextBlock { Text = title, Style = StyleFor("SectionHeading") }, Menu(routes)));
+            Body.Children.Add(new StackPanel
+            {
+                Spacing = 12, Margin = new Thickness(0, 4, 0, 0),
+                Children = { Dashboard.Heading(title, true), Menu(routes) }
+            });
 
         Body.Children.Clear();
-        Body.Spacing = 22;
+        Body.Spacing = 24;
         Body.Children.Add(new Border
         {
             Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]

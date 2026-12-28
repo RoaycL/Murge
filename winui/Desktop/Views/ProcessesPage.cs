@@ -7,18 +7,17 @@ using Windows.System;
 
 namespace Client.Views;
 
-internal sealed partial class ProcessesPage : NativePage
+internal sealed partial class ProcessesPage : Page, IRefreshPage
 {
     private readonly ActiveConnections groups;
-    public override bool AutoRefresh => true;
 
     public ProcessesPage()
     {
-        groups = new ActiveConnections(true, L("新增进程规则"), AddRule);
-        Body.Children.Add(groups.View);
+        groups = new ActiveConnections(true, L("新增进程规则"), AddRule, this);
+        Content = groups.View;
     }
 
-    protected override async Task LoadAsync(CancellationToken token)
+    public async Task RefreshAsync(CancellationToken token)
     {
         if (!await groups.Ready(token)) return;
         var snapshot = await Call("mihomo:get-connections");
@@ -65,7 +64,11 @@ internal sealed class ActiveConnections
     private readonly ListView list = new() { MaxHeight = 410, SingleSelectionFollowsFocus = false };
     private readonly ContentControl command = new() { IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock status = Label(L("正在检查内核状态…"), true);
-    private readonly StackPanel content;
+    private readonly Panel content;
+    private readonly SplitView? drawer;
+    private readonly TextBlock drawerTitle = new() { FontSize = Ui.Scale(20), FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock drawerSubtitle = new() { Style = StyleFor("ColumnLabel"), TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock empty = Label("", true);
     private readonly StackPanel overview;
     private readonly Panel tools;
     private readonly Border details;
@@ -76,9 +79,9 @@ internal sealed class ActiveConnections
     private readonly bool byProcess;
     private Group[] groups = [], filtered = [];
     private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
-    internal StackPanel View { get; }
+    internal Panel View { get; }
 
-    internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run)
+    internal ActiveConnections(bool byProcess, string action, Func<Group, Task> run, Page? owner = null)
     {
         this.byProcess = byProcess;
         order.ItemsSource = new[] { L("按流量排序"), L("按连接数排序"), byProcess ? L("按名称排序") : L("按 IP 排序") };
@@ -99,15 +102,42 @@ internal sealed class ActiveConnections
         {
             if (updating) return;
             Describe();
-            if (Selected != null) command.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+            if (Selected == null) return;
+            if (drawer != null)
+            {
+                drawer.Visibility = Visibility.Visible;
+                drawer.IsPaneOpen = true;
+            }
+            else command.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
         };
         search.TextChanged += (_, _) => Filter();
         order.SelectionChanged += (_, _) => Filter();
-        content = Stack(search, list, details);
-        content.Visibility = Visibility.Collapsed;
-        status.FontSize = Ui.Scale(11);
+        status.FontSize = Ui.Scale(byProcess ? 10 : 11);
         overview = Stack(ActivityPage.Link(L("前往概览"), "/overview"));
-        View = Stack(status, overview, content);
+        if (owner != null)
+        {
+            // The virtualized process list owns the viewport. Its details
+            // open beside the list rather than scrolling below all the rows.
+            var root = new Grid { Padding = new Thickness(0, 0, 12, 16), RowSpacing = 16 };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition());
+            root.Children.Add(Stack(status, overview, search));
+            list.ClearValue(FrameworkElement.MaxHeightProperty);
+            empty.HorizontalAlignment = HorizontalAlignment.Center;
+            empty.VerticalAlignment = VerticalAlignment.Top;
+            empty.Margin = new Thickness(0, 20, 0, 0);
+            content = new Grid { Children = { list, empty } };
+            Grid.SetRow(content, 1);
+            root.Children.Add(content);
+            View = root;
+            drawer = CreateDrawer(owner, root);
+        }
+        else
+        {
+            content = Stack(search, list, details);
+            View = Stack(status, overview, content);
+        }
+        content.Visibility = Visibility.Collapsed;
         var find = Dashboard.Quiet(L("筛选 (Ctrl+F)"), () =>
         {
             if (search.Visibility == Visibility.Visible)
@@ -119,10 +149,11 @@ internal sealed class ActiveConnections
             return Task.CompletedTask;
         }, "\uE721");
         find.Content = AppIcons.Create("Search", 15);
+        find.Padding = new Thickness(6);
         var shortcut = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
         shortcut.Invoked += (_, args) =>
         {
-            if (content.Visibility != Visibility.Visible) return;
+            if (content.Visibility != Visibility.Visible || drawer?.IsPaneOpen == true) return;
             ShowSearch();
             args.Handled = true;
         };
@@ -132,6 +163,7 @@ internal sealed class ActiveConnections
         {
             var link = Dashboard.Quiet(L("前往概览"), () => { Navigate("/overview"); return Task.CompletedTask; }, "\uE950");
             link.Content = AppIcons.Create("LayoutDashboard", 15);
+            link.Padding = new Thickness(6);
             tools.Children.Add(link);
         }
         tools.Children.Add(find);
@@ -146,6 +178,60 @@ internal sealed class ActiveConnections
         }
     }
 
+    private SplitView CreateDrawer(Page owner, Grid root)
+    {
+        var close = Dashboard.Quiet(L("收起详情"), () => { drawer!.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
+        close.Content = AppIcons.Create("PanelRightClose", 18);
+        close.Padding = new Thickness(6);
+        var title = new StackPanel { Spacing = 4, Children = { drawerTitle, drawerSubtitle } };
+        var heading = new Grid { ColumnSpacing = 8 };
+        heading.ColumnDefinitions.Add(new ColumnDefinition());
+        heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        heading.Children.Add(title);
+        Grid.SetColumn(close, 1);
+        heading.Children.Add(close);
+
+        var scroll = new ScrollViewer
+        {
+            Content = details, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var layout = new Grid { RowSpacing = 18 };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition());
+        layout.Children.Add(heading);
+        Grid.SetRow(scroll, 1);
+        layout.Children.Add(scroll);
+        var pane = new Border
+        {
+            Style = StyleFor("PanelCard"), Background = (Brush)Application.Current.Resources["DesktopPopoverBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(20, 26, 18, 18),
+            CornerRadius = new CornerRadius(19), Child = layout, TabFocusNavigation = KeyboardNavigationMode.Cycle
+        };
+        var sheet = new SplitView
+        {
+            OpenPaneLength = 384, DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
+            LightDismissOverlayMode = LightDismissOverlayMode.Off, Visibility = Visibility.Collapsed, Pane = pane,
+            PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
+        root.Children.Add(sheet);
+        PrepareDrawer(owner, root, sheet, close);
+        sheet.PaneOpened += (_, _) => scroll.ChangeView(null, 0, null, true);
+        sheet.PaneClosed += (_, _) =>
+        {
+            if (sheet.IsPaneOpen) return;
+            sheet.Visibility = Visibility.Collapsed;
+            if (!owner.IsLoaded) return;
+            var selected = list.SelectedItem as ListViewItem;
+            list.SelectedIndex = -1;
+            if (retained != null) { retained = null; Filter(); }
+            if (selected?.IsLoaded == true) selected.Focus(FocusState.Programmatic);
+            else if (list.Items.Count > 0) list.Focus(FocusState.Programmatic);
+        };
+        return sheet;
+    }
+
     internal async Task<bool> Ready(CancellationToken token)
     {
         var kernel = await Call("kernel:get-status");
@@ -155,6 +241,9 @@ internal sealed class ActiveConnections
         retained = null;
         list.Items.Clear();
         tools.Visibility = content.Visibility = Visibility.Collapsed;
+        if (drawer != null) search.Visibility = Visibility.Collapsed;
+        if (search.Visibility == Visibility.Collapsed) search.Text = "";
+        if (drawer != null) drawer.IsPaneOpen = false;
         overview.Visibility = status.Visibility = Visibility.Visible;
         status.Text = message;
         return false;
@@ -253,7 +342,7 @@ internal sealed class ActiveConnections
             var fallback = AppIcons.Create(byProcess ? "AppWindow" : "Laptop", 16);
             if (byProcess) fallback.Foreground = Color("AccentTextFillColorPrimaryBrush");
             var image = new Image { Visibility = Visibility.Collapsed };
-            cells = new Cells(Text(14), Text(11, true), Text(13), Text(11, true), new LocalIcon(image, fallback));
+            cells = new Cells(Text(14), Text(10, true), Text(13), Text(10, true), new LocalIcon(image, fallback));
             item.Tag = cells;
             var icon = new Grid
             {
@@ -302,7 +391,21 @@ internal sealed class ActiveConnections
             detail.Text = search.Text.Trim().Length > 0
                 ? L("没有匹配的连接，请更换筛选条件。")
                 : byProcess ? L("应用通过内核联网后，活跃进程会显示在这里。") : L("设备通过本机代理或网关联网后会显示在这里。");
+            if (drawer != null)
+            {
+                drawer.IsPaneOpen = false;
+                empty.Text = detail.Text;
+                empty.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
             return;
+        }
+        if (drawer != null)
+        {
+            empty.Visibility = Visibility.Collapsed;
+            drawerTitle.Text = group.Title;
+            drawerSubtitle.Text = group.Subtitle;
+            ToolTipService.SetToolTip(drawerTitle, group.Title);
+            ToolTipService.SetToolTip(drawerSubtitle, group.Subtitle);
         }
         history.Text = TrafficHistory.Describe(byProcess, group.Name, group.Path) +
             L("\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。");

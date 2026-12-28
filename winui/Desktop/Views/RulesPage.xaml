@@ -16,6 +16,14 @@
             <Setter Property="MinHeight" Value="27" />
             <Setter Property="FontSize" Value="{ThemeResource CaptionFontSize}" />
             <Setter Property="Padding" Value="9,0,0,0" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="CornerRadius" Value="0" />
+        </Style>
+        <Style x:Key="MoveRule" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+            <Setter Property="MinWidth" Value="24" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Padding" Value="4" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
         </Style>
         <Style x:Key="SmallAction" TargetType="Button">
             <Setter Property="FontSize" Value="{ThemeResource CaptionFontSize}" />
@@ -32,11 +40,29 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid x:Name="LocalHeading" Visibility="Collapsed">
-            <TextBlock Text="{lang:Local Text='本地与覆写规则'}" Style="{StaticResource SectionHeading}" FontWeight="Normal" VerticalAlignment="Center" />
-            <Button x:Name="LocalAdd" Content="{lang:Local Text='添加规则'}" Click="AddLocal" Style="{StaticResource SubtleButtonStyle}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right"
-                    MinHeight="24" FontSize="12" Padding="10,2" />
+        <Grid x:Name="LocalHeading" Visibility="Collapsed" ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{lang:Local Text='本地与覆写规则'}" Style="{StaticResource SectionHeading}" FontWeight="Normal"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                <Button x:Name="LocalAdd" Content="{lang:Local Text='添加规则'}" Click="AddLocal" Style="{StaticResource SubtleButtonStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right"
+                        MinHeight="24" FontSize="12" Padding="10,2" />
+                    <Button Style="{StaticResource SubtleButtonStyle}" Padding="4" MinHeight="24" MinWidth="24" HorizontalContentAlignment="Center"
+                            AutomationProperties.Name="{lang:Local Text='更多规则操作'}" ToolTipService.ToolTip="{lang:Local Text='刷新、管理本地规则及规则集合'}">
+                        <BitmapIcon UriSource="ms-appx:///Assets/Icons/Ellipsis.png" Width="16" Height="16" />
+                        <Button.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem Text="{lang:Local Text='刷新规则'}" Click="RefreshRules" />
+                                <MenuFlyoutItem x:Name="LocalDetails" Text="{lang:Local Text='管理本地规则'}" Click="ManageLocal" />
+                                <MenuFlyoutItem x:Name="Providers" Text="{lang:Local Text='规则集合'}" Click="ManageProviders" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+            </StackPanel>
         </Grid>
         <Grid Grid.Row="1" x:Name="LocalCard" Visibility="Collapsed" MaxHeight="246">
             <TextBlock x:Name="LocalEmpty" Margin="4,2" Style="{StaticResource ColumnLabel}"
@@ -53,7 +79,7 @@
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Grid ColumnSpacing="6" Padding="16,4,12,4" BorderThickness="0,0,0,1"
+                            <Grid ColumnSpacing="12" Padding="16,3,12,3" BorderThickness="0,0,0,1"
                                   BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -62,19 +88,19 @@
                                 <StackPanel VerticalAlignment="Center" Spacing="2" Padding="0,3">
                                     <TextBlock Text="{Binding Caption}" ToolTipService.ToolTip="{Binding Explanation}"
                                                Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis"
-                                               Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock Text="{Binding Line}" ToolTipService.ToolTip="{Binding Line}" FontFamily="Consolas"
-                                               TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" FontSize="12" Opacity="{Binding LineOpacity}" />
+                                               TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" FontSize="{ThemeResource DetailFontSize}" Opacity="{Binding LineOpacity}" />
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="{lang:Local Text='编辑覆写'}" Click="EditOverride" Style="{StaticResource SmallAction}"
                                         Visibility="{Binding OverrideControls}" ToolTipService.ToolTip="{lang:Local Text='编辑此规则所属的整项覆写'}" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Visibility="{Binding LocalControls}">
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="{Binding LocalControls}">
                                     <Button Tag="up" Click="LocalAction" IsEnabled="{Binding CanMoveUp}"
-                                            AutomationProperties.Name="{lang:Local Text='上移本地规则'}" ToolTipService.ToolTip="{lang:Local Text='上移'}" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
+                                            AutomationProperties.Name="{lang:Local Text='上移本地规则'}" ToolTipService.ToolTip="{lang:Local Text='上移'}" Style="{StaticResource MoveRule}">
                                         <FontIcon Glyph="&#xE74A;" FontSize="14" />
                                     </Button>
                                     <Button Tag="down" Click="LocalAction" IsEnabled="{Binding CanMoveDown}"
-                                            AutomationProperties.Name="{lang:Local Text='下移本地规则'}" ToolTipService.ToolTip="{lang:Local Text='下移'}" Width="30" Height="30" MinWidth="0" MinHeight="0" Padding="0">
+                                            AutomationProperties.Name="{lang:Local Text='下移本地规则'}" ToolTipService.ToolTip="{lang:Local Text='下移'}" Style="{StaticResource MoveRule}">
                                         <FontIcon Glyph="&#xE74B;" FontSize="14" />
                                     </Button>
                                     <Button Content="{lang:Local Text='编辑'}" Tag="edit" Click="LocalAction" Style="{StaticResource SmallAction}" />
@@ -106,13 +132,13 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Grid x:Name="ColumnHeaders">
+                <Grid x:Name="ColumnHeaders" Background="{ThemeResource ButtonBackground}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="52" />
                         <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="150" />
-                        <ColumnDefinition Width="76" />
+                        <ColumnDefinition Width="82" />
                         <ColumnDefinition Width="64" />
                     </Grid.ColumnDefinitions>
                     <Button Style="{StaticResource RuleHeading}" Content="ID" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按内核匹配顺序排列'}" />
@@ -120,25 +146,17 @@
                     <Button Grid.Column="2" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='值'}" Click="SortColumn" />
                     <Button Grid.Column="3" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='策略'}" Click="SortColumn" />
                     <Button Grid.Column="4" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='使用计数'}" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按命中次数排序'}" />
-                    <Button Grid.Column="5" Style="{StaticResource RuleHeading}" Padding="0" HorizontalContentAlignment="Center"
-                            AutomationProperties.Name="{lang:Local Text='更多规则操作'}" ToolTipService.ToolTip="{lang:Local Text='刷新、管理本地规则及规则集合'}">
-                        <BitmapIcon UriSource="ms-appx:///Assets/Icons/Ellipsis.png" Width="16" Height="16" />
-                        <Button.Flyout>
-                            <MenuFlyout>
-                                <MenuFlyoutItem Text="{lang:Local Text='刷新规则'}" Click="RefreshRules" />
-                                <MenuFlyoutItem x:Name="LocalDetails" Text="{lang:Local Text='管理本地规则'}" Click="ManageLocal" />
-                                <MenuFlyoutItem x:Name="Providers" Text="{lang:Local Text='规则集合'}" Click="ManageProviders" />
-                            </MenuFlyout>
-                        </Button.Flyout>
-                    </Button>
+                    <TextBlock Grid.Column="5" Style="{StaticResource RuleCell}" FontWeight="Medium"
+                               HorizontalAlignment="Center" Text="{lang:Local Text='来源'}" />
                 </Grid>
-                <ListView x:Name="RuleList" Grid.Row="1" KeyDown="RuleKeyDown" SelectionMode="None" AutomationProperties.Name="{lang:Local Text='内核运行规则'}">
+                <ListView x:Name="RuleList" Grid.Row="1" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" KeyDown="RuleKeyDown" SelectionMode="None" AutomationProperties.Name="{lang:Local Text='内核运行规则'}">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                             <Setter Property="Padding" Value="0" />
                             <Setter Property="Margin" Value="0" />
                             <Setter Property="MinHeight" Value="27" />
+                            <Setter Property="CornerRadius" Value="0" />
                         </Style>
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
@@ -150,17 +168,17 @@
                                     <ColumnDefinition Width="120" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="150" />
-                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="82" />
                                     <ColumnDefinition Width="64" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="{Binding Index}" Style="{StaticResource RuleCell}" ToolTipService.ToolTip="{Binding Index}" />
+                                <TextBlock Text="{Binding Index}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource RuleCell}" ToolTipService.ToolTip="{Binding Index}" />
                                 <TextBlock Grid.Column="1" Style="{StaticResource RuleCell}" Text="{Binding Type}" ToolTipService.ToolTip="{Binding Type}" />
                                 <TextBlock Grid.Column="2" Style="{StaticResource RuleCell}" Text="{Binding Payload}"
                                            ToolTipService.ToolTip="{Binding Payload}" IsTextSelectionEnabled="True" />
                                 <TextBlock Grid.Column="3" Style="{StaticResource RuleCell}" Text="{Binding Proxy}" ToolTipService.ToolTip="{Binding Proxy}" />
-                                <TextBlock Grid.Column="4" Style="{StaticResource RuleCell}" Text="{Binding Hits, TargetNullValue=—}"
+                                <TextBlock Grid.Column="4" Style="{StaticResource RuleCell}" Text="{Binding Hits, TargetNullValue=—}" TextTrimming="CharacterEllipsis"
                                            ToolTipService.ToolTip="{Binding Hits}" />
-                                <Button x:Name="RowAction" Grid.Column="5" FontSize="11" MinHeight="22" MinWidth="0" Padding="6,1"
+                                <Button x:Name="RowAction" Grid.Column="5" FontSize="{ThemeResource CaptionFontSize}" MinHeight="20" MinWidth="0" Padding="5,0" CornerRadius="5"
                                         Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Center"
                                         GotFocus="ActionFocus" LostFocus="ActionFocus"
                                         Loaded="ActionLoaded" Unloaded="ActionUnloaded" DataContextChanged="ActionChanged"

@@ -238,6 +238,7 @@ internal static class Ui
             Window.Overlays.Children.Remove(drawer);
             drawer.IsPaneOpen = false;
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dismiss, "DrawerDismiss");
         ConfigureDrawer(drawer);
         drawer.PaneOpened += (_, _) =>
         {

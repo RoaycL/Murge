@@ -303,7 +303,7 @@ public sealed partial class MainWindow
                             var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
                             if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
-                            CheckDrawerBrush(detail.ConnectionDrawer);
+                            await CheckDrawerAsync(detail.ConnectionDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             detail.ConnectionDrawer.IsPaneOpen = false;
                             for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
@@ -441,7 +441,7 @@ public sealed partial class MainWindow
                                 !Descendants<ToggleSwitch>(library.Details.Pane).Any(t => t.IsLoaded && AutomationProperties.GetName(t) == L("用作机场")) ||
                                 !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
                                 throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
-                            CheckDrawerBrush(library.Details);
+                            await CheckDrawerAsync(library.Details);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             library.Details.IsPaneOpen = false;
                             for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
@@ -491,7 +491,7 @@ public sealed partial class MainWindow
                                 policy.MemberDrawer.Pane is not Border { IsLoaded: true, ActualWidth: > 0 } ||
                                 policy.SelectedMember != "DIRECT")
                                 throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
-                            CheckDrawerBrush(policy.MemberDrawer);
+                            await CheckDrawerAsync(policy.MemberDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             await CheckPolicyLatencyAsync(policy, suffixName);
                             policy.MemberDrawer.IsPaneOpen = false;
@@ -701,8 +701,7 @@ public sealed partial class MainWindow
         int sources = (await Ui.Call("network-metadata:get-providers")).Rows().Count();
         await page.ShowNetwork();
         var drawer = page.ReportDrawer;
-        await WaitForViewAsync(() => drawer.IsPaneOpen && drawer.Pane is Border { IsLoaded: true, ActualWidth: > 0 },
-            "The network information drawer did not open.");
+        await CheckDrawerAsync(drawer);
         var grids = Descendants<Grid>(drawer.Pane).ToArray();
         var providers = grids.Where(row => row.Tag is "network-provider").ToArray();
         var services = grids.Where(row => row.Tag is "network-service").ToArray();
@@ -710,7 +709,6 @@ public sealed partial class MainWindow
             services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
             (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")
             throw new InvalidOperationException("Opening network details should list all sources and services without starting external checks.");
-        CheckDrawerBrush(drawer);
         await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-drawer"));
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The network information drawer did not detach.");
@@ -721,19 +719,22 @@ public sealed partial class MainWindow
         }
     }
 
-    private void CheckDrawerBrush(SplitView drawer)
+    private async Task CheckDrawerAsync(SplitView drawer)
     {
+        // Activity reuses the same SplitView. The previous pane may still
+        // have a size before the new report's actual controls have loaded.
+        Button? Dismiss() => Descendants<Button>(drawer.Pane).FirstOrDefault(b =>
+            AutomationProperties.GetAutomationId(b) == "DrawerDismiss");
+        await WaitForViewAsync(() => drawer.IsPaneOpen &&
+            Dismiss() is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0, ActualHeight: > 0 },
+            "The current drawer's dismiss button never became interactive.");
         var boundary = drawer.ActualWidth - drawer.OpenPaneLength;
         if (drawer.DisplayMode != SplitViewDisplayMode.Inline || drawer.Background == null ||
             drawer.Content is not DrawerShade { IsHitTestVisible: false } ||
             boundary <= 0 || !OutsideDrawer(drawer, boundary - 1) || OutsideDrawer(drawer, boundary) ||
             OutsideDrawer(drawer, drawer.ActualWidth - 1))
             throw new InvalidOperationException("A detail drawer can dismiss taps in the pane or pass taps through the shade.");
-        var header = Descendants<Button>(drawer.Pane)
-            .Where(b => b.IsLoaded && b.IsEnabled && b.ActualWidth > 0 && b.ActualHeight > 0)
-            .OrderBy(b => b.TransformToVisual(drawer).TransformPoint(new(0, 0)).Y)
-            .First(b => b.TransformToVisual(drawer).TransformPoint(new(0, 0)).Y >= 0);
-        CheckButtonHit(header);
+        CheckButtonHit(Dismiss()!);
         if (drawer.Pane is not Border { Background: DrawerBrush brush } ||
             brush.FallbackColor != PopoverColor || brush.FilterActive != BlurBehindDrawers)
             throw new InvalidOperationException($"Drawer failed to apply the current theme and effects (blur={BlurBehindDrawers}).");

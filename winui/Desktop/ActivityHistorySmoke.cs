@@ -51,7 +51,7 @@ public sealed partial class MainWindow
             await WaitForViewAsync(() => Chart()?.Children.Count == 7, "A slow initial read blocked changing the history period.");
             original.SetResult(default);
             await opening.WaitAsync(TimeSpan.FromSeconds(5));
-            CheckDrawerBrush(drawer);
+            await CheckDrawerAsync(drawer);
             CheckButtonRows(drawer, "usage-history");
             if (!calls.SequenceEqual(new[] { "24h", "7d" }) || FirstRank() != "8 KB" || Chart()?.Children.Count != 7)
                 throw new InvalidOperationException("A late response replaced the selected history period or its ranking.");

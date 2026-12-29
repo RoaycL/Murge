@@ -72,6 +72,7 @@ internal sealed partial class ActivityPage
             drawer.IsPaneOpen = false;
             return Task.CompletedTask;
         }, "\uE711");
+        AutomationProperties.SetAutomationId(close, "DrawerDismiss");
         close.Content = AppIcons.Create("PanelRightClose", 18);
         var heading = Dashboard.Heading(title);
         heading.FontSize = Ui.Scale(20);

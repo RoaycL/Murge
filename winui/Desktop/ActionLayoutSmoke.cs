@@ -125,7 +125,7 @@ public sealed partial class MainWindow
         // The fixture may have no process name, in which case a process rule is disabled.
         if (action.ActualHeight <= 0 || bottom <= 0 || bottom > Surface.ActualHeight || (device && !action.IsEnabled))
             throw new InvalidOperationException($"{kind} action must stay below the scrollable details.");
-        CheckDrawerBrush(drawer);
+        await CheckDrawerAsync(drawer);
         await CaptureAsync(Smoke.ScreenshotPath(kind + suffix + "-drawer"));
         var scroll = Descendants<ScrollViewer>(drawer.Pane).Single(view =>
             view.Content is StackPanel body && AutomationProperties.GetAutomationId(body) == detailId);

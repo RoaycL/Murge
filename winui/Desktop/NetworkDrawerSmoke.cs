@@ -52,7 +52,8 @@ public sealed partial class MainWindow
         Grid[] Rows(string tag) => Descendants<Grid>(drawer.Pane).Where(row => row.Tag as string == tag).ToArray();
         string[] Addresses() => Rows("network-provider").Select(row => ((TextBlock)row.Children[1]).Text).ToArray();
         var opening = page.ShowNetwork(true, Read, Probe);
-        await WaitForViewAsync(() => drawer.IsPaneOpen && Rows("network-provider").Length == 3, "Missing network provider rows.");
+        await CheckDrawerAsync(drawer);
+        await WaitForViewAsync(() => Rows("network-provider").Length == 3, "Missing network provider rows.");
         if (reads != 0) throw new InvalidOperationException("Drawer did not join the pending header lookup.");
         header.SetResult(Ready("ipwhois", "203.0.113.1"));
         await Task.WhenAll(primary, opening).WaitAsync(TimeSpan.FromSeconds(5));
@@ -87,7 +88,8 @@ public sealed partial class MainWindow
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "Network drawer failed to close.");
         await page.ShowNetwork(true, Read, Probe);
-        await WaitForViewAsync(() => drawer.IsPaneOpen && Addresses().Length == 3, "Failed to reopen network drawer.");
+        await CheckDrawerAsync(drawer);
+        await WaitForViewAsync(() => Addresses().Length == 3, "Failed to reopen network drawer.");
         if (reads != 2 || tests != 2) throw new InvalidOperationException("Reopening repeated a fresh or failed measurement.");
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "Reopened network drawer failed to close.");

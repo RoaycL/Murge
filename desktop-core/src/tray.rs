@@ -188,7 +188,6 @@ pub struct TrayDeps {
     pub tun: Arc<crate::tun::TunCoordinator>,
     pub profiles: Arc<crate::profile_service::ProfilesService>,
     pub models: Arc<crate::enhancements::ModelStores>,
-    pub mihomo: Arc<crate::mihomo::MihomoServices>,
     /// Order from the exact enhanced document materialized for mihomo.
     pub resolve_group_order: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Controller-patch reload used by the tray's 重新载入当前配置 entry.
@@ -340,7 +339,9 @@ impl TrayController {
         if state.status_phase == "running" {
             if let Some(config) = &config {
                 state.mode = config["mode"].as_str().unwrap_or("rule").to_string();
-                state.mixed_port = config["mixed-port"].as_u64().or(config["port"].as_u64());
+                state.mixed_port = terminal_port(config, "mixed-port")
+                    .or_else(|| terminal_port(config, "port"))
+                    .map(u64::from);
             }
             if let Some(proxies) = &proxies {
                 state.proxies = proxies["proxies"].clone();
@@ -429,7 +430,7 @@ impl TrayController {
                     ));
                 }
             }
-            "copy-terminal-proxy" => self.copy_proxy().await?,
+            _ if id.starts_with("terminal:") => self.copy_proxy(id).await?,
             _ if id.starts_with("open-directory:") => {
                 (self.deps.open_directory)(&id["open-directory:".len()..])
                     .map_err(IpcError::internal)?;
@@ -479,11 +480,13 @@ impl TrayController {
             _ => match id.split_once(':') {
                 Some(("outbound-mode", mode)) => {
                     let client = client_for(&self.deps.models)?;
+                    let settings = self.deps.app.state::<Arc<crate::settings::SettingsStore>>();
                     client
                         .apply_user_patch(
                             &self.deps.models,
                             &serde_json::json!({"mode": mode}),
                             "tray",
+                            settings.get().close_on_mode_switch,
                         )
                         .await?;
                 }
@@ -491,7 +494,8 @@ impl TrayController {
                     let (group, member) = value
                         .split_once('\0')
                         .ok_or_else(|| IpcError::invalid_argument("无效的托盘策略组成员"))?;
-                    self.select_proxy(group, member).await?;
+                    self.dispatch("mihomo:select-proxy", serde_json::json!([group, member]))
+                        .await?;
                 }
                 Some(("profile", id)) => {
                     self.dispatch("profiles:activate", serde_json::json!([id]))
@@ -537,18 +541,6 @@ impl TrayController {
         }
     }
 
-    async fn select_proxy(&self, group: &str, member: &str) -> Result<(), IpcError> {
-        let _gate = crate::lifecycle::runtime_update_guard().await?;
-        let active = self.deps.profiles.get_active()?;
-        let profile_id = active["meta"]["id"].as_str().map(str::to_owned);
-        let client = client_for(&self.deps.models)?;
-        self.deps
-            .mihomo
-            .select_proxy_with(&client, profile_id, group, member, true)
-            .await?;
-        Ok(())
-    }
-
     async fn toggle_system_proxy(&self) -> Result<(), IpcError> {
         let _gate = crate::lifecycle::runtime_update_guard().await?;
         let (enabled, kernel_running, tun_active) = {
@@ -570,22 +562,20 @@ impl TrayController {
         Ok(())
     }
 
-    async fn copy_proxy(&self) -> Result<(), IpcError> {
-        let (running, mixed_port) = {
-            let state = self.state.lock().await;
-            (state.status_phase == "running", state.mixed_port)
+    async fn copy_proxy(&self, id: &str) -> Result<(), IpcError> {
+        let config = if id.starts_with("terminal:clear:") {
+            Value::Null
+        } else {
+            client_for(&self.deps.models)?.get_config().await?
         };
-        let port = mixed_port
-            .filter(|port| running && *port > 0)
-            .ok_or_else(|| IpcError::internal("当前没有可用的代理端口"))?;
-        let endpoint = format!("127.0.0.1:{port}");
-        arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(format!(
-            "$env:HTTP_PROXY=\"http://{endpoint}\"\n$env:HTTPS_PROXY=$env:HTTP_PROXY\n$env:ALL_PROXY=\"socks5://{endpoint}\""
-        ))).map_err(|error| IpcError::internal(error.to_string()))
+        let command = terminal_command(id, &config)?;
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(command))
+            .map_err(|error| IpcError::internal(error.to_string()))
     }
 
     async fn update_all_profiles(&self) -> Result<(), IpcError> {
-        // Promise.allSettled parity: run every URL update, surface one failure.
+        // Each profile keeps its own retry status. Never surface a provider URL here.
         let url_ids: Vec<String> = {
             let state = self.state.lock().await;
             state
@@ -595,14 +585,25 @@ impl TrayController {
                 .filter_map(|profile| profile["id"].as_str().map(str::to_string))
                 .collect()
         };
-        let mut result = Ok(());
+        let total = url_ids.len();
+        let mut failed = 0;
         for id in url_ids {
-            let update = self
+            if self
                 .dispatch("profiles:update-from-source", serde_json::json!([id]))
-                .await;
-            result = result.and(update.map(|_| ()));
+                .await
+                .is_err()
+            {
+                failed += 1;
+            }
         }
-        result
+        if failed == 0 {
+            Ok(())
+        } else {
+            Err(IpcError::internal(tf(
+                "tray.updateFailures",
+                &[&failed.to_string(), &total.to_string()],
+            )))
+        }
     }
 
     // Compose the menu tree (the TS `render()`), then hand it to the view.
@@ -615,6 +616,49 @@ impl TrayController {
             render_menu(&self.deps.product_name, state),
         );
     }
+}
+
+fn terminal_port(config: &Value, key: &str) -> Option<u16> {
+    u16::try_from(config[key].as_u64()?)
+        .ok()
+        .filter(|port| *port != 0)
+}
+
+// Only port numbers enter the command. A dedicated HTTP listener does not support SOCKS.
+fn terminal_command(id: &str, config: &Value) -> Result<String, IpcError> {
+    let invalid = || IpcError::invalid_argument("不支持的终端命令");
+    let Some(("terminal", action)) = id.split_once(':') else {
+        return Err(invalid());
+    };
+    let Some((operation, shell)) = action.split_once(':') else {
+        return Err(invalid());
+    };
+    if operation == "clear" {
+        return Ok(match shell {
+            "ps" => "Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY -ErrorAction SilentlyContinue",
+            "cmd" => "set \"HTTP_PROXY=\" && set \"HTTPS_PROXY=\" && set \"ALL_PROXY=\"",
+            "bash" => "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy",
+            _ => return Err(invalid()),
+        }.into());
+    }
+    if operation != "set" {
+        return Err(invalid());
+    }
+    let mixed = terminal_port(config, "mixed-port");
+    let port = mixed
+        .or_else(|| terminal_port(config, "port"))
+        .ok_or_else(|| IpcError::internal("当前没有可用的代理端口"))?;
+    let http = format!("http://127.0.0.1:{port}");
+    let all = mixed
+        .or_else(|| terminal_port(config, "socks-port"))
+        .map(|p| format!("socks5://127.0.0.1:{p}"))
+        .unwrap_or_else(|| http.clone());
+    Ok(match shell {
+        "ps" => format!("$env:HTTP_PROXY='{http}'; $env:HTTPS_PROXY=$env:HTTP_PROXY; $env:ALL_PROXY='{all}'"),
+        "cmd" => format!("set \"HTTP_PROXY={http}\" && set \"HTTPS_PROXY={http}\" && set \"ALL_PROXY={all}\""),
+        "bash" => format!("export HTTP_PROXY={http} HTTPS_PROXY={http} ALL_PROXY={all} http_proxy={http} https_proxy={http} all_proxy={all}"),
+        _ => return Err(invalid()),
+    })
 }
 
 fn mode_menu(state: &TrayState, transition: bool) -> TrayMenuItem {
@@ -877,10 +921,28 @@ pub(crate) fn render_menu(product: &str, state: &TrayState) -> Vec<TrayMenuItem>
         ),
     ];
     if shown("copy-terminal-proxy") {
-        menu.push(TrayMenuItem::normal(
+        let enabled = state.status_phase == "running" && state.mixed_port.is_some();
+        let mut commands = Vec::new();
+        for (shell, label) in [("ps", "PowerShell"), ("cmd", "CMD"), ("bash", "Git Bash")] {
+            commands.push(TrayMenuItem::normal(
+                &format!("terminal:set:{shell}"),
+                label,
+                enabled,
+            ));
+        }
+        commands.push(TrayMenuItem::separator());
+        for (shell, label) in [("ps", "PowerShell"), ("cmd", "CMD"), ("bash", "Git Bash")] {
+            commands.push(TrayMenuItem::normal(
+                &format!("terminal:clear:{shell}"),
+                &tf("tray.clearTerminalProxy", &[label]),
+                true,
+            ));
+        }
+        menu.push(TrayMenuItem::submenu(
             "copy-terminal-proxy",
             t("tray.copyTerminalProxy"),
-            state.status_phase == "running" && state.mixed_port.is_some(),
+            true,
+            commands,
         ));
     }
     menu.push(TrayMenuItem::separator());
@@ -1107,7 +1169,6 @@ pub(crate) fn wire_tray(app: AppHandle) -> Result<(), String> {
         tun: tun.clone(),
         profiles: profiles.clone(),
         models: models.clone(),
-        mihomo: mihomo.clone(),
         resolve_group_order: {
             let profiles = profiles.clone();
             let overrides = overrides.clone();
@@ -1475,11 +1536,20 @@ mod tests {
     #[tokio::test]
     async fn mode_cleanup_only_follows_a_confirmed_switch_and_surfaces_partial_failure() {
         use crate::mihomo::{mock_controller::MockServer, MihomoClient};
-        for (before, after, cleanup, expected, requests) in [
-            ("global", "global", 204, None, vec!["GET"]),
+        for (before, after, close, cleanup, expected, requests) in [
+            ("global", "global", true, 204, None, vec!["GET"]),
+            (
+                "rule",
+                "global",
+                false,
+                503,
+                None,
+                vec!["GET", "PATCH", "GET"],
+            ),
             (
                 "rule",
                 "rule",
+                true,
                 204,
                 Some("未应用"),
                 vec!["GET", "PATCH", "GET"],
@@ -1487,6 +1557,7 @@ mod tests {
             (
                 "rule",
                 "global",
+                true,
                 204,
                 None,
                 vec!["GET", "PATCH", "GET", "DELETE"],
@@ -1494,6 +1565,7 @@ mod tests {
             (
                 "rule",
                 "global",
+                true,
                 503,
                 Some("已切换"),
                 vec!["GET", "PATCH", "GET", "DELETE"],
@@ -1520,7 +1592,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let models = crate::enhancements::ModelStores::new(Some(root.path().to_owned()));
             let result = client
-                .apply_user_patch(&models, &json!({"mode":"global"}), "tray")
+                .apply_user_patch(&models, &json!({"mode":"global"}), "tray", close)
                 .await;
             if let Some(reason) = expected {
                 assert!(result.unwrap_err().extract_message().contains(reason));
@@ -1924,6 +1996,29 @@ mod tests {
     }
 
     #[test]
+    fn terminal_commands_use_only_confirmed_ports_and_clear_offline() {
+        for shell in ["ps", "cmd", "bash"] {
+            let set = format!("terminal:set:{shell}");
+            let command =
+                terminal_command(&set, &json!({"mixed-port":0,"port":8080,"socks-port":1080}))
+                    .unwrap();
+            assert!(
+                command.contains("http://127.0.0.1:8080")
+                    && command.contains("socks5://127.0.0.1:1080")
+            );
+            assert!(!terminal_command(&set, &json!({"port":8080}))
+                .unwrap()
+                .contains("socks5"));
+            assert!(terminal_command(&set, &json!({"mixed-port":65536,"port":"80"})).is_err());
+            assert!(
+                terminal_command(&format!("terminal:clear:{shell}"), &Value::Null)
+                    .unwrap()
+                    .contains("ALL_PROXY")
+            );
+        }
+    }
+
+    #[test]
     fn stopped_kernel_clears_runtime_dependent_rows() {
         let mut state = state();
         state.status_phase = "stopped".to_string();
@@ -1942,9 +2037,14 @@ mod tests {
             .find(|(label, _, _)| label.starts_with("出站模式"))
             .unwrap();
         assert!(!mode_item.2, "outbound-mode disabled while stopped");
-        assert!(labels
-            .iter()
-            .any(|(label, _, enabled)| label == "复制终端代理命令" && !enabled));
+        for shell in ["PowerShell", "CMD", "Git Bash"] {
+            assert!(labels
+                .iter()
+                .any(|(label, _, enabled)| label == shell && !enabled));
+            assert!(labels.iter().any(|(label, _, enabled)| label
+                == &tf("tray.clearTerminalProxy", &[shell])
+                && *enabled));
+        }
         assert!(labels.iter().any(|(label, _, _)| label == "启动内核"));
     }
 

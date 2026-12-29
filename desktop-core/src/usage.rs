@@ -17,6 +17,11 @@ pub const USAGE_BUCKET_MS: i64 = 3_600_000;
 pub const USAGE_MAX_BUCKETS: usize = 24 * 63;
 /// Per-process rows stay at 30 days: each bucket can hold up to 64 names.
 pub const PROCESS_USAGE_MAX_BUCKETS: usize = 24 * 30;
+const PROFILE_LIMIT: usize = 8;
+
+fn valid_profile(id: &str) -> bool {
+    id.len() <= 64 && crate::profiles::sanitize_id(id).is_ok()
+}
 
 /// Per-window bucketing config: grid granularity and slot count.
 fn window_config(window: &str) -> Option<(i64, i64)> {
@@ -81,6 +86,24 @@ pub fn coerce_usage_bucket(input: &Value) -> Option<Value> {
     for key in ["proxy", "direct"] {
         if let Some(value) = bytes(key) {
             bucket.insert(key.into(), json!(value));
+        }
+    }
+    // Only profile IDs and total bytes are durable. The difference from the
+    // controller total covers legacy records, transitions and excess IDs.
+    if let Some(profiles) = record.get("profiles").and_then(Value::as_object) {
+        let mut remaining = bytes("up")?.saturating_add(bytes("down")?);
+        let mut clean = Map::new();
+        for (id, value) in profiles.iter().take(PROFILE_LIMIT) {
+            if let Some(total) = value
+                .as_u64()
+                .filter(|n| *n > 0 && *n <= remaining && valid_profile(id))
+            {
+                clean.insert(id.clone(), json!(total));
+                remaining -= total;
+            }
+        }
+        if !clean.is_empty() {
+            bucket.insert("profiles".into(), Value::Object(clean));
         }
     }
     Some(Value::Object(bucket))
@@ -542,6 +565,8 @@ struct Counters {
 struct UsageState {
     buckets: Vec<Value>,
     traffic: Option<(i64, u64, u64)>,
+    profile: Option<String>,
+    crossed_profile: bool,
     pid: Option<u64>,
     last_persist_at: i64,
     process_buckets: Vec<ProcessUsageBucket>,
@@ -640,6 +665,17 @@ impl UsageHistoryService {
         }
     }
 
+    /// A counter increment spanning a profile change belongs to neither profile
+    /// with certainty. Keep it in the overall total, without guessing a split.
+    pub fn set_profile(&self, id: Option<&str>) {
+        let id = id.filter(|s| valid_profile(s));
+        let mut state = self.state.lock().expect("usage service mutex poisoned");
+        if state.profile.as_deref() != id {
+            state.profile = id.map(str::to_owned);
+            state.crossed_profile = state.traffic.is_some();
+        }
+    }
+
     /// The first frame establishes the baseline, including after clearing history.
     /// A restart can reset the counters; never multiply a rate by the outage.
     pub fn record_traffic(&self, frame: &Value) -> Result<(), IpcError> {
@@ -666,9 +702,21 @@ impl UsageHistoryService {
             (old_up, old_down)
         };
         state.traffic = Some((time, up.max(prev_up), down.max(prev_down)));
+        let up = up.saturating_sub(prev_up);
+        let down = down.saturating_sub(prev_down);
+        let crossed = std::mem::take(&mut state.crossed_profile);
+        let profile = state.profile.clone();
         let current = self.ensure_bucket(&mut state, time);
-        add_bytes(current, "up", up.saturating_sub(prev_up));
-        add_bytes(current, "down", down.saturating_sub(prev_down));
+        add_bytes(current, "up", up);
+        add_bytes(current, "down", down);
+        if let Some(id) = profile.filter(|_| !crossed && (up > 0 || down > 0)) {
+            let profiles = &mut current["profiles"];
+            if profiles.get(&id).is_some()
+                || profiles.as_object().map_or(0, Map::len) < PROFILE_LIMIT
+            {
+                add_bytes(profiles, &id, up.saturating_add(down));
+            }
+        }
         self.trim_to_bound(&mut state);
         self.maybe_persist(&mut state, time)
     }
@@ -818,6 +866,49 @@ impl UsageHistoryService {
         aggregate_usage_window(&state.buckets, window, (self.clock)(), self.max_buckets)
     }
 
+    /// One clock reading and one committed sample for chart, period details and
+    /// ranking. Restrict each slot to its sorted hourly slice and five top apps.
+    pub fn analysis(&self, window: &str) -> Result<Value, IpcError> {
+        let state = self.guard();
+        let now = (self.clock)();
+        let mut report = aggregate_usage_window(&state.buckets, window, now, self.max_buckets)?;
+        let grid = report["bucketMs"].as_i64().expect("window grid");
+        let mut profiles = json!({});
+        for slot in report["buckets"].as_array_mut().expect("window buckets") {
+            let start = slot["bucketStart"].as_i64().expect("window start");
+            let end = start.saturating_add(grid).min(now.saturating_add(1));
+            let records = &state.process_buckets;
+            let from = records.partition_point(|r| r.bucket_start < start);
+            let to = records.partition_point(|r| r.bucket_start < end);
+            let mut apps = process_usage_window(&records[from..to], window, now)?;
+            apps["entries"]
+                .as_array_mut()
+                .expect("process entries")
+                .truncate(5);
+            slot["apps"] = apps;
+
+            let index = |at| {
+                state
+                    .buckets
+                    .partition_point(|r| r["bucketStart"].as_i64().unwrap_or_default() < at)
+            };
+            let mut detail = json!({});
+            for hour in &state.buckets[index(start)..index(end)] {
+                if let Some(ids) = hour["profiles"].as_object() {
+                    for (id, amount) in ids {
+                        let bytes = amount.as_u64().unwrap_or_default();
+                        add_bytes(&mut detail, id, bytes);
+                        add_bytes(&mut profiles, id, bytes);
+                    }
+                }
+            }
+            slot["profiles"] = detail;
+        }
+        report["profiles"] = profiles;
+        report["apps"] = process_usage_window(&state.process_buckets, window, now)?;
+        Ok(report)
+    }
+
     /// Rank a window's buckets by the chosen metric (1-based ordered list).
     pub fn rank(
         &self,
@@ -862,6 +953,7 @@ impl UsageHistoryService {
         let now = (self.clock)();
         *state = UsageState {
             pid: state.pid,
+            profile: state.profile.take(),
             loaded: true,
             last_persist_at: now,
             last_process_persist_at: now,
@@ -1108,6 +1200,83 @@ mod tests {
         service
             .record_connection_snapshot(&json!({"connections":rows}), at)
             .unwrap();
+    }
+
+    #[test]
+    fn history_shows_unassigned_legacy_bytes_and_keeps_mid_hour_switches_separate() {
+        let temp = TempDir::new().unwrap();
+        let store = || UsageHistoryStore::for_app_data_base(Some(temp.path().to_owned()));
+        store().write(&[bucket(0, 90, 10, 1)]).unwrap();
+        let open = || UsageHistoryService::new(store()).with_clock(Box::new(|| 30));
+        let service = open();
+        service.set_profile(Some("old"));
+        traffic(&service, 1, 10, 100);
+        traffic(&service, 2, 15, 120);
+        service.set_profile(Some("new"));
+        traffic(&service, 3, 20, 150); // spanning both profiles
+        traffic(&service, 4, 22, 154);
+        service.flush().unwrap();
+        let report = open().analysis("1h").unwrap();
+        assert_eq!(report["totals"]["total"], 166);
+        assert_eq!(report["profiles"], json!({"old":25,"new":6}));
+        assert_eq!(report["buckets"][0]["profiles"], report["profiles"]);
+        service.clear().unwrap();
+        traffic(&service, 5, 22, 154);
+        traffic(&service, 6, 22, 155);
+        assert_eq!(
+            service.analysis("1h").unwrap()["profiles"],
+            json!({"new":1})
+        );
+    }
+
+    #[test]
+    fn profile_analysis_rejects_paths_limits_ids_and_never_overstates_total_bytes() {
+        let mut raw = bucket(0, 10, 10, 1);
+        raw["profiles"] = json!({"../a":1, "example.com":5, "bad":999, "a":10, "b":12});
+        assert_eq!(
+            coerce_usage_bucket(&raw).unwrap()["profiles"],
+            json!({"a":10})
+        );
+        let service =
+            UsageHistoryService::new(UsageHistoryStore::in_memory()).with_clock(Box::new(|| 1000));
+        for i in 0..20 {
+            service.set_profile(Some(&format!("id{i}")));
+            traffic(&service, i * 2, i as u64 * 2, 0);
+            traffic(&service, i * 2 + 1, i as u64 * 2 + 1, 0);
+        }
+        let report = service.analysis("24h").unwrap();
+        assert_eq!(report["profiles"].as_object().unwrap().len(), PROFILE_LIMIT);
+        assert_eq!(report["totals"]["up"], 39);
+    }
+
+    #[test]
+    fn hourly_analysis_uses_the_same_window_and_bounds_the_top_apps_per_slot() {
+        let hour = USAGE_BUCKET_MS;
+        let service = UsageHistoryService::new(UsageHistoryStore::in_memory())
+            .with_clock(Box::new(move || hour + 20));
+        connections(&service, 1, &[]);
+        for (time, multiplier) in [(2, 1), (hour, 3)] {
+            let rows: Vec<_> = (1..=8).map(|i| json!({
+                "id": format!("c{i}"), "metadata": {"process":format!("/private/app{i}.exe")},
+                "upload":i * multiplier, "download":0
+            })).collect();
+            service
+                .record_connection_snapshot(&json!({"connections":rows}), time)
+                .unwrap();
+        }
+        let report = service.analysis("24h").unwrap();
+        let slots = &report["buckets"];
+        assert_eq!(slots[22]["apps"]["observedBytes"], 36);
+        assert_eq!(slots[23]["apps"]["observedBytes"], 72);
+        assert_eq!(slots[23]["apps"]["entries"].as_array().unwrap().len(), 5);
+        assert_eq!(slots[23]["apps"]["entries"][0]["name"], "app8.exe");
+        assert_eq!(report["apps"]["entries"].as_array().unwrap().len(), 8);
+        assert_eq!(report["apps"]["observedBytes"], 108);
+        assert_eq!(
+            service.analysis("7d").unwrap()["buckets"][6]["apps"]["observedBytes"],
+            108
+        );
+        assert!(!report.to_string().contains("private"));
     }
 
     #[test]

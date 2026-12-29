@@ -75,7 +75,7 @@ async fn dispatch_command(
         }
         return crate::core_recovery::dispatch(app, channel, kernel, system_proxy, tun).await;
     }
-    dispatch(
+    let mut result = dispatch(
         channel,
         &payload,
         paths,
@@ -94,7 +94,14 @@ async fn dispatch_command(
         tun,
         updates,
     )
-    .await
+    .await;
+    if channel.starts_with("profiles:") {
+        if let Some(worker) = app.try_state::<Arc<crate::profile_auto_update::ProfileAutoUpdater>>()
+        {
+            worker.on_command(channel, &payload, &mut result);
+        }
+    }
+    result
 }
 
 /// Payload arrays arrive as a JSON array; positional access mirrors the
@@ -541,6 +548,10 @@ pub async fn dispatch(
 
         // --- profiles (Phase 3A) -------------------------------------------
         "profiles:list" => profiles.list(),
+        "profiles:set-refresh" => profiles.set_refresh(
+            &required_string(payload, 0, "profiles:set-refresh id")?,
+            &payload[1],
+        ),
         "profiles:get" => profiles.get(&required_string(payload, 0, "profiles:get id")?),
         "profiles:open-file" => {
             // 打开文件: a working copy of the stored YAML in the user's own
@@ -599,6 +610,7 @@ pub async fn dispatch(
                     kernel,
                     system_proxy,
                     mihomo,
+                    Some((usage, meta["id"].as_str())),
                     &previous_active,
                     None,
                 )
@@ -640,6 +652,7 @@ pub async fn dispatch(
                 kernel,
                 system_proxy,
                 mihomo,
+                Some((usage, meta["id"].as_str())),
                 &previous_active,
                 None,
             )
@@ -680,6 +693,7 @@ pub async fn dispatch(
                 kernel,
                 system_proxy,
                 mihomo,
+                Some((usage, meta["id"].as_str())),
                 &previous_active,
                 None,
             )
@@ -688,11 +702,16 @@ pub async fn dispatch(
                 restore_active(profiles, &previous_active);
             }
             result?;
-            // 切换节点时断开旧连接 also covers a profile switch: a hot reload
-            // keeps the old connections on the old profile's nodes.
-            if previous_active.as_deref() != Some(id.as_str()) {
-                if let Ok(client) = controller_client(models) {
-                    let _ = client.close_all_connections().await;
+            if previous_active.as_deref() != Some(id.as_str())
+                && settings.get().close_on_profile_switch
+                && kernel.get_status_value()["phase"] == "running"
+            {
+                let cleanup = match controller_client(models) {
+                    Ok(client) => client.close_all_connections().await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = cleanup {
+                    mihomo::cleanup_warning("profile", &error);
                 }
             }
             Ok(meta)
@@ -783,6 +802,7 @@ pub async fn dispatch(
                 kernel,
                 system_proxy,
                 mihomo,
+                Some((usage, meta["id"].as_str())),
                 &previous_active,
                 Some((&id, &previous_document)),
             )
@@ -824,6 +844,7 @@ pub async fn dispatch(
                     kernel,
                     system_proxy,
                     mihomo,
+                    None,
                     &previous_active,
                     Some((&id, &previous_document)),
                 )
@@ -1229,6 +1250,19 @@ pub async fn dispatch(
             })?;
             match (name, args.as_slice()) {
                 ("usage-history:get-window", [Value::String(window)]) => usage.get_window(window),
+                ("usage-history:analysis", [Value::String(window)]) => {
+                    let mut report = usage.analysis(window)?;
+                    let mut names = serde_json::Map::new();
+                    if let Ok(Value::Array(items)) = profiles.list() {
+                        for meta in items {
+                            if let Some(id) = meta["id"].as_str().filter(|id| report["profiles"].get(id).is_some()) {
+                                names.insert(id.to_owned(), meta["name"].clone());
+                            }
+                        }
+                    }
+                    report["profileNames"] = Value::Object(names);
+                    Ok(report)
+                }
                 ("usage-history:process-ranking", [Value::String(window)]) => usage.process_ranking(window),
                 ("usage-history:rank", [Value::String(window), Value::String(metric), rest @ ..]) if rest.len() <= 1 => {
                     let limit = rest.first().map(|value| value.as_u64()
@@ -1296,9 +1330,27 @@ pub async fn dispatch(
         "mihomo:patch-config" => {
             let patch = mihomo::parse_config_patch(arg(payload, 0).unwrap_or(&Value::Null))?;
             let client = controller_client(models)?;
-            client.apply_user_patch(models, &patch, "window").await?;
+            client
+                .apply_user_patch(
+                    models,
+                    &patch,
+                    "window",
+                    settings.get().close_on_mode_switch,
+                )
+                .await?;
             Ok(Value::Null)
         }
+        "mihomo:global-route" => {
+            let data = controller_client(models)?.get_proxies().await?;
+            Ok(crate::diagnostics::global_route(&data["proxies"]))
+        }
+        "network:identity" => tokio::task::spawn_blocking(|| {
+            Ok(crate::network_name::snapshot()
+                .and_then(|s| s.scene_key())
+                .map_or(Value::Null, Value::String))
+        })
+        .await
+        .map_err(|_| IpcError::internal("无法读取当前网络"))?,
         "mihomo:get-proxies" => Ok(controller_client(models)?.get_proxies().await?),
         "mihomo:select-proxy" => {
             // ProxySelectionGateway parity: the attribution -> PUT -> durable
@@ -1324,7 +1376,7 @@ pub async fn dispatch(
                 profile_id,
                 &group,
                 &name,
-                true,
+                settings.get().close_on_node_switch,
             )
             .await?)
         }
@@ -1693,6 +1745,7 @@ pub(crate) async fn refresh_subscription(
             kernel,
             system_proxy,
             mihomo,
+            None,
             &previous_active,
             Some((id, &previous_document)),
         )
@@ -1717,9 +1770,14 @@ async fn profile_reload_step(
     kernel: &kernel::KernelServices,
     system_proxy: &crate::system_proxy::SystemProxyService,
     mihomo: &mihomo::MihomoServices,
+    switch: Option<(&usage::UsageHistoryService, Option<&str>)>,
     previous_active: &Option<String>,
     previous_document: Option<(&str, &str)>,
 ) -> Result<(), IpcError> {
+    let switch = switch.filter(|(_, id)| *id != previous_active.as_deref());
+    if let Some((usage, _)) = switch {
+        usage.set_profile(None);
+    }
     let rollback = profile_rollback(profiles, previous_active, previous_document);
     let result = live_config::reload_active_profile_with_rollback(
         profiles,
@@ -1730,6 +1788,13 @@ async fn profile_reload_step(
         Some(rollback),
     )
     .await;
+    if let Some((usage, id)) = switch {
+        usage.set_profile(if result.is_ok() {
+            id
+        } else {
+            previous_active.as_deref()
+        });
+    }
     if matches!(&result, Ok(true)) {
         // The kernel came back up on the (possibly new) active profile:
         // replay that profile's remembered node picks so they survive the

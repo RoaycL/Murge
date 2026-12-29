@@ -30,6 +30,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private bool _history;
     private int _sort = 1;
     private ConnectionSnapshot? _live;
+    private Action<IEnumerable<ConnectionRow>>? _observe;
     private readonly TextBlock _totals = new() { Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(12) };
     private readonly Button _topology;
 
@@ -62,7 +63,15 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         SetTabColors();
         if (Core.IsStandalone)
         {
-            Diagnose.Content = SheetAction(L("检查当前网络"), DiagnoseAsync);
+            var inspect = ActionButton(L("查看规则"), () =>
+            {
+                if (Details.DataContext is ConnectionItem item && item.Snapshot is { RuleType.Length: > 0 } row)
+                    Ui.Window.Navigate("rules", RuleUsage.Query(row.RuleType, row.RulePayload));
+                return Task.CompletedTask;
+            });
+            Details.DataContextChanged += (_, e) =>
+                inspect.IsEnabled = e.NewValue is ConnectionItem { Snapshot.RuleType.Length: > 0 };
+            Diagnose.Content = ActionRow(inspect, SheetAction(L("检查当前网络"), DiagnoseAsync));
             Mode.SelectionChanged += async (_, _) =>
             {
                 if (Mode.SelectedItem == null || _history == (Mode.SelectedItem == Closed)) return;
@@ -88,6 +97,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             if (Drawer.IsPaneOpen) return;
             Drawer.Visibility = Visibility.Collapsed;
             SaveRuleButton = null;
+            _observe = null;
             ++_selection;
             var selected = Details.DataContext as ConnectionItem;
             bool topology = TopologyScroll.Visibility == Visibility.Visible;
@@ -121,7 +131,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
 
     // Like the connection list, this is derived from one controller snapshot.
     // Use raw hops: a policy name may itself contain the displayed arrow.
-    private static long AddBytes(long total, ConnectionRow row) =>
+    internal static long AddBytes(long total, ConnectionRow row) =>
         row.Upload > long.MaxValue - total || row.Download > long.MaxValue - total - row.Upload
             ? long.MaxValue : total + row.Upload + row.Download;
 
@@ -216,6 +226,8 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             AddRule.Content = Label(L("正在读取可用策略…"), true);
             var state = await Call("local:get-state");
             if (revision != _selection || !Drawer.IsPaneOpen) return;
+            if (!RuleUsage.ValidField(host))
+                throw new InvalidOperationException(L("这条连接没有可用的域名或 IP 地址。"));
             string normalized = host.Trim().TrimEnd('.');
             string type;
             if (IPAddress.TryParse(normalized, out var ip))
@@ -246,16 +258,44 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             preview.FontFamily = new FontFamily("Consolas");
             preview.FontSize = 12;
             var message = new InfoBar { IsClosable = false };
+            string profile = state.Get("profile").Str("id");
+            var destination = LocalForms.Choice("", profile.Length == 0 ? [L("全局本地规则")] : [L("全局本地规则"), L("仅当前配置")]);
+            destination.Header = null;
+            destination.FontSize = 13;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(destination, L("作用范围"));
+            var note = new TextBlock { Style = (Style)Resources["SheetCaption"] };
+            var followup = Stack();
+            JsonElement existingRule = default;
+            var edit = ActionButton(L("编辑已有规则"), async () =>
+            {
+                if (_saving || revision != _selection || !Drawer.IsPaneOpen) return;
+                if (existingRule.Str("kind") == "override")
+                    await OverridesPage.EditById(this, existingRule.Str("id"), profile);
+                else if (!await LocalRulesPage.WriteRule(this, existingRule)) return;
+                if (revision == _selection && Drawer.IsPaneOpen) await LoadRuleAsync(host, ++_selection);
+            });
+            edit.FontSize = 11;
+            edit.MinHeight = 22;
+            edit.Padding = new Thickness(6, 0, 6, 0);
+            string RuleType() => scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type;
             string Rule() => target.SelectedIndex < 0 ? L("请选择出站策略") :
-                $"{(scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type)},{normalized},{targets[target.SelectedIndex]}{(type == "DOMAIN" ? "" : ",no-resolve")}";
+                $"{RuleType()},{normalized},{targets[target.SelectedIndex]}{(type == "DOMAIN" ? "" : ",no-resolve")}";
             void RefreshPreview()
             {
+                _observe = null;
+                followup.Children.Clear();
+                existingRule = RuleUsage.Existing(state, RuleType(), normalized, destination.SelectedIndex == 1);
+                edit.Visibility = existingRule.ValueKind == JsonValueKind.Object ? Visibility.Visible : Visibility.Collapsed;
+                edit.Content = existingRule.Str("kind") == "override" ? L("编辑已有覆写") : L("编辑已有规则");
+                ToolTipService.SetToolTip(edit, existingRule.Str("rule"));
+                note.Text = RuleUsage.Preview(state, type == "DOMAIN" ? normalized : host, destination.SelectedIndex == 1);
                 preview.Text = Rule();
                 ToolTipService.SetToolTip(target, target.SelectedItem);
                 message.IsOpen = false;
             }
             scope.SelectionChanged += (_, _) => RefreshPreview();
             target.SelectionChanged += (_, _) => RefreshPreview();
+            destination.SelectionChanged += (_, _) => RefreshPreview();
             RefreshPreview();
             Grid Field(string title, ComboBox input)
             {
@@ -283,14 +323,32 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     return;
                 }
                 string line = Rule();
+                bool profileOnly = destination.SelectedIndex == 1;
+                // Never close a new arrival, a hidden row, or a sibling domain.
+                var existing = _visible.Where(item => !item.IsClosed && item.Host.Equals(host, StringComparison.OrdinalIgnoreCase)).ToArray();
+                _observe = null;
+                followup.Children.Clear();
                 _saving = true;
-                scope.IsEnabled = target.IsEnabled = false;
+                edit.IsEnabled = destination.IsEnabled = scope.IsEnabled = target.IsEnabled = false;
                 message.IsOpen = false;
                 try
                 {
-                    if (target.SelectedItem is null) throw new InvalidOperationException(L("请选择出站策略。"));
+                    if (target.SelectedIndex < 0 || !RuleUsage.ValidField(targets[target.SelectedIndex]))
+                        throw new InvalidOperationException(L("请选择出站策略。"));
+                    string policy = targets[target.SelectedIndex];
+                    if (!profileOnly && policy is not ("DIRECT" or "REJECT" or "REJECT-DROP" or "PASS" or "COMPATIBLE" or "GLOBAL"))
+                    {
+                        var missing = LocalForms.Strings(await Call("local:missing-rule-target", policy));
+                        if (revision != _selection || !Drawer.IsPaneOpen) return;
+                        if (missing.Length > 0 && !await Confirm(L("部分配置将跳过此规则"),
+                            LF($"以下配置缺少策略「{policy}」，可以改为仅当前配置。仍要全局保存吗？\n{string.Join("、", missing)}"))) return;
+                        if (revision != _selection || !Drawer.IsPaneOpen) return;
+                    }
                     JsonElement saved = default;
-                    var warning = await LocalRulesPage.SaveLine(default, line, state => saved = state);
+                    string? overrideId = null;
+                    string warning;
+                    if (profileOnly) (overrideId, warning) = await LocalRulesPage.SaveProfileRule(profile, line);
+                    else warning = await LocalRulesPage.SaveLine(default, line, snapshot => saved = snapshot);
                     if (warning.Length > 0)
                     {
                         message.Severity = InfoBarSeverity.Warning;
@@ -299,10 +357,14 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     else
                     {
                         string result;
-                        try { result = await LocalRulesPage.CheckRuntime(line, saved); }
+                        RuleRow? observed = null;
+                        try { result = await LocalRulesPage.CheckRuntime(line, saved, overrideId, row => observed = row); }
                         catch (Exception error) { result = LF($"尚未确认内核是否加载。{error.Message}"); }
+                        if (revision != _selection || !Drawer.IsPaneOpen) return;
                         message.Severity = InfoBarSeverity.Informational;
-                        message.Message = LF($"本地规则已保存。{result} 可在“规则 → 本地与覆写规则”调整顺序。");
+                        message.Message = profileOnly ? LF($"当前配置覆写已保存。{result}") :
+                            LF($"本地规则已保存。{result} 可在“规则 → 本地与覆写规则”调整顺序。");
+                        if (observed != null) WatchRule(observed, host, existing, revision, followup);
                     }
                 }
                 catch (Exception error)
@@ -313,7 +375,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 finally
                 {
                     _saving = false;
-                    scope.IsEnabled = target.IsEnabled = true;
+                    edit.IsEnabled = destination.IsEnabled = scope.IsEnabled = target.IsEnabled = true;
                 }
                 if (revision != _selection || !Drawer.IsPaneOpen) return;
                 message.IsOpen = true;
@@ -325,24 +387,19 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                 Text = type == "DOMAIN" ? L("为此域名创建分流规则") : L("为此 IP 地址创建分流规则"),
                 FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontSize = 16, TextWrapping = TextWrapping.Wrap
             };
-            var note = new TextBlock
-            {
-                Text = L("规则将保存到本地规则首位，适用于所有配置。已建立的连接继续使用当前链路。"),
-                Style = (Style)Resources["SheetCaption"]
-            };
             var caption = Label(L("保存前预览"), true);
             caption.FontSize = 11;
             var code = new Border
             {
                 Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
                 Padding = new Thickness(9), CornerRadius = new CornerRadius(7),
-                Child = new StackPanel { Spacing = 4, Children = { caption, preview } }
+                Child = new StackPanel { Spacing = 4, Children = { Dashboard.Line(caption, edit), preview } }
             };
             AddRule.Content = new Border
             {
                 Style = (Style)Resources["SheetCard"],
                 Child = Stack(heading, note, Field(L("匹配范围"), scope), Field(L("出站策略"), target),
-                    code, new StackPanel { Children = { ActionRow(save), message } })
+                    code, new StackPanel { Children = { Dashboard.Line(destination, save), message, followup } })
             };
         }
         catch (Exception error)
@@ -350,6 +407,38 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             if (revision == _selection && Drawer.IsPaneOpen)
                 AddRule.Content = Card(L("添加本地规则"), Label(error.Message));
         }
+    }
+
+    private void WatchRule(RuleRow rule, string host, ConnectionItem[] existing, int revision, StackPanel followup)
+    {
+        var since = DateTimeOffset.UtcNow;
+        var status = Label(L("等待同一目标的新连接。请重新访问以核对命中。"), true);
+        followup.Children.Add(status);
+        _observe = rows =>
+        {
+            if (revision != _selection) return;
+            var latest = rows.Where(row => RuleUsage.NewTarget(row, host, since)).MaxBy(StartedAt);
+            if (latest == null) return;
+            since = StartedAt(latest);
+            if (RuleUsage.Observed(rule, latest))
+            {
+                status.Text = LF($"已观察到新连接命中 {latest.Rule} → {latest.Chain}");
+                _observe = null;
+            }
+            else status.Text = LF($"新连接未确认命中此规则。实际记录为 {latest.Rule} → {latest.Chain}");
+        };
+        if (existing.Length == 0) return;
+        var close = ActionButton(L("关闭此目标的旧连接"), async () =>
+        {
+            if (revision != _selection || !Drawer.IsPaneOpen || _closing != null || _history) return;
+            if (!await Confirm(L("关闭连接"), LF($"仅关闭保存前列表中访问 {host} 的 {existing.Length} 条连接？新连接和其他目标将保留。"))) return;
+            if (revision != _selection || !Drawer.IsPaneOpen) return;
+            await CloseItemsAsync(existing);
+            if (revision != _selection || !Drawer.IsPaneOpen) return;
+            if (ActionError.IsOpen) await Notice(ActionError.Title, ActionError.Message);
+            else if (followup.Children.Count > 1) followup.Children.RemoveAt(1);
+        });
+        followup.Children.Add(ActionRow(close));
     }
 
     private async Task DiagnoseAsync()
@@ -406,6 +495,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             var snapshots = await Task.WhenAll(Read(false), Read(true));
             if (token.IsCancellationRequested || revision != _revision) return;
             _live = live;
+            if (live != null && Drawer.IsPaneOpen) _observe?.Invoke(live.Rows.Concat(snapshots[1] ?? []));
             _topology.IsEnabled = live != null;
             _totals.Text = live == null ? "—" : $"↑ {Format.Bytes(live.Upload)}    ↓ {Format.Bytes(live.Download)}";
             if (Drawer.IsPaneOpen && TopologyScroll.Visibility == Visibility.Visible)
@@ -430,13 +520,18 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         DateTimeOffset.TryParse(row.Start, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeUniversal, out var start) ? start : DateTimeOffset.MinValue;
 
+    internal void SetFilter(string value) => Filter.Text = value;
+
+    private async void FilterClicked(object sender, RoutedEventArgs args)
+    {
+        try { await ConnectionQuery.EditAsync(this, Filter); }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error); }
+    }
+
     private void ApplyFilter()
     {
         var query = Filter.Text.Trim();
-        bool Match(string? value) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
-        var matches = query.Length == 0 ? _rows : _rows.Where(row =>
-            Match(row.Host) || Match(row.Address) || Match(row.Process) || Match(row.ProcessPath)
-            || Match(row.Network) || Match(row.Rule) || Match(row.Chain)).ToArray();
+        var matches = query.Length == 0 ? _rows : _rows.Where(ConnectionQuery.Parse(query)).ToArray();
         _rendering = true;
         try
         {
@@ -470,6 +565,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         foreach (var previous in args.RemovedItems.OfType<ConnectionItem>()) previous.SetSelected(false);
         foreach (var current in args.AddedItems.OfType<ConnectionItem>()) current.SetSelected(true);
         if (_rendering || ConnectionList.SelectedItem is not ConnectionItem item) return;
+        _observe = null;
         SheetTitle.Text = L("连接详情");
         SheetSubtitle.Visibility = DetailScroll.Visibility = Visibility.Visible;
         TopologyScroll.Visibility = Visibility.Collapsed;
@@ -581,6 +677,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     private void PageUnloaded(object sender, RoutedEventArgs args)
     {
         ++_revision;
+        _observe = null;
         _processIcon.Clear();
         var request = _closing;
         _closing = null;
@@ -594,6 +691,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
 public sealed partial class ConnectionItem : INotifyPropertyChanged
 {
     private ConnectionRow _row;
+    internal ConnectionRow Snapshot => _row;
     internal ConnectionItem(ConnectionRow row, bool closed)
     {
         _row = row;

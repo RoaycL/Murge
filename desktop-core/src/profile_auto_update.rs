@@ -1,13 +1,14 @@
-//! Subscription refresh parity: launch, every 72h, transport retry after 15m
+//! Per-subscription updates, with launch + 72h as the default and retry after 15m
 //! or network recovery. One worker serializes passes; profile writes/reloads
 //! reuse the same guarded transaction as manual updates.
-use crate::error::IpcError;
+use crate::{error::IpcError, profiles::epoch_millis_now};
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -20,13 +21,55 @@ const RETRY: Duration = Duration::from_secs(15 * 60);
 struct Profile {
     id: String,
     active: bool,
+    fetched_at: u64,
+    hours: Option<u64>,
 }
+impl Profile {
+    fn from_meta(meta: &Value) -> Option<Self> {
+        let source = &meta["source"];
+        if source["type"] != "url" {
+            return None;
+        }
+        let hours = meta["refresh"]["hours"]
+            .as_u64()
+            .filter(|h| *h <= crate::subscription::MAX_UPDATE_HOURS)
+            .or_else(|| {
+                source["serverUpdateHours"]
+                    .as_u64()
+                    .filter(|h| (1..=crate::subscription::MAX_UPDATE_HOURS).contains(h))
+            });
+        Some(Self {
+            id: meta["id"].as_str()?.to_owned(),
+            active: meta["active"].as_bool().unwrap_or(false),
+            fetched_at: source["fetchedAt"]
+                .as_u64()
+                .or_else(|| meta["updatedAt"].as_u64())
+                .unwrap_or_default(),
+            hours,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Attempt {
+    at: u64,
+    error: Option<String>,
+}
+impl Attempt {
+    fn retry(&self) -> bool {
+        self.error.as_deref() == Some(crate::error::code::UPSTREAM_UNREACHABLE)
+    }
+}
+
 type List = Arc<dyn Fn() -> BoxFuture<'static, Result<Vec<Profile>, IpcError>> + Send + Sync>;
 type Update = Arc<dyn Fn(String) -> BoxFuture<'static, Result<(), IpcError>> + Send + Sync>;
 
 pub struct ProfileAutoUpdater {
     active: AtomicBool,
     wake: Notify,
+    changed: Notify,
+    dirty: AtomicBool,
+    attempts: Mutex<BTreeMap<String, Attempt>>,
     list: List,
     update: Update,
     interval: Duration,
@@ -37,6 +80,9 @@ impl ProfileAutoUpdater {
         Arc::new(Self {
             active: AtomicBool::new(false),
             wake: Notify::new(),
+            changed: Notify::new(),
+            dirty: AtomicBool::new(false),
+            attempts: Mutex::default(),
             list,
             update,
             interval,
@@ -61,9 +107,79 @@ impl ProfileAutoUpdater {
             self.wake.notify_one();
         }
     }
-    /// False if the profile list itself could not be read. In that case the
-    /// set of individual failures cannot represent the work left to do.
-    async fn pass(&self, failed: &mut BTreeSet<String>, retry_only: bool) -> bool {
+    fn record(&self, id: &str, error: Option<&IpcError>) {
+        // Error text can include the provider URL. Expose only the typed code.
+        let attempt = Attempt {
+            at: epoch_millis_now(),
+            error: error.map(|e| e.parts().0.to_owned()),
+        };
+        self.attempts.lock().unwrap().insert(id.to_owned(), attempt);
+    }
+    fn schedule(&self, profile: &Profile) -> (Option<u64>, Attempt) {
+        let attempt = self
+            .attempts
+            .lock()
+            .unwrap()
+            .get(&profile.id)
+            .cloned()
+            .unwrap_or_default();
+        if profile.hours == Some(0) {
+            return (None, attempt);
+        }
+        let interval = if attempt.retry() {
+            self.retry
+        } else {
+            profile
+                .hours
+                .map(|h| Duration::from_secs(h * 3600))
+                .unwrap_or(self.interval)
+        };
+        let base = attempt.at.max(profile.fetched_at).min(epoch_millis_now());
+        (
+            Some(base.saturating_add(interval.as_millis() as u64)),
+            attempt,
+        )
+    }
+
+    /// Keep the manual and automatic paths on the same deadline. Do not
+    /// persist transient failure details or runtime timestamps in backups.
+    pub fn on_command(&self, channel: &str, payload: &Value, result: &mut crate::ipc::IpcResult) {
+        match channel {
+            "profiles:list" => {
+                if let Ok(Value::Array(rows)) = result {
+                    for row in rows {
+                        let Some(profile) = Profile::from_meta(row) else {
+                            continue;
+                        };
+                        let (deadline, attempt) = self.schedule(&profile);
+                        row["nextUpdate"] = deadline.into();
+                        row["updateError"] = attempt.error.into();
+                    }
+                }
+                return;
+            }
+            "profiles:update-from-source" => {
+                let Some(id) = payload[0].as_str() else {
+                    return;
+                };
+                self.record(id, result.as_ref().err());
+            }
+            "profiles:set-source-url" | "profiles:delete" if result.is_ok() => {
+                if let Some(id) = payload[0].as_str() {
+                    self.attempts.lock().unwrap().remove(id);
+                }
+            }
+            "profiles:set-refresh" | "profiles:import-from-url" if result.is_ok() => {}
+            _ => return,
+        }
+        self.dirty.store(true, Ordering::Release);
+        self.changed.notify_one();
+    }
+
+    /// None means the directory itself was unavailable: retry the whole
+    /// listing, retaining launch semantics until the first successful list.
+    async fn pass(&self, launch: bool, network: bool) -> Option<Duration> {
+        self.dirty.store(false, Ordering::Release);
         let mut profiles = match (self.list)().await {
             Ok(profiles) => profiles,
             Err(error) => {
@@ -72,70 +188,69 @@ impl ProfileAutoUpdater {
                     error.parts().0,
                     crate::file_log::detail(error.parts().1)
                 );
-                return false;
+                return None;
             }
         };
-        let ids: BTreeSet<_> = profiles.iter().map(|profile| profile.id.clone()).collect();
-        failed.retain(|id| ids.contains(id));
+        let ids: std::collections::BTreeSet<_> =
+            profiles.iter().map(|profile| profile.id.as_str()).collect();
+        self.attempts
+            .lock()
+            .unwrap()
+            .retain(|id, _| ids.contains(id.as_str()));
         profiles.sort_by_key(|profile| !profile.active);
+        let mut delay = self.interval;
         for profile in profiles {
             if !self.active.load(Ordering::SeqCst) {
                 break;
             }
-            if retry_only && !failed.contains(&profile.id) {
+            // A user can disable a later subscription while the preceding
+            // one downloads. Do not start it from a stale batch snapshot.
+            if self.dirty.load(Ordering::Acquire) {
+                return Some(Duration::ZERO);
+            }
+            let (deadline, attempt) = self.schedule(&profile);
+            let Some(deadline) = deadline else { continue };
+            let remaining = deadline.saturating_sub(epoch_millis_now());
+            if remaining > 0
+                && !(launch && profile.hours.is_none() && attempt.at == 0)
+                && !(network && attempt.retry())
+            {
+                delay = delay.min(Duration::from_millis(remaining));
                 continue;
             }
             let started = std::time::Instant::now();
-            match crate::file_log::triggered("subscription:auto", (self.update)(profile.id.clone()))
-                .await
-            {
-                Ok(()) => {
-                    failed.remove(&profile.id);
-                }
-                Err(error) => {
-                    let retry = crate::subscription::is_transport_failure(&error);
-                    let first_failure = !failed.contains(&profile.id);
-                    if !retry || first_failure {
-                        let (code, message) = error.parts();
-                        crate::diag!("[profiles] automatic subscription update failed profile_id={} active={} retry={} elapsed_ms={} code={} err={}",
-                           crate::file_log::detail(&profile.id), profile.active, retry, started.elapsed().as_millis(), code, crate::file_log::detail(message));
-                    }
-                    if retry {
-                        failed.insert(profile.id);
-                    } else {
-                        failed.remove(&profile.id);
-                    }
+            let result =
+                crate::file_log::triggered("subscription:auto", (self.update)(profile.id.clone()))
+                    .await;
+            self.record(&profile.id, result.as_ref().err());
+            if let Err(error) = result {
+                let retry = crate::subscription::is_transport_failure(&error);
+                if !retry || !attempt.retry() {
+                    let (code, message) = error.parts();
+                    crate::diag!("[profiles] automatic subscription update failed profile_id={} active={} retry={} elapsed_ms={} code={} err={}",
+                        crate::file_log::detail(&profile.id), profile.active, retry, started.elapsed().as_millis(), code, crate::file_log::detail(message));
                 }
             }
+            // A successful download may have supplied a new interval. Reread
+            // once after the batch instead of sleeping on obsolete headers.
+            delay = Duration::ZERO;
         }
-        true
+        Some(delay)
     }
     async fn run(self: Arc<Self>) {
-        let mut failed = BTreeSet::new();
-        let mut retry_full = !self.pass(&mut failed, false).await;
-        let mut regular = tokio::time::Instant::now() + self.interval;
+        let mut launch = true;
+        let mut network = false;
         while self.active.load(Ordering::SeqCst) {
-            let deadline = if retry_full || !failed.is_empty() {
-                regular.min(tokio::time::Instant::now() + self.retry)
-            } else {
-                regular
-            };
-            let woken = tokio::select! {
-                _ = self.wake.notified() => true,
-                _ = tokio::time::sleep_until(deadline) => false,
-            };
+            let delay = self.pass(launch, network).await;
+            launch &= delay.is_none() || delay == Some(Duration::ZERO);
             if !self.active.load(Ordering::SeqCst) {
                 break;
             }
-            let full = retry_full || tokio::time::Instant::now() >= regular;
-            if !full && woken && failed.is_empty() {
-                continue;
-            }
-            let listed = self.pass(&mut failed, !full).await;
-            retry_full = full && !listed;
-            if full {
-                regular = tokio::time::Instant::now() + self.interval;
-            }
+            network = tokio::select! {
+                _ = self.wake.notified() => true,
+                _ = self.changed.notified() => false,
+                _ = tokio::time::sleep(delay.unwrap_or(self.retry)) => false,
+            };
         }
     }
 }
@@ -152,15 +267,7 @@ pub fn install(app: &crate::desktop::AppHandle) {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|meta| {
-                    if meta["source"]["type"].as_str() != Some("url") {
-                        return None;
-                    }
-                    Some(Profile {
-                        id: meta["id"].as_str()?.to_owned(),
-                        active: meta["active"].as_bool().unwrap_or(false),
-                    })
-                })
+                .filter_map(Profile::from_meta)
                 .collect())
         })
     });
@@ -204,6 +311,8 @@ mod tests {
             .map(|(id, active)| Profile {
                 id: id.to_string(),
                 active: *active,
+                hours: None,
+                fetched_at: 1,
             })
             .collect()
     }
@@ -232,16 +341,123 @@ mod tests {
             RETRY,
         );
         worker.active.store(true, Ordering::SeqCst);
-        let mut failed = BTreeSet::new();
-        worker.pass(&mut failed, false).await;
+        worker.pass(true, false).await;
         assert_eq!(*calls.lock().unwrap(), vec!["a", "b", "c"]);
-        assert_eq!(failed, BTreeSet::from(["b".into()]));
-        worker.pass(&mut failed, true).await;
+        assert!(worker.attempts.lock().unwrap()["b"].retry());
+        worker.pass(false, true).await;
         assert_eq!(*calls.lock().unwrap(), vec!["a", "b", "c", "b"]);
     }
     #[tokio::test]
+    async fn disabled_and_recent_profiles_skip_launch_and_network_recovery() {
+        let now = epoch_millis_now();
+        let rows = serde_json::json!([
+            {"id":"off", "source":{"type":"url","serverUpdateHours":1},"refresh":{"hours":0}},
+            {"id":"recent", "source":{"type":"url","serverUpdateHours":2,"fetchedAt":now}},
+            {"id":"due", "source":{"type":"url","serverUpdateHours":24,"fetchedAt":now - 3_700_000},"refresh":{"hours":1}}
+        ]);
+        let list = rows.clone();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let worker = ProfileAutoUpdater::new(
+            Arc::new(move || {
+                let profiles = list
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Profile::from_meta)
+                    .collect();
+                Box::pin(async move { Ok(profiles) })
+            }),
+            Arc::new(move |id| {
+                observed.lock().unwrap().push(id);
+                Box::pin(async { Ok(()) })
+            }),
+            INTERVAL,
+            RETRY,
+        );
+        worker.active.store(true, Ordering::SeqCst);
+        worker.record(
+            "off",
+            Some(&IpcError::code(
+                crate::error::code::UPSTREAM_UNREACHABLE,
+                "secret",
+            )),
+        );
+        worker.pass(true, false).await;
+        worker.pass(false, true).await;
+        assert_eq!(*calls.lock().unwrap(), vec!["due"]);
+        let mut listed = Ok(rows);
+        worker.on_command("profiles:list", &Value::Null, &mut listed);
+        let listed = listed.unwrap();
+        assert!(!listed.to_string().contains("secret"));
+        assert!(listed[0]["nextUpdate"].is_null());
+        assert_eq!(listed[1]["nextUpdate"], now + 7_200_000);
+        assert!(listed[2]["nextUpdate"].as_u64().unwrap() >= now + 3_600_000);
+    }
+
+    #[tokio::test]
+    async fn disabling_a_queued_subscription_during_download_cancels_its_launch() {
+        let paused = Arc::new(AtomicBool::new(false));
+        let is_paused = paused.clone();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let downloading = Arc::new(Notify::new());
+        let ready = downloading.clone();
+        let finish = Arc::new(Notify::new());
+        let proceed = finish.clone();
+        let worker = ProfileAutoUpdater::new(
+            Arc::new(move || {
+                let mut rows = profiles(&[("a", true), ("b", false), ("c", false)]);
+                if is_paused.load(Ordering::SeqCst) {
+                    rows[1].hours = Some(0);
+                }
+                Box::pin(async move { Ok(rows) })
+            }),
+            Arc::new(move |id| {
+                let ready = ready.clone();
+                let proceed = proceed.clone();
+                observed.lock().unwrap().push(id.clone());
+                Box::pin(async move {
+                    if id == "a" {
+                        ready.notify_one();
+                        proceed.notified().await;
+                    }
+                    Ok(())
+                })
+            }),
+            INTERVAL,
+            RETRY,
+        );
+        worker.active.store(true, Ordering::SeqCst);
+        let running = worker.clone();
+        let pass = tokio::spawn(async move { running.pass(true, false).await });
+        tokio::time::timeout(Duration::from_secs(5), downloading.notified())
+            .await
+            .unwrap();
+        paused.store(true, Ordering::SeqCst);
+        worker.on_command(
+            "profiles:set-refresh",
+            &serde_json::json!(["b"]),
+            &mut Ok(Value::Null),
+        );
+        finish.notify_one();
+        assert_eq!(pass.await.unwrap(), Some(Duration::ZERO));
+        worker.pass(true, false).await;
+        assert_eq!(*calls.lock().unwrap(), vec!["a", "c"]);
+    }
+
+    #[tokio::test]
     async fn removed_profiles_are_not_retried_and_stop_ends_a_pass() {
-        let list: List = Arc::new(|| Box::pin(async { Ok(profiles(&[("current", true)])) }));
+        let list: List = Arc::new(|| {
+            Box::pin(async {
+                Ok(vec![Profile {
+                    id: "current".into(),
+                    active: true,
+                    hours: None,
+                    fetched_at: epoch_millis_now(),
+                }])
+            })
+        });
         let count = Arc::new(AtomicUsize::new(0));
         let observed = count.clone();
         let worker = ProfileAutoUpdater::new(
@@ -254,12 +470,18 @@ mod tests {
             RETRY,
         );
         worker.active.store(true, Ordering::SeqCst);
-        let mut failed = BTreeSet::from(["deleted".into()]);
-        worker.pass(&mut failed, true).await;
-        assert!(failed.is_empty());
+        worker.record(
+            "deleted",
+            Some(&IpcError::code(
+                crate::error::code::UPSTREAM_UNREACHABLE,
+                "network",
+            )),
+        );
+        worker.pass(false, true).await;
+        assert!(worker.attempts.lock().unwrap().is_empty());
         assert_eq!(count.load(Ordering::SeqCst), 0);
         worker.stop();
-        worker.pass(&mut failed, false).await;
+        worker.pass(true, false).await;
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
     async fn recv(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {

@@ -290,6 +290,62 @@ async fn host(_: &str, ports: &Value, _: &Value) -> Value {
     unavailable_host(ports)
 }
 
+/// Only selectors with a single reported target have a meaningful current path.
+/// Never infer a route from the first child, the group's name or a latency sample.
+pub(crate) fn global_route(proxies: &Value) -> Value {
+    let mut path = Vec::new();
+    let mut name = "GLOBAL";
+    let mut outcome = "unknown";
+    while path.len() < 32 && !path.contains(&name) {
+        path.push(name);
+        let proxy = &proxies[name];
+        let Some(kind) = proxy["type"].as_str() else {
+            break;
+        };
+        match kind.to_ascii_lowercase().as_str() {
+            "selector" | "urltest" | "fallback" | "smart" => {
+                let Some(next) = proxy["now"].as_str().filter(|s| !s.is_empty()) else {
+                    break;
+                };
+                name = next;
+            }
+            "loadbalance" | "relay" | "pass" | "" => break,
+            _ if proxy["all"].is_array() || name == "GLOBAL" => break,
+            kind => {
+                outcome = match kind {
+                    "direct" => "direct",
+                    "reject" | "rejectdrop" => "reject",
+                    _ => "node",
+                };
+                break;
+            }
+        }
+    }
+    json!({"path":path,"outcome":outcome})
+}
+
+fn diagnostic_ports(core: &Value, live: &Value) -> Value {
+    let mut ports = vec![];
+    for (label, key, upstream) in [
+        ("mixed", "mixedPort", "mixed-port"),
+        ("http", "httpPort", "port"),
+        ("socks", "socksPort", "socks-port"),
+        ("controller", "controllerPort", "external-controller"),
+    ] {
+        let saved = core[key].as_u64();
+        let running = live[upstream].as_u64();
+        for port in [saved, running.filter(|p| Some(*p) != saved)]
+            .into_iter()
+            .flatten()
+        {
+            if (1..=65535).contains(&port) {
+                ports.push(json!({"label":label,"port":port,"ownerPids":[],"ownedByKernel":null}));
+            }
+        }
+    }
+    Value::Array(ports)
+}
+
 pub async fn collect(
     paths: &AppPaths,
     settings: &SettingsStore,
@@ -304,25 +360,26 @@ pub async fn collect(
     let settings = settings.get();
     let core = crate::enhancements::coerce_core_settings(&models.core.get());
     let config = crate::enhancements::coerce_tun_config(&models.tun_config.get());
-    let ports = Value::Array(
-        [
-            ("mixed", "mixedPort"),
-            ("http", "httpPort"),
-            ("socks", "socksPort"),
-            ("controller", "controllerPort"),
-        ]
-        .iter()
-        .filter_map(|(label, key)| {
-            let port = core[*key].as_u64()?;
-            if !(1..=65535).contains(&port) {
-                return None;
+    let live = if kernel["phase"] == "running" {
+        match crate::ipc::controller_client(models) {
+            Ok(client) => {
+                tokio::time::timeout(std::time::Duration::from_secs(2), client.get_config())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
             }
-            Some(json!({"label":label,"port":port,"ownerPids":[],"ownedByKernel":null}))
-        })
-        .collect(),
-    );
+            Err(_) => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let ports = diagnostic_ports(&core, &live);
     let host = host(
-        config["device"].as_str().unwrap_or_default(),
+        live["tun"]["device"]
+            .as_str()
+            .or_else(|| config["device"].as_str())
+            .unwrap_or_default(),
         &ports,
         &kernel["pid"],
     )
@@ -347,6 +404,9 @@ pub async fn collect(
         "arch":if cfg!(target_arch="x86_64"){"x64"}else if cfg!(target_arch="aarch64"){"arm64"}else{std::env::consts::ARCH}},
         "startup":crate::startup_timeline::snapshot(),
         "runtime":{"kernel":{"phase":kernel["phase"],"pid":kernel["pid"]},
+        "ports":{"mixed":live["mixed-port"].as_u64(),"http":live["port"].as_u64(),
+            "socks":live["socks-port"].as_u64(),
+            "controller":if live.is_object() { core["controllerPort"].as_u64() } else { None }},
         "systemProxy":{"desired":settings.system_proxy_desired,"phase":proxy["phase"],"port":proxy["port"]},
         "tun":{"desired":settings.tun_desired,"phase":tun["phase"]}},"host":host,
         "recentErrors":errors,"collectionWarnings":warnings,"logWriteFailure":failure,
@@ -356,6 +416,34 @@ pub async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_tracks_both_ports_and_never_exposes_controller_address() {
+        let rows = diagnostic_ports(
+            &json!({"mixedPort":7890,"controllerPort":9090}),
+            &json!({"mixed-port":7900,"port":0,"socks-port":65536,"external-controller":"private:123"}),
+        );
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["port"], 7900);
+        assert!(!rows.to_string().contains("private"));
+    }
+
+    #[test]
+    fn exit_follows_nested_groups_but_never_guesses_dynamic_or_cyclic_routes() {
+        let mut data = json!({"GLOBAL":{"type":"Selector","now":"A"},
+            "A":{"type":"URLTest","now":"leaf"},"leaf":{"type":"Direct"}});
+        assert_eq!(
+            global_route(&data),
+            json!({"path":["GLOBAL","A","leaf"],"outcome":"direct"})
+        );
+        data["A"]["type"] = json!("LoadBalance");
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+        data["A"] = json!({"type":"Selector","now":"GLOBAL"});
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+        data["A"]["now"] = json!("MISSING");
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+    }
+
     #[test]
     fn error_summary_preserves_categories_and_never_exposes_raw_log_data() {
         let root = tempfile::tempdir().unwrap();

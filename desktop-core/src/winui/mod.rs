@@ -29,6 +29,7 @@ enum Request {
     Connections {},
     ConnectionSnapshot {},
     Policies {},
+    PolicySnapshot {},
     Rules {},
     Close {
         id: String,
@@ -125,6 +126,7 @@ fn connection_row(connection: &Value) -> Result<Value, IpcError> {
         "id": id, "host": if host.is_empty() { ip } else { host }, "address": address,
         "process": text(meta, "process"), "processPath": text(meta, "processPath"), "network": text(meta, "network"),
         "rule": format!("{} {}",text(connection, "rule"),text(connection, "rulePayload")).trim(),
+        "ruleType": text(connection, "rule"), "rulePayload": text(connection, "rulePayload"),
         "chain": hops.join(" → "), "hops": hops, "start": text(connection,"start"),
         "upload": connection["upload"].as_i64().ok_or_else(invalid_response)?,
         "download": connection["download"].as_i64().ok_or_else(invalid_response)?,
@@ -173,7 +175,9 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
             )?;
             Ok(json!({
                 "version": version["version"], "mode": config["mode"].as_str().ok_or_else(invalid_response)?,
-                "mixedPort": config["mixed-port"].as_u64().unwrap_or(0), "controllerPort": port,
+                "httpPort": config["port"].as_i64().unwrap_or(-1),
+                "socksPort": config["socks-port"].as_i64().unwrap_or(-1),
+                "mixedPort": config["mixed-port"].as_i64().unwrap_or(-1), "controllerPort": port,
                 "tun": config["tun"]["enable"].as_bool().unwrap_or(false),
                 "connections": stats["connections"].as_array().ok_or_else(invalid_response)?.len(),
                 "upload": stats["uploadTotal"], "download":stats["downloadTotal"], "memory":stats["memory"]
@@ -208,6 +212,7 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                         json!({
                             "index": index + 1, "type": r["type"], "payload":r["payload"],
                             "proxy":r["proxy"], "hits": r["extra"]["hitCount"],
+                            "lastHit": r["extra"]["hitAt"].as_str(),
                             "disabled": r["extra"]["disabled"].as_bool().unwrap_or(false)
                         })
                     })
@@ -215,6 +220,28 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
             ))
         }
         Request::Policies {} => policy_groups(&client.get_proxies().await?),
+        Request::PolicySnapshot {} => {
+            let snapshot = client.get_proxies().await?;
+            let groups = policy_groups(&snapshot)?;
+            // Share one bounded history per proxy, even for nodes used by many groups.
+            let mut history = serde_json::Map::new();
+            for (name, proxy) in snapshot["proxies"]
+                .as_object()
+                .ok_or_else(invalid_response)?
+            {
+                let Some(samples) = proxy["history"].as_array() else {
+                    continue;
+                };
+                let delays: Vec<_> = samples[samples.len().saturating_sub(10)..]
+                    .iter()
+                    .filter_map(|sample| sample["delay"].as_i64())
+                    .collect();
+                if !delays.is_empty() {
+                    history.insert(name.clone(), json!(delays));
+                }
+            }
+            Ok(json!({ "groups": groups, "history": history }))
+        }
         Request::Select { group, member } | Request::Pin { group, member } => {
             let (group, member) = mihomo::parse_proxy_selection(&json!(group), &json!(member))?;
             let proxies = client.get_proxies().await?;

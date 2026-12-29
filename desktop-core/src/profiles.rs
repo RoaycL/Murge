@@ -483,6 +483,21 @@ impl ProfileRepository {
         Ok(meta)
     }
 
+    /// Refresh preferences belong to the profile, not to provider-supplied
+    /// metadata. A preference change never advances the document timestamp.
+    pub fn set_refresh(&self, id: &str, refresh: Value) -> ProfileResult<Value> {
+        let mut meta = self.read_meta(id)?;
+        if meta["source"]["type"] != "url" {
+            return Err(IpcError::invalid_argument("只有远程订阅可以设置自动更新"));
+        }
+        meta["refresh"] = refresh;
+        self.write_bytes(
+            &self.meta_path(id)?,
+            &serde_json::to_string(&meta).expect("meta serializes"),
+        )?;
+        Ok(meta)
+    }
+
     pub fn replace_source(&self, id: &str, source: &Value) -> ProfileResult<Value> {
         let profile = self.get(id)?;
         let mut meta = profile["meta"].clone();

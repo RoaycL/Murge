@@ -18,6 +18,7 @@ async fn snapshot_uses_controller_totals_and_preserves_hop_boundaries() {
             json!({
                 "uploadTotal": 5_000_000_000_i64, "downloadTotal": 401, "memory": 300,
                 "connections": [{"id":"a", "upload":2, "download":3,
+                    "rule":"RuleSet", "rulePayload":"A B",
                     "metadata":{"host":"example.test"}, "chains":["A → B", "Group"]}]
             })
             .to_string(),
@@ -30,12 +31,36 @@ async fn snapshot_uses_controller_totals_and_preserves_hop_boundaries() {
     assert_eq!(snapshot["upload"], 5_000_000_000_i64);
     assert_eq!(snapshot["download"], 401);
     assert_eq!(snapshot["rows"][0]["hops"], json!(["Group", "A → B"]));
+    assert_eq!(snapshot["rows"][0]["ruleType"], "RuleSet");
+    assert_eq!(snapshot["rows"][0]["rulePayload"], "A B");
     assert_eq!(
         snapshot["rows"],
         execute(Request::Connections {}, settings(&server))
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn policy_snapshot_keeps_failures_distinct_from_untested_nodes() {
+    let server = MockServer::start("fixture", |method, path, _| {
+        if (method, path) != ("GET", "/proxies") {
+            return (404, String::new());
+        }
+        let samples: Vec<_> = (0..12).rev().map(|delay| json!({"delay":delay})).collect();
+        let snapshot = json!({"proxies":{
+            "Route":{"name":"Route","type":"Selector","all":["A","B","C"]},
+            "A":{"name":"A","type":"ss","history": samples},
+            "B":{"name":"B","type":"ss","history":[{},{"delay":null}]},
+            "C":{"name":"C","type":"ss","history":[]}
+        }});
+        (200, snapshot.to_string())
+    });
+    let result = execute(Request::PolicySnapshot {}, settings(&server))
+        .await
+        .unwrap();
+    assert_eq!(result["groups"][0]["members"], json!(["A", "B", "C"]));
+    assert_eq!(result["history"], json!({"A":[9,8,7,6,5,4,3,2,1,0]}));
 }
 
 #[tokio::test]
@@ -176,7 +201,7 @@ async fn close_requires_the_target_to_disappear_not_just_a_204() {
 #[tokio::test]
 async fn rule_order_is_the_match_order_and_unknown_hits_are_not_zero() {
     let rules = json!({"rules":[
-        {"index":9,"type":"Domain","payload":"example.org","proxy":"Route","size":1,"extra":{"hitCount":0,"disabled":true}},
+        {"index":9,"type":"Domain","payload":"example.org","proxy":"Route","size":1,"extra":{"hitCount":2,"hitAt":"2026-01-01T00:00:00Z","disabled":true}},
         {"index":2,"type":"Match","payload":"","proxy":"DIRECT","size":1}
     ]});
     let server = MockServer::start("fixture", move |_, path, _| match path {
@@ -187,8 +212,8 @@ async fn rule_order_is_the_match_order_and_unknown_hits_are_not_zero() {
     assert_eq!(
         rules,
         json!([
-            {"index":1,"type":"Domain","payload":"example.org","proxy":"Route","hits":0,"disabled":true},
-            {"index":2,"type":"Match","payload":"","proxy":"DIRECT","hits":null,"disabled":false}
+            {"index":1,"type":"Domain","payload":"example.org","proxy":"Route","hits":2,"lastHit":"2026-01-01T00:00:00Z","disabled":true},
+            {"index":2,"type":"Match","payload":"","proxy":"DIRECT","hits":null,"lastHit":null,"disabled":false}
         ])
     );
 }

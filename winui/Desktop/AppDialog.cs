@@ -162,6 +162,7 @@ internal sealed partial class AppDialog : Grid
         finally
         {
             owner.Children.Remove(this);
+            Ui.Window.ResumePendingScene();
             if (origin is { IsLoaded: true, IsEnabled: true }) origin.Focus(FocusState.Programmatic);
         }
     }

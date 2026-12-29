@@ -43,6 +43,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     public PoliciesPage()
     {
         InitializeComponent();
+        LoadLayout();
         _groupIcon = new(GroupIcon);
         EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
@@ -115,6 +116,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         ++_refresh; // A poll started before navigating cannot replace the newly opened group.
         MemberSearch.Text = "";
         MemberSearch.Visibility = Visibility.Collapsed;
+        AvailableOnly.IsChecked = false;
         _preferredGroup = name;
         SelectionError.IsOpen = false;
         ParentGroup.Visibility = _parents.TryPeek(out var parent) ? Visibility.Visible : Visibility.Collapsed;
@@ -156,6 +158,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (_active?.Name == name) await ProbeAsync();
         }));
         if (!Core.IsStandalone) return menu;
+        if (_profile.Length > 0)
+            menu.Items.Add(Option(Pinned(name) ? L("取消置顶") : L("置顶策略组"), () => TogglePin(name)));
         menu.Items.Add(new MenuFlyoutSeparator());
         if (localId.Length == 0)
             menu.Items.Add(Option(L("新建策略组"), () => EditLocal(null, true)));
@@ -336,25 +340,28 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         {
             var tile = _tiles[group.Name];
             var localId = _localGroups.GetValueOrDefault(group.Name, "");
-            if (tile.Button.Tag as string != localId)
+            var menuKey = (localId, _profile, Pinned(group.Name));
+            if (!menuKey.Equals(tile.Button.Tag))
             {
                 tile.Button.ContextFlyout = GroupMenu(group.Name, localId);
-                tile.Button.Tag = localId;
+                tile.Button.Tag = menuKey;
             }
             bool selected = group.Name == _active?.Name;
             tile.Selected.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
             tile.Button.BorderBrush = Tint(selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
-            tile.Kind.Text = KindName(group.Type);
+            tile.Kind.Text = Pinned(group.Name) ? $"{L("已置顶")} · {KindName(group.Type)}" : KindName(group.Type);
             tile.Current.Text = group.Current.Length == 0 ? LF($"{group.Members.Length} 个节点") : group.Current;
             ToolTipService.SetToolTip(tile.Button, $"{group.Name} · {tile.Current.Text}");
             tile.Icon.Show(group.Icon, group.Name);
         }
     }
 
-    private void ResizeTiles(object sender, SizeChangedEventArgs args)
+    private void ResizeTiles(object sender, SizeChangedEventArgs args) => ResizeCards();
+
+    private void ResizeCards()
     {
-        if (MemberList.ItemsPanelRoot is not ItemsWrapGrid grid) return;
-        double width = Math.Max(1, args.NewSize.Width - 2);
+        if (MemberList.ItemsPanelRoot is not ItemsWrapGrid grid || MemberList.ActualWidth <= 0) return;
+        double width = Math.Max(1, MemberList.ActualWidth - 2);
         grid.ItemWidth = Math.Floor(width / Math.Max(1, (int)(width / 142)));
         grid.ItemHeight = 14 + Math.Max(94, Ui.Scale(94));
     }
@@ -368,6 +375,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void MemberLoaded(object sender, RoutedEventArgs args)
     {
         var tile = (Border)sender;
+        ResizeCards();
         _members.Add(tile);
         DisplayMember(tile);
     }
@@ -385,6 +393,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _testingGroup = false;
         _testing.Clear();
         _delays.Clear();
+        _manual.Clear();
         GroupProgress.Text = "";
         MemberTools.IsEnabled = true;
     }
@@ -400,7 +409,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             fill.Background = Tint(selected ? "AccentFillColorDefaultBrush" : "ButtonBackground");
             fill.Opacity = selected ? 0.12 : 1;
         }
-        if (tile.FindName("NodeName") is TextBlock titleBlock) titleBlock.FontSize = Ui.Scale(16);
+        if (tile.FindName("NodeName") is TextBlock titleBlock && tile.FindName("CountryFlag") is Image flag)
+            ShowName(tile, name, titleBlock, flag);
         var nested = _byName.GetValueOrDefault(name);
         if (tile.FindName("NestedType") is TextBlock kind)
         {
@@ -419,16 +429,28 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         bool testing = _testing.Contains(name);
         test.IsEnabled = !testing && !_testingGroup;
         var result = _delays.GetValueOrDefault(name);
-        var status = testing ? L("测速中…") : result?.Text ?? L("选择测试");
+        var delay = Delay(name);
+        var measured = Samples(name).Length > 0;
+        var status = testing ? L("测速中…") : result?.Text ?? (!measured ? L("选择测试") :
+            delay > 0 ? $"{delay} ms" : L("不可用"));
         var latency = (TextBlock)test.Content;
         latency.Text = status;
         latency.FontSize = Ui.Scale(15);
-        latency.Opacity = testing || result != null || Ui.Window.ContrastEnabled ? 1 : 0.72;
-        latency.Foreground = testing || result == null ? Tint("TextFillColorSecondaryBrush") : LatencyBrush(result.Delay);
-        var detail = testing ? status : result?.Detail ?? L("节点测速");
+        latency.Opacity = testing || measured || Ui.Window.ContrastEnabled ? 1 : 0.72;
+        latency.Foreground = testing || !measured ? Tint("TextFillColorSecondaryBrush") : LatencyBrush(delay);
+        var detail = testing ? status : HistoryDetail(name, result?.Detail ?? L("节点测速"));
         AutomationProperties.SetName(test, $"{name} · {L("节点测速")} · {status}");
         AutomationProperties.SetHelpText(test, detail);
         ToolTipService.SetToolTip(test, detail);
+        if (tile.FindName("HistoryCaption") is TextBlock summary)
+        {
+            summary.Visibility = _layout.Rows && measured ? Visibility.Visible : Visibility.Collapsed;
+            if (summary.Visibility == Visibility.Visible)
+            {
+                summary.Text = HistorySummary(Samples(name));
+                ToolTipService.SetToolTip(summary, detail);
+            }
+        }
     }
 
     private sealed record DelayResult(string Text, long Delay, string Detail);
@@ -476,7 +498,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
         ++_refresh;
         // Keep URLTest/Fallback pins intact by probing individual members, never the group endpoint.
-        string[] targets = single == null ? group.Members.Distinct(StringComparer.Ordinal).ToArray() : [single];
+        string[] targets = single == null ? MemberList.Items.Cast<string>().Distinct(StringComparer.Ordinal).ToArray() : [single];
+        if (targets.Length == 0) return;
         int revision = single == null ? ++_probe : _probe, next = 0, completed = 0;
         if (single == null)
         {
@@ -484,7 +507,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             GroupProgress.Text = L("测速中…");
         }
         _testing.UnionWith(targets);
-        MemberTools.IsEnabled = false;
+        UpdateAction();
         foreach (var tile in _members) DisplayMember(tile);
 
         async Task Worker()
@@ -495,6 +518,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 var result = await MeasureAsync(group.Name, member, fixture);
                 if (revision != _probe || !Drawer.IsPaneOpen || !IsLoaded) return;
                 _delays[member] = result;
+                _manual[member] = [.. (_manual.GetValueOrDefault(member) ?? []).TakeLast(9), result.Delay];
                 _testing.Remove(member);
                 if (single == null) GroupProgress.Text = LF($"测速 {++completed}/{targets.Length}");
                 foreach (var tile in _members)
@@ -510,9 +534,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (revision == _probe)
             {
                 _testingGroup = false;
-                GroupProgress.Text = "";
-                MemberTools.IsEnabled = _testing.Count == 0;
-                foreach (var tile in _members) DisplayMember(tile);
+                if (_testing.Count == 0) Render();
             }
         }
     }
@@ -557,7 +579,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         cancellationToken.ThrowIfCancellationRequested();
         if (_switch is not null || _changingMode || _testingGroup || _testing.Count != 0) return;
         var request = ++_refresh;
-        var groups = await Core.PoliciesAsync(cancellationToken);
+        var snapshot = await Core.PolicySnapshotAsync(cancellationToken);
+        var groups = snapshot.Groups;
         cancellationToken.ThrowIfCancellationRequested();
         if (request != _refresh) return;
         if (Core.IsStandalone)
@@ -583,6 +606,13 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 var state = await Call("local:get-state");
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request != _refresh) return;
+                var profile = state.Get("profile").Str("id");
+                if (profile != _profile)
+                {
+                    ResetProbes();
+                    _pending = null;
+                    _profile = profile;
+                }
                 ShowLocalNodes(state);
             }
             catch (CoreException error)
@@ -590,6 +620,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request != _refresh) return;
                 _localGroups.Clear();
+                _profile = "";
                 LocalPanel.Visibility = Visibility.Collapsed;
                 Ui.Window.Report(error, L("本地节点读取失败，仍可使用内核策略组"));
             }
@@ -597,6 +628,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             foreach (var name in names) _order.TryAdd(name, _order.Count);
             _nextOrderRead = Environment.TickCount64 + 60_000;
         }
+        _history = snapshot.History;
         _groups = _order.Count == 0 ? groups :
             groups.OrderBy(group => _order.GetValueOrDefault(group.Name, int.MaxValue)).ToArray();
         _byName.Clear();
@@ -636,16 +668,14 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             if (Drawer.IsPaneOpen && !navigate && group?.Name != _preferredGroup) Drawer.IsPaneOpen = false;
             GroupHeading.Text = query.Length == 0 ? L("策略组") : LF($"策略组  {groups.Length}");
-            ShowGroups(groups);
+            ShowGroups(_layout.Pins.ContainsKey(_profile) ? groups.OrderByDescending(g => Pinned(g.Name)).ToArray() : groups);
             EmptyGroups.Text = _groups.Length == 0 ? L("暂无策略组") : L("无匹配的策略组");
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
             var selectable = group?.CanChoose == true;
             var testable = Core.IsStandalone && group != null;
             MemberList.SelectionMode = selectable || testable ? ListViewSelectionMode.Single : ListViewSelectionMode.None;
-            var search = MemberSearch.Text.Trim();
-            var members = group?.Members ?? [];
-            if (search.Length != 0) members = members.Where(m => Matches(m, search)).ToArray();
+            var members = Filtered(group?.Members ?? []);
             ShowList(MemberList, members, selectable ? _pending ?? group?.Highlight :
                 testable ? (sameGroup ? MemberList.SelectedItem as string : null) ?? group?.Current : null);
             foreach (var tile in _members) DisplayMember(tile);
@@ -660,7 +690,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             ToolTipService.SetToolTip(FixedMember, FixedMember.Text);
             ToolTipService.SetToolTip(CurrentMember, CurrentMember.Text);
             EmptyMembers.Text = group is null ? L("请选择策略组") :
-                group.Members.Length == 0 ? L("当前策略组没有节点") : L("无匹配的节点");
+                group.Members.Length == 0 ? L("当前策略组没有节点") : AvailableOnly.IsChecked == true
+                    ? L("暂无可用节点。关闭“只看可用”后可重新测速。") : L("无匹配的节点");
             EmptyMembers.Visibility = members.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateAction();
         }
@@ -688,8 +719,11 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     {
         GroupSearch.IsEnabled = GroupList.IsEnabled = _switch is null;
         ParentGroup.IsEnabled = _switch is null;
-        MemberTools.IsEnabled = _active is { Members.Length: > 0 } && !_testingGroup && _testing.Count == 0;
-        MemberSearch.IsEnabled = MemberList.IsEnabled = _switch is null && _active is not null;
+        MemberList.IsEnabled = _switch is null && _active is not null;
+        MemberSort.IsEnabled = AvailableOnly.IsEnabled = MemberLayout.IsEnabled =
+            FindMember.IsEnabled = MemberSearch.IsEnabled =
+            MemberList.IsEnabled && !_testingGroup && _testing.Count == 0;
+        MemberTools.IsEnabled = MemberList.Items.Count > 0 && MemberSearch.IsEnabled;
         ApplyButton.Content = _switch != null ? L("应用中…") : _active?.CanPin == true ? L("固定节点") : L("切换节点");
         ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&
             MemberList.SelectedItem is string name && name != _active.Confirmed;

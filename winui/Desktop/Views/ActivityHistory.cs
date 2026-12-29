@@ -14,13 +14,9 @@ internal sealed partial class ActivitySession
 
 internal sealed partial class ActivityPage
 {
-    private Task ShowUsage() => OpenHistoryAsync(async range =>
-    {
-        var reads = await Task.WhenAll(Call("usage-history:get-window", range), Call("usage-history:process-ranking", range));
-        return (reads[0], reads[1]);
-    });
+    private Task ShowUsage() => OpenHistoryAsync(range => Call("usage-history:analysis", range));
 
-    internal async Task OpenHistoryAsync(Func<string, Task<(JsonElement Window, JsonElement Apps)>> read)
+    internal async Task OpenHistoryAsync(Func<string, Task<JsonElement>> read)
     {
         int current = ++reportId, revision = 0, calendarPeriod = 0;
         // A range change is allowed while the old read is in flight. Only the
@@ -34,6 +30,10 @@ internal sealed partial class ActivityPage
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var summary = Stack();
         var rankings = Stack();
+        var breakdown = Stack();
+        breakdown.Visibility = Visibility.Collapsed;
+        var profiles = Stack();
+        long? selected = null;
         var apps = Stack();
         var calendar = new Expander
         {
@@ -46,7 +46,7 @@ internal sealed partial class ActivityPage
             session.HistoryMetric = index;
             RenderMetric();
         }, session.HistoryMetric);
-        var body = Stack(summary, tabs, rankings, apps);
+        var body = Stack(summary, tabs, breakdown, rankings, profiles, apps);
         body.Visibility = Visibility.Collapsed;
         var actions = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
         var ranges = Segments(names, index =>
@@ -98,12 +98,43 @@ internal sealed partial class ActivityPage
             status.Text = text;
         }
 
+        void SelectBucket(JsonElement source, JsonElement bucket)
+        {
+            if (!Active() || !source.Equals(snapshot)) return;
+            var at = bucket.Get("bucketStart").GetInt64();
+            selected = selected == at ? null : at;
+            breakdown.Children.Clear();
+            breakdown.Visibility = selected.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            rankings.Visibility = profiles.Visibility = apps.Visibility =
+                selected.HasValue ? Visibility.Collapsed : Visibility.Visible;
+            if (!selected.HasValue) return;
+            var period = PeriodLabel(at, session.HistoryRange >= 2);
+            var close = Dashboard.Quiet(L("返回整个时段"), () =>
+            {
+                SelectBucket(source, bucket);
+                return Task.CompletedTask;
+            }, "\uE711");
+            AutomationProperties.SetAutomationId(close, "HistoryReturn");
+            var label = Dashboard.Heading(period);
+            label.FontSize = Ui.Scale(13);
+            breakdown.Children.Add(Dashboard.Line(label, close));
+            breakdown.Children.Add(Caption($"↑ {SizeText(RecordedBytes(bucket, "up"))}    ↓ {SizeText(RecordedBytes(bucket, "down"))}    {L("连接数")} {bucket.Int("count"):N0}"));
+            var top = Stack();
+            var split = Stack();
+            RenderHistoryApps(bucket.Get("apps"), top, true);
+            RenderProfileUsage(bucket, snapshot.Get("profileNames"), split);
+            breakdown.Children.Add(top);
+            breakdown.Children.Add(split);
+            breakdown.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+        }
+
         void RenderMetric()
         {
             if (snapshot.ValueKind != JsonValueKind.Object) return;
             var metric = session.HistoryMetric;
             var range = session.HistoryRange;
-            RenderHistoryChart(snapshot, names[range], range >= 2, metric, metric == 0 ? L("总流量") : metrics[metric], summary, rankings);
+            RenderHistoryChart(snapshot, names[range], range >= 2, metric, metric == 0 ? L("总流量") : metrics[metric],
+                summary, rankings, SelectBucket);
         }
 
         async Task UpdateCalendar()
@@ -154,14 +185,20 @@ internal sealed partial class ActivityPage
                     if (!Active()) return;
                 }
                 var result = await read(range);
-                if (!Active() || ticket != revision) return;
-                snapshot = result.Window;
+                if (!Active() || ticket != revision || silent && selected.HasValue) return;
+                snapshot = result;
+                selected = null;
+                rankings.Visibility = profiles.Visibility = apps.Visibility = Visibility.Visible;
+                breakdown.Children.Clear();
+                breakdown.Visibility = Visibility.Collapsed;
                 var totals = snapshot.Get("totals");
-                bool empty = RecordedBytes(totals, "total") == 0 && totals.Int("count") == 0 && !result.Apps.Get("entries").Rows().Any();
+                var processes = snapshot.Get("apps");
+                bool empty = RecordedBytes(totals, "total") == 0 && totals.Int("count") == 0 && !processes.Get("entries").Rows().Any();
                 if (!empty)
                 {
                     RenderMetric();
-                    RenderHistoryApps(result.Apps, apps);
+                    RenderProfileUsage(snapshot, snapshot.Get("profileNames"), profiles);
+                    RenderHistoryApps(processes, apps);
                 }
                 body.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
                 Message(clearing ? L("历史记录已清空。新流量将继续计入统计。") : empty ? L("暂无流量记录。") : "");
@@ -170,7 +207,7 @@ internal sealed partial class ActivityPage
             }
             catch (Exception error)
             {
-                if (!Active() || ticket != revision) return;
+                if (!Active() || ticket != revision || silent && selected.HasValue) return;
                 snapshot = default;
                 body.Visibility = Visibility.Collapsed;
                 calendar.IsEnabled = false;
@@ -196,7 +233,7 @@ internal sealed partial class ActivityPage
         {
             if (!Active() || !actions.IsEnabled || Ui.Window.ActiveDialog != null) return;
             // Leave an open dropdown and the scroll position in the full list alone.
-            if (calendar.IsExpanded || apps.Children.OfType<Expander>().Any(item => item.IsExpanded)) return;
+            if (selected.HasValue || calendar.IsExpanded || apps.Children.OfType<Expander>().Any(item => item.IsExpanded)) return;
             await Load(silent: true);
         }
         void SyncTimer()
@@ -220,10 +257,13 @@ internal sealed partial class ActivityPage
         await Load();
     }
 
+    private static string PeriodLabel(long at, bool daily) => daily
+        ? DateTimeOffset.FromUnixTimeMilliseconds(at).ToString("yyyy-MM-dd 'UTC'") : LocalForms.Time(at);
+
     // Rank the exact buckets being plotted. A second request could cross an
     // hourly boundary or include traffic not yet present in this snapshot.
     private static void RenderHistoryChart(JsonElement snapshot, string range, bool daily, int metric, string label,
-        StackPanel summary, StackPanel rankings)
+        StackPanel summary, StackPanel rankings, Action<JsonElement, JsonElement> select)
     {
         long Value(JsonElement row) => metric switch
         {
@@ -251,7 +291,21 @@ internal sealed partial class ActivityPage
         description.VerticalAlignment = VerticalAlignment.Center;
 
         var buckets = snapshot.Get("buckets").Rows().Select(row =>
-            (At: row.Get("bucketStart").GetInt64(), Value: Value(row))).ToArray();
+            (At: row.Get("bucketStart").GetInt64(), Value: Value(row), Row: row)).ToArray();
+        Button Target(FrameworkElement view, JsonElement row, string hint)
+        {
+            var button = new Button
+            {
+                Style = StyleFor("SubtleButtonStyle"), Content = view, BorderThickness = new Thickness(0),
+                Padding = new Thickness(0), MinWidth = 0, MinHeight = 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Bottom
+            };
+            ToolTipService.SetToolTip(button, hint);
+            AutomationProperties.SetName(button, hint);
+            button.Click += (_, _) => select(snapshot, row);
+            return button;
+        }
         var peak = Math.Max(1, buckets.Max(row => row.Value));
         var chart = new Grid { Height = 88, ColumnSpacing = 3 };
         AutomationProperties.SetName(chart, $"{range} · {label}");
@@ -264,22 +318,22 @@ internal sealed partial class ActivityPage
                 Style = StyleFor("UsageBar"), Height = Math.Max(2, 88 * ratio),
                 Opacity = ratio >= .75 ? 1 : .55, CornerRadius = new CornerRadius(2, 2, 0, 0)
             };
-            var hint = $"{LocalForms.Time(bucket.At)} · {FormatValue(bucket.Value)}";
-            ToolTipService.SetToolTip(bar, hint);
-            AutomationProperties.SetName(bar, hint);
-            Grid.SetColumn(bar, chart.Children.Count);
+            var target = Target(bar, bucket.Row, $"{PeriodLabel(bucket.At, daily)} · {FormatValue(bucket.Value)}");
+            Grid.SetColumn(target, chart.Children.Count);
+            AutomationProperties.SetAutomationId(target, $"HistorySlot{chart.Children.Count}");
             chart.ColumnDefinitions.Add(new ColumnDefinition());
-            chart.Children.Add(bar);
+            chart.Children.Add(target);
         }
         summary.Children.Clear();
         summary.Children.Add(line);
         summary.Children.Add(chart);
+        summary.Children.Add(Caption(L("选择柱状图或排行中的时段，查看主要应用和配置流量。")));
         rankings.Children.Clear();
         rankings.Spacing = 7;
         foreach (var bucket in buckets.Where(row => row.Value > 0).OrderByDescending(row => row.Value).ThenBy(row => row.At))
         {
-            var when = DateTimeOffset.FromUnixTimeMilliseconds(bucket.At).ToLocalTime();
-            var time = Caption(when.ToString(daily ? "M'/'d" : "HH:mm"));
+            var when = DateTimeOffset.FromUnixTimeMilliseconds(bucket.At);
+            var time = Caption(daily ? when.ToString("M'/'d 'UTC'") : when.ToLocalTime().ToString("HH:mm"));
             var value = Dashboard.Heading(FormatValue(bucket.Value));
             value.FontSize = Ui.Scale(12);
             var bar = new Grid { Height = 7, CornerRadius = new CornerRadius(4), Background = Color("ButtonBackground") };
@@ -296,13 +350,55 @@ internal sealed partial class ActivityPage
                 row.ColumnDefinitions.Add(new() { Width = cell == bar ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
                 row.Children.Add(cell);
             }
-            ToolTipService.SetToolTip(row, LocalForms.Time(bucket.At));
-            rankings.Children.Add(row);
+            var target = Target(row, bucket.Row, $"{PeriodLabel(bucket.At, daily)} · {FormatValue(bucket.Value)}");
+            target.MinHeight = 24;
+            target.VerticalContentAlignment = VerticalAlignment.Center;
+            AutomationProperties.SetAutomationId(target, $"HistoryRank{rankings.Children.Count}");
+            rankings.Children.Add(target);
         }
         if (rankings.Children.Count == 0) rankings.Children.Add(Caption(L("该时间范围内没有排名数据。")));
     }
 
-    private static void RenderHistoryApps(JsonElement processes, StackPanel apps)
+    private static void RenderProfileUsage(JsonElement source, JsonElement names, StackPanel panel)
+    {
+        panel.Children.Clear();
+        panel.Spacing = 8;
+        var totals = source.Get("totals");
+        if (totals.ValueKind != JsonValueKind.Object) totals = source;
+        long remaining = checked(RecordedBytes(totals, "up") + RecordedBytes(totals, "down"));
+        var heading = Dashboard.Heading(L("配置流量"));
+        heading.FontSize = Ui.Scale(14);
+        panel.Children.Add(heading);
+        void Add(string name, long bytes)
+        {
+            var text = new TextBlock { Text = name, FontSize = Ui.Scale(11), TextTrimming = TextTrimming.CharacterEllipsis };
+            ToolTipService.SetToolTip(text, name);
+            panel.Children.Add(Dashboard.Line(text, Caption(SizeText(bytes))));
+        }
+        var profiles = source.Get("profiles");
+        if (profiles.ValueKind == JsonValueKind.Object)
+        {
+            var rows = profiles.EnumerateObject().OrderByDescending(p => p.Value.GetInt64()).ToArray();
+            foreach (var row in rows.Take(8))
+            {
+                var value = row.Value.GetInt64();
+                var name = names.Str(row.Name);
+                Add(name.Length == 0 ? LF($"未知配置 · {row.Name}") : name, value);
+                remaining -= value;
+            }
+            if (rows.Length > 8)
+            {
+                var rest = rows.Skip(8).Sum(p => p.Value.GetInt64());
+                Add(L("其他配置"), rest);
+                remaining -= rest;
+            }
+        }
+        if (remaining > 0) Add(L("未归因"), remaining);
+        if (panel.Children.Count == 1) panel.Children.Add(Caption(L("暂无流量记录。")));
+        if (remaining > 0) panel.Children.Add(Caption(L("按采样时的活动配置统计，早期记录和跨配置样本计为未归因。")));
+    }
+
+    private static void RenderHistoryApps(JsonElement processes, StackPanel apps, bool top = false)
     {
         apps.Children.Clear();
         apps.Spacing = 9;
@@ -310,7 +406,7 @@ internal sealed partial class ActivityPage
         apps.BorderBrush = Color("DividerStrokeColorDefaultBrush");
         apps.Padding = new Thickness(0, 12, 0, 0);
         var entries = processes.Get("entries").Rows().ToArray();
-        var heading = Dashboard.Heading(L("应用流量"));
+        var heading = Dashboard.Heading(top ? L("主要应用") : L("应用流量"));
         heading.FontSize = Ui.Scale(14);
         apps.Children.Add(Dashboard.Line(heading, Caption(LF($"已采集 {SizeText(RecordedBytes(processes, "observedBytes"))}"))));
         if (entries.Length == 0) apps.Children.Add(Caption(L("该时间范围内暂无应用流量记录。")));

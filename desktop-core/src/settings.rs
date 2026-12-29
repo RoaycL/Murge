@@ -44,6 +44,9 @@ pub struct AppSettings {
     pub delay_test_url: String,
     pub silent_launch: bool,
     pub close_to_tray: bool,
+    pub close_on_node_switch: bool,
+    pub close_on_profile_switch: bool,
+    pub close_on_mode_switch: bool,
     pub proxy_guard: bool,
     pub sub_store_enabled: bool,
     pub sub_store_use_proxy: bool,
@@ -102,6 +105,9 @@ impl Default for AppSettings {
             // 静默启动: login launches stay in the tray (default on).
             silent_launch: true,
             close_to_tray: true,
+            close_on_node_switch: true,
+            close_on_profile_switch: true,
+            close_on_mode_switch: true,
             proxy_guard: true,
             sub_store_enabled: true,
             sub_store_use_proxy: false,
@@ -188,6 +194,9 @@ pub fn parse_app_settings(document: &serde_json::Value) -> AppSettings {
         // main window pops up after login.
         silent_launch: boolean("silentLaunch", defaults.silent_launch),
         close_to_tray: boolean("closeToTray", defaults.close_to_tray),
+        close_on_node_switch: boolean("closeOnNodeSwitch", defaults.close_on_node_switch),
+        close_on_profile_switch: boolean("closeOnProfileSwitch", defaults.close_on_profile_switch),
+        close_on_mode_switch: boolean("closeOnModeSwitch", defaults.close_on_mode_switch),
         proxy_guard: boolean("proxyGuard", defaults.proxy_guard),
         sub_store_enabled: boolean("subStoreEnabled", defaults.sub_store_enabled),
         sub_store_use_proxy: boolean("subStoreUseProxy", defaults.sub_store_use_proxy),
@@ -365,6 +374,12 @@ impl SettingsStore {
             delay_test_url: string("delayTestUrl", &current.delay_test_url),
             silent_launch: boolean("silentLaunch", current.silent_launch),
             close_to_tray: boolean("closeToTray", current.close_to_tray),
+            close_on_node_switch: boolean("closeOnNodeSwitch", current.close_on_node_switch),
+            close_on_profile_switch: boolean(
+                "closeOnProfileSwitch",
+                current.close_on_profile_switch,
+            ),
+            close_on_mode_switch: boolean("closeOnModeSwitch", current.close_on_mode_switch),
             proxy_guard: boolean("proxyGuard", current.proxy_guard),
             sub_store_enabled: boolean("subStoreEnabled", current.sub_store_enabled),
             sub_store_use_proxy: boolean("subStoreUseProxy", current.sub_store_use_proxy),
@@ -461,6 +476,28 @@ mod tests {
             serde_json::to_value(&saved).unwrap()
         );
         assert_eq!(store_in(&temp).get(), saved);
+    }
+
+    #[test]
+    fn switch_preferences_default_to_cleanup_and_persist_independently() {
+        let temp = TempDir::new().unwrap();
+        let store = store_in(&temp);
+        let before = store.get();
+        assert!(
+            before.close_on_node_switch
+                && before.close_on_profile_switch
+                && before.close_on_mode_switch
+        );
+        for patch in [
+            serde_json::json!({"closeOnProfileSwitch":false}),
+            serde_json::json!({"closeOnNodeSwitch":false,"closeOnModeSwitch":false}),
+            serde_json::json!({"closeOnNodeSwitch":true,"closeOnProfileSwitch":"invalid"}),
+        ] {
+            store.try_set(&AppSettingsPatch(patch)).unwrap();
+        }
+        let read = store_in(&temp).get();
+        assert!(read.close_on_node_switch);
+        assert!(!read.close_on_profile_switch && !read.close_on_mode_switch);
     }
 
     #[test]

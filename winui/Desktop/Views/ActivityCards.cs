@@ -408,7 +408,7 @@ internal sealed partial class ActivityPage
     {
         if (EditingCards || drawer.IsPaneOpen || live.Visibility != Visibility.Visible) return Task.CompletedTask;
         savedCards = order;
-        context.Visibility = Visibility.Collapsed;
+        routeLine.Visibility = context.Visibility = Visibility.Collapsed;
         cardCommands.Visibility = cardHint.Visibility = Visibility.Visible;
         Body.ContextFlyout = null;
         live.Margin = new Thickness(9, 9, 4, 0);
@@ -427,6 +427,7 @@ internal sealed partial class ActivityPage
         draggedCard = null;
         cardCommands.Visibility = cardHint.Visibility = Visibility.Collapsed;
         live.Margin = new Thickness(0);
+        routeLine.Visibility = mode == "global" && offline.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         live.Visibility = context.Visibility = offline.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         Body.ContextFlyout = ActivityMenu();
         ApplyCards(next);

@@ -28,6 +28,8 @@
   "tray.show": "显示主窗口",
   "tray.systemProxy": "系统代理",
   "tray.tun": "TUN 模式",
+  "tray.clearTerminalProxy": "清除 {0} 代理",
+  "tray.updateFailures": "{1} 个订阅中有 {0} 个更新失败。请在配置页逐项查看并重试。",
   "tray.copyTerminalProxy": "复制终端代理命令",
   "tray.networkQuality": "网络质量 · {0}",
   "tray.checkUpdate": "检查更新",

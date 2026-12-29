@@ -471,18 +471,51 @@ impl ProfilesService {
         })
     }
 
+    pub fn set_refresh(&self, id: &str, refresh: &Value) -> ProfileResult<Value> {
+        let Some(hours) = refresh.get("hours").filter(|v| {
+            v.is_null()
+                || v.as_u64()
+                    .is_some_and(|h| h <= crate::subscription::MAX_UPDATE_HOURS)
+        }) else {
+            return Err(IpcError::invalid_argument(
+                "订阅更新周期应为 1 至 168 小时，0 表示手动更新，null 表示跟随服务端",
+            ));
+        };
+        let remind = refresh["remind"]
+            .as_bool()
+            .ok_or_else(|| IpcError::invalid_argument("订阅提醒必须是布尔值"))?;
+        let _guard = self.guard();
+        self.repository
+            .set_refresh(id, json!({"hours":hours, "remind":remind}))
+    }
+
     pub fn set_source_url(&self, id: &str, url: &str) -> ProfileResult<Value> {
         let _guard = self.guard();
         let profile = self.repository.get(id)?;
         if profile["meta"]["source"]["type"] != Value::String("url".into()) {
             return Err(IpcError::invalid_argument("只有远程配置可以修改订阅地址"));
         }
-        self.source_store.set(id, url)?;
-        let mut source = profile["meta"]["source"].clone();
-        if let Some(object) = source.as_object_mut() {
-            object.insert("url".into(), Value::String(redact_credentials(url)));
+        crate::subscription::parse_subscription_url(Some(url))?;
+        let previous = self.source_store.get(id)?;
+        if previous.as_deref() == Some(url) {
+            return Ok(profile["meta"].clone());
         }
-        self.repository.replace_source(id, &source)
+        self.source_store.set(id, url)?;
+        // A different token on the same host can mean a different account.
+        let source = json!({"type":"url","url":redact_credentials(url)});
+        match self.repository.replace_source(id, &source) {
+            Ok(meta) => Ok(meta),
+            Err(error) => {
+                let restored = match previous {
+                    Some(previous) => self.source_store.set(id, &previous),
+                    None => self.source_store.delete(id),
+                };
+                restored.map_err(|_| {
+                    IpcError::internal("保存订阅信息失败，且无法恢复原地址，请重新设置订阅地址")
+                })?;
+                Err(error)
+            }
+        }
     }
 
     pub fn validate(&self, document: &str) -> ProfileResult<Value> {
@@ -881,6 +914,40 @@ mod tests {
             "{}",
             error.0
         );
+    }
+
+    #[test]
+    fn refresh_settings_survive_downloads_without_changing_the_document_clock() {
+        let (_temp, service) = service();
+        let a = service
+            .import(&import_request("S", "mode: rule\n"))
+            .unwrap();
+        let id = a["id"].as_str().unwrap();
+        let prefs = json!({"hours":0,"remind":false});
+        assert!(service.set_refresh(id, &prefs).is_err());
+        let source = json!({"type":"url","url":"https://old.example.com", "expire": 1800000000, "serverUpdateHours": 24});
+        let initial = service.repository.replace_source(id, &source).unwrap();
+        for bad in [
+            json!({}),
+            json!({"hours":-1, "remind":true}),
+            json!({"hours":169,"remind":true}),
+            json!({"hours":12,"remind":"false"}),
+        ] {
+            assert!(service.set_refresh(id, &bad).is_err());
+        }
+        let meta = service.set_refresh(id, &prefs).unwrap();
+        assert_eq!(meta["updatedAt"], initial["updatedAt"]);
+        let next = service
+            .repository
+            .replace_from_source(id, "mode: rule\n", &source)
+            .unwrap();
+        assert_eq!(next["refresh"], prefs);
+        let changed = service
+            .set_source_url(id, "https://new.example.com/sub")
+            .unwrap();
+        assert_eq!(changed["refresh"], prefs);
+        assert!(changed["source"]["expire"].is_null());
+        assert!(changed["source"]["serverUpdateHours"].is_null());
     }
 
     #[test]

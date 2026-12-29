@@ -396,6 +396,8 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.GeneralPage && theme == "light") await CheckShortcutsAsync(suffixName);
+                        if (page is Views.OverviewPage && suffixName.Length == 0) await CheckDiagnosticsAsync(overview);
                         if (page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, suffixName);
                         if (page is Views.DevicesPage or Views.ProcessesPage)
                             await CheckGroupDrawerAsync((Page)page, suffixName);
@@ -1036,8 +1038,52 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Dismissing the editor must not commit its content.");
     }
 
+    private async Task CheckShortcutsAsync(string suffix)
+    {
+        var open = EditShortcuts();
+        var dialog = ActiveDialog ?? throw new InvalidOperationException("No shortcut dialog.");
+        try
+        {
+            await WaitForViewAsync(() => dialog.Accept is { IsLoaded: true, ActualWidth: > 0 }, "Shortcut editor did not open.");
+            var fields = Descendants<TextBox>(dialog).ToList();
+            if (fields.Count != Shortcuts().Count) throw new InvalidOperationException("Missing shortcut field.");
+            fields[0].Text = "a";
+            fields[1].Text = "A";
+            await dialog.SubmitAsync();
+            if (open.IsCompleted || registered.Count != 0 || actions.Keys.Count != 0)
+                throw new InvalidOperationException("A duplicate shortcut was committed.");
+            dialog.UpdateLayout();
+            CheckButtonRows(dialog, "shortcut editor");
+            await CaptureAsync(Smoke.ScreenshotPath("shortcuts" + suffix));
+        }
+        finally { dialog.Hide(); }
+        await open;
+    }
+
+    private async Task CheckDiagnosticsAsync(Overview overview)
+    {
+        if (Views.NetworkHealth.Port(-1) == Views.NetworkHealth.Port(0) || overview.MixedPort <= 0)
+            throw new InvalidOperationException("The live port must distinguish unavailable, disabled and active.");
+        var open = Views.NetworkHealth.ShowAsync();
+        var dialog = ActiveDialog ?? throw new InvalidOperationException("No network diagnostics dialog.");
+        try
+        {
+            var ready = LF($"运行值 {overview.MixedPort}");
+            for (int i = 0; i < 140 && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)); ++i)
+                await Task.Delay(100);
+            if (!Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)))
+                throw new InvalidOperationException("No confirmed running mixed port was shown.");
+            dialog.UpdateLayout();
+            CheckButtonRows(dialog, "network diagnostics");
+            await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics"));
+        }
+        finally { dialog.Hide(); }
+        await open;
+    }
+
     private static void CheckRuleSources()
     {
+        Views.RuleUsage.Check();
         const string domain = "DOMAIN,EXAMPLE.test,DIRECT";
         const string ip = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve";
         var state = JsonSerializer.SerializeToElement(new

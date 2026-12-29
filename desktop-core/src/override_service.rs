@@ -311,6 +311,24 @@ impl OverrideService {
         items
     }
 
+    /// Read-only preflight for inactive profiles. Never run a script or update
+    /// the last-known-good document while inspecting another subscription.
+    pub(crate) fn static_document(&self, document: &str, id: &str) -> Option<String> {
+        let effective = {
+            let mut state = self.guard();
+            self.ensure_loaded(&mut state);
+            self.effective_overrides(&state, Some(id))
+        };
+        if effective
+            .iter()
+            .any(|item| item.kind != crate::override_model::KIND_YAML)
+        {
+            return None;
+        }
+        let result = apply_overrides_to_document(document, &effective);
+        result.warnings.is_empty().then_some(result.text)
+    }
+
     /// Apply the effective overrides for a profile onto its base document.
     /// Used by the kernel config pipeline (Phase 3B composition wiring).
     #[allow(dead_code)]
@@ -365,10 +383,12 @@ impl OverrideService {
             }));
         };
         let effective = self.effective_overrides(&state, profile_id.as_deref());
-        let result = apply_overrides_to_document(&document, &effective);
+        drop(state);
+        let (result, steps) = crate::override_apply::preview_overrides(&document, &effective);
         Ok(json!({
-            "baseText": redact_override_content(&document),
-            "appliedText": redact_override_content(&result.text),
+            "steps": steps,
+            "baseText": redact_override_content(&crate::redact::redact_credentials(&document)),
+            "appliedText": redact_override_content(&crate::redact::redact_credentials(&result.text)),
             "warnings": result.warnings,
             "unavailable": false
         }))
@@ -657,6 +677,54 @@ mod tests {
     }
 
     #[test]
+    fn preview_reports_each_effective_step_without_leaking_values_or_console_output() {
+        let (_temp, service) = service();
+        service.create(&input("First", "yaml", "mode: global\nmixed-port: 7891\nfind-process-mode: strict\ntun:\n  enable: true\n  stack: mixed\n+rules: [a, b]\n")).unwrap();
+        service
+            .create(&input(
+                "Second",
+                "js",
+                r#"function main(c) {
+            console.log(c.secret);
+            c.mode = 'rule';
+            c.rules.reverse();
+            delete c['mixed-port'];
+            return c;
+        }"#,
+            ))
+            .unwrap();
+        service
+            .create(&input("Third", "yaml", "mode: rule\n"))
+            .unwrap();
+        let service = service.with_base_resolver(Box::new(|| {
+            Some(("mode: rule\nsecret: never-print-this\nurl: https://example.com/sub?token=never-print-this\nrules: [b, c]\n".to_owned(), Some("p1".to_owned())))
+        }));
+        let preview = service.preview().unwrap();
+        assert!(!preview.to_string().contains("never-print-this"));
+        let steps = preview["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        let change = |i: usize, key: &str| {
+            steps[i]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["key"] == key)
+                .unwrap()
+        };
+        assert_eq!(change(0, "rules")["after"], 3);
+        assert_eq!(change(0, "mixed-port")["after"], 7891);
+        assert_eq!(change(0, "find-process-mode")["after"], "strict");
+        assert_eq!(change(0, "tun")["after"], true);
+        assert_eq!(change(0, "tun.stack")["after"], "mixed");
+        assert_eq!(change(1, "rules")["action"], "change");
+        assert_eq!(change(1, "mode")["before"], "global");
+        assert_eq!(change(1, "mode")["after"], "rule");
+        assert_eq!(change(1, "mixed-port")["action"], "remove");
+        assert_eq!(steps[1]["warnings"], 1);
+        assert_eq!(steps[2]["fields"], json!([]));
+    }
+
+    #[test]
     fn validate_reports_item_errors_and_chain_errors() {
         let (temp, service) = service();
         fs::write(temp.path().join("base.yaml"), "proxies: []\nrules: []\n").unwrap();
@@ -746,7 +814,12 @@ mod tests {
                 Some("p1".to_string()),
             ))
         }));
-        let applied_text = service.preview().unwrap()["appliedText"]
+        let mut preview = service.preview().unwrap();
+        assert_eq!(preview["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["steps"][0]["name"], "G");
+        assert_eq!(preview["steps"][1]["name"], "P");
+        assert_eq!(preview["steps"][1]["scope"], "profile");
+        let applied_text = preview["appliedText"]
             .take()
             .as_str()
             .map(str::to_string)

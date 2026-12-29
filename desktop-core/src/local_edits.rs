@@ -1410,6 +1410,59 @@ fn delay_probe(config: &Value) -> DelayProbe {
     }
 }
 
+// Only report an absent target after composing all static layers successfully.
+// Never send another profile's document or subscription URL to the drawer.
+fn missing_rule_target(
+    target: &str,
+    settings: &LocalSettings,
+    profiles: &crate::profile_service::ProfilesService,
+    overrides: &crate::override_service::OverrideService,
+) -> Result<Vec<String>, IpcError> {
+    if BUILTIN_TARGETS.contains(&target) {
+        return Ok(Vec::new());
+    }
+    let profiles_list = profiles.list()?;
+    let missing = profiles_list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|meta| {
+            if meta["active"] != false {
+                return None;
+            }
+            let id = meta["id"].as_str()?;
+            let profile = profiles.get(id).ok()?;
+            let base = overrides.static_document(profile["document"].as_str()?, id)?;
+            let (document, warnings) = crate::airports::apply_global(
+                &base,
+                &settings.airports,
+                &local_group_uses(settings),
+            );
+            if !warnings.is_empty() {
+                return None;
+            }
+            let mut config = parse_yaml_to_object(&document)?;
+            if !["proxies", "proxy-groups", "proxy-providers", "rules"]
+                .iter()
+                .any(|key| config.contains_key(*key))
+            {
+                return None;
+            }
+            apply_to_config(&mut config, settings, Some(id));
+            for section in ["proxies", "proxy-groups"] {
+                if let Some(rows) = config.get(section) {
+                    for entry in rows.as_array()? {
+                        if entry["name"].as_str()?.trim() == target {
+                            return None;
+                        }
+                    }
+                }
+            }
+            Some(meta["name"].as_str()?.to_owned())
+        });
+    Ok(missing.collect())
+}
+
 /// `local:*` channels.
 pub async fn dispatch(
     channel: &str,
@@ -1435,6 +1488,19 @@ pub async fn dispatch(
     };
     match channel {
         "local:get-state" => Ok(snapshot(&service)),
+        "local:missing-rule-target" => {
+            let target = payload
+                .get(0)
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty() && !name.contains([',', '\r', '\n']))
+                .ok_or_else(|| IpcError::invalid_argument("无效的出站策略"))?;
+            Ok(json!(missing_rule_target(
+                target,
+                &service.settings(),
+                profiles,
+                overrides
+            )?))
+        }
         "local:save" => {
             let next: LocalSettings =
                 serde_json::from_value(payload.get(0).cloned().unwrap_or(Value::Null))
@@ -1496,6 +1562,48 @@ pub async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_respects_scoped_layers_and_skips_unknown_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let profiles = crate::profile_service::ProfilesService::for_development(temp.path());
+        let overrides = crate::override_service::OverrideService::new(None);
+        let add =
+            |name: &str, document: &str| {
+                profiles.import(&json!({
+                "name": name, "document": document, "source":{"type":"manual"}, "activate":false
+            })).unwrap()["id"].as_str().unwrap().to_owned()
+            };
+        let base = "rules: ['MATCH,DIRECT']";
+        let active = add("active", base);
+        profiles.activate(&active).unwrap();
+        add("defined", DOC);
+        add("absent", base);
+        for (name, kind, content) in [
+            (
+                "scoped",
+                "yaml",
+                "proxy-groups: [{name: Proxy, type: select, proxies: [DIRECT]}]",
+            ),
+            ("unknown", "js", "function main(c) { return c; }"),
+        ] {
+            let id = add(name, base);
+            overrides
+                .create(&json!({
+                    "name":name, "scope":"profile", "profileId":id, "kind":kind, "content":content
+                }))
+                .unwrap();
+        }
+        let settings = LocalSettings {
+            nodes: vec![node("Local", "ss", &[])],
+            ..LocalSettings::default()
+        };
+        let missing =
+            |target| missing_rule_target(target, &settings, &profiles, &overrides).unwrap();
+        assert_eq!(missing("Proxy"), ["absent"]);
+        assert!(missing("DIRECT").is_empty());
+        assert!(missing("Local").is_empty());
+    }
 
     fn node(name: &str, kind: &str, groups: &[&str]) -> LocalNode {
         LocalNode {

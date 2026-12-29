@@ -956,6 +956,7 @@ impl MihomoClient {
         models: &crate::enhancements::ModelStores,
         patch: &Value,
         source: &str,
+        close_stale: bool,
     ) -> Result<(), IpcError> {
         let _gate = crate::lifecycle::runtime_update_guard().await?;
         if patch_changes_mode(patch) {
@@ -972,6 +973,9 @@ impl MihomoClient {
             crate::winui::notify("tray-mode-changed");
         } else {
             crate::winui::notify("route-changed");
+        }
+        if !close_stale {
+            return Ok(());
         }
         self.close_all_connections().await.map_err(|error| {
             let message = match crate::i18n::current() {
@@ -1331,27 +1335,51 @@ impl MihomoClient {
         Ok(Value::Null)
     }
 
-    /// Close the live connections whose chain runs through `group`, so they
-    /// reconnect over the group's new member. mihomo never re-routes an
-    /// established connection after a switch: without this a long-lived one
-    /// (WebSocket, push channel, game session) stays on the old node, which
-    /// looks like a hang once that node is gone. Best-effort per connection;
-    /// returns how many were closed.
-    pub async fn close_connections_through(&self, group: &str) -> Result<usize, IpcError> {
-        let raw = self
-            .request("GET", "/connections", None, DEFAULT_TIMEOUT_MS, false)
-            .await?
-            .unwrap_or(Value::Null);
-        let ids = connection_ids_through(&raw, group);
-        let mut closed = 0usize;
+    // Take IDs before the PUT. A fresh request through the new node must survive.
+    async fn close_previous(&self, ids: &[String]) -> Result<(), IpcError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut failed = 0;
         for chunk in ids.chunks(16) {
             let results =
                 futures_util::future::join_all(chunk.iter().map(|id| self.close_connection(id)))
                     .await;
-            closed += results.iter().filter(|result| result.is_ok()).count();
+            failed += results.iter().filter(|result| result.is_err()).count();
         }
-        Ok(closed)
+        // A 204 can precede the actual close, and a failed DELETE may concern a
+        // connection that ended on its own. Check the old IDs once for the batch.
+        let snapshot = self.get_connections().await?;
+        let previous: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
+        let remaining = snapshot["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["id"].as_str().is_some_and(|id| previous.contains(id)))
+            .count();
+        if remaining > 0 {
+            return Err(IpcError::internal(format!(
+                "{remaining}/{} previous connections remain, delete_errors={failed}",
+                ids.len()
+            )));
+        }
+        Ok(())
     }
+}
+
+// Selection and activation have already committed. Warn without prompting
+// the caller to retry the mutation or rolling the profile pointer back.
+pub(crate) fn cleanup_warning(scope: &str, error: &IpcError) {
+    crate::file_log::app_log(
+        crate::file_log::FileLogLevel::Warn,
+        "kernel",
+        &format!(
+            "action=cleanup-connections switch={scope} code={} err={}",
+            error.parts().0,
+            crate::file_log::detail(error.parts().1)
+        ),
+    );
+    crate::winui::notify(&format!("cleanup-warning:{scope}"));
 }
 
 /// Ids of the connections in a raw `/connections` snapshot whose `chains`
@@ -1742,6 +1770,16 @@ impl MihomoServices {
         } else {
             None
         };
+        let pending = if previous.as_deref().is_some_and(|old| old != name) {
+            Some(
+                client
+                    .get_connections()
+                    .await
+                    .map(|snapshot| connection_ids_through(&snapshot, group)),
+            )
+        } else {
+            None
+        };
         client.select_proxy(group, name).await?;
         if previous.as_deref() != Some(name) {
             crate::winui::notify("route-changed");
@@ -1759,10 +1797,23 @@ impl MihomoServices {
                 ));
             }
         }
-        // Re-selecting the current member changes nothing, so nothing is
-        // closed. A failed cleanup never fails the accepted switch.
-        if close_stale && previous.as_deref() != Some(name) {
-            let _ = client.close_connections_through(group).await;
+        // An automatic group's fixed member may not be its live route.
+        if let Some(pending) = pending {
+            match client.current_member(group).await {
+                Some(current) if current == name => {
+                    let result = match pending {
+                        Ok(ids) => client.close_previous(&ids).await,
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = result {
+                        cleanup_warning("node", &error);
+                    }
+                }
+                None => cleanup_warning("node", &IpcError::internal("unknown new member")),
+                _ => {}
+            }
+        } else if close_stale && previous.is_none() {
+            cleanup_warning("node", &IpcError::internal("unknown previous member"));
         }
         Ok(Value::Null)
     }
@@ -2692,19 +2743,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn previous_connection_cleanup_verifies_the_batch_after_delete() {
+        let server = MockServer::start("s3cret", |method, path, _| match (method, path) {
+            ("DELETE", "/connections/old") => (204, String::new()),
+            ("DELETE", "/connections/gone") => (404, String::new()),
+            ("GET", "/connections") => (
+                200,
+                json!({"uploadTotal":0,"downloadTotal":0,"memory":0,"connections":[
+                    {"id":"old","upload":0,"download":0}
+                ]})
+                .to_string(),
+            ),
+            _ => (404, String::new()),
+        });
+        let client = client(server.port);
+        let error = client
+            .close_previous(&["old".into(), "gone".into()])
+            .await
+            .unwrap_err();
+        assert!(error.extract_message().contains("1/2"));
+        client.close_previous(&["gone".into()]).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn select_proxy_with_close_stale_closes_only_the_group_connections() {
         let deleted = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = deleted.clone();
-        let server = MockServer::start("s3cret", move |method, path, _body| {
+        let active = std::cell::Cell::new("Node-A");
+        let server = MockServer::start("s3cret", move |method, path, body| {
             match (method, path) {
             ("GET", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => {
-                (200, r#"{"name":"香港","type":"Selector","now":"Node-A"}"#.to_string())
+                (200, json!({"name":"香港","type":"Selector","now":active.get()}).to_string())
             }
-            ("PUT", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => (204, String::new()),
+            ("PUT", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => {
+                active.set(if body.contains("Node-A") { "Node-A" } else { "Node-B" });
+                (204, String::new())
+            }
             ("GET", p) if p.starts_with("/connections") => (
                 200,
-                r#"{"connections":[{"id":"a","chains":["Node-A","香港"]},{"id":"b","chains":["DIRECT"]}]}"#
-                    .to_string(),
+                json!({"uploadTotal":1,"downloadTotal":1,"memory":0,"connections":[
+                    {"id":if active.get() == "Node-B" {"a"} else {"new"},"chains":[active.get(),"香港"],"upload":1,"download":1},
+                    {"id":"b","chains":["DIRECT"],"upload":0,"download":0}
+                ]}).to_string(),
             ),
             ("DELETE", p) if p.starts_with("/connections/") => {
                 seen.lock().unwrap().push(p.trim_start_matches("/connections/").to_string());
@@ -2728,7 +2808,7 @@ mod tests {
             .unwrap();
         assert!(deleted.lock().unwrap().is_empty());
         services
-            .select_proxy_with(&client, None, "香港", "Node-B", true)
+            .select_proxy_with(&client, None, "香港", "Node-A", true)
             .await
             .unwrap();
         let closed: Vec<String> = deleted

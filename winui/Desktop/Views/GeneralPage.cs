@@ -23,6 +23,11 @@ internal sealed partial class GeneralPage : EditorPage
         ResetEditors();
         _webDavChanges = null;
         Body.Children.Add(Preferences(settings, startup));
+        Body.Children.Add(SwitchPreferences.Build(settings));
+        Body.Children.Add(Card(L("本机快捷设置"), ActionRow(
+            ActionButton(L("全局快捷键"), Ui.Window.EditShortcuts),
+            ActionButton(L("网络场景"), Ui.Window.EditScenes),
+            ActionButton(L("网页导入"), SubscriptionLinks.EditAsync))));
         Body.Children.Add(Card(L("打开目录"), ActionRow(
             ActionButton(L("应用目录"), () => Call("app:open-directory", "application")),
             ActionButton(L("工作目录"), () => Call("app:open-directory", "working")),
@@ -35,13 +40,13 @@ internal sealed partial class GeneralPage : EditorPage
         else Body.Children.Add(Label(L("当前环境不支持 WebDAV 备份。"), true));
     }
 
-    private static ToggleSwitch Switch(bool enabled) => new()
+    internal static ToggleSwitch Switch(bool enabled) => new()
     {
         IsOn = enabled, OnContent = "", OffContent = "",
         HorizontalAlignment = HorizontalAlignment.Right
     };
 
-    private static Border Setting(string title, Control control, string hint = "")
+    internal static Border Setting(string title, Control control, string hint = "")
     {
         AutomationProperties.SetName(control, title);
         var text = new StackPanel { Spacing = 4 };
@@ -61,7 +66,7 @@ internal sealed partial class GeneralPage : EditorPage
         };
     }
 
-    private static StackPanel PreferencesList(string title, params Border[] rows)
+    internal static StackPanel PreferencesList(string title, params Border[] rows)
     {
         var list = new StackPanel();
         foreach (var row in rows)

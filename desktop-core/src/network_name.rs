@@ -112,6 +112,21 @@ pub struct NetworkSnapshot {
 }
 
 impl NetworkSnapshot {
+    /// Opaque local lookup key only. This is not proof of network identity.
+    pub fn scene_key(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let ssid = if self.wifi {
+            self.ssid.as_deref().filter(|s| !s.trim().is_empty())?
+        } else {
+            ""
+        };
+        let mut hash = Sha256::new();
+        hash.update(self.identity.as_bytes());
+        hash.update([0, u8::from(self.wifi)]);
+        hash.update(ssid.as_bytes());
+        Some(format!("{:x}", hash.finalize()))
+    }
+
     /// Same network? An SSID that could be read once and not the next time
     /// (WLAN query hiccup) is not a change.
     pub fn same_network(&self, other: &NetworkSnapshot) -> bool {
@@ -383,6 +398,9 @@ mod tests {
         // An SSID read that failed once is not a network change.
         let unreadable = snapshot_of(&wifi, |_| None).unwrap();
         assert!(home.same_network(&unreadable));
+        assert_eq!(unreadable.scene_key(), None);
+        assert_ne!(home.scene_key(), office.scene_key());
+        assert_eq!(home.scene_key().unwrap().len(), 64);
         let mut moved = wifi.clone();
         moved[0].gateway = "10.0.0.1".into();
         assert!(!unreadable.same_network(&snapshot_of(&moved, |_| None).unwrap()));

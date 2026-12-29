@@ -45,13 +45,12 @@ internal sealed partial class LocalNodesPage
         private readonly string profile, original;
         private readonly HashSet<string> taken;
         private readonly bool creating, rename;
-        private readonly ContentControl body = new()
-        {
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch
-        };
+        // Replace the page directly. ContentControl's entrance transition can
+        // slide the fields past the right edge as the wizard narrows from 860 to 700.
+        private readonly Border body = new();
         private readonly TextBlock error = Hint("");
         private readonly Button back;
-        private readonly FrameworkElement[] pages;
+        private readonly ScrollViewer[] pages;
         private readonly TextBox name, icon;
         private readonly List<string> selected;
         private readonly TextBox search = Input(L("搜索策略"), "", L("搜索"), 148);
@@ -205,7 +204,7 @@ internal sealed partial class LocalNodesPage
             return Dashboard.Line(labels, input, input is ComboBox ? 450 : input is TextBox { Width: > 140 } ? 350 : 0);
         }
 
-        private FrameworkElement TypePage(bool smart)
+        private ScrollViewer TypePage(bool smart)
         {
             var panel = new StackPanel { Spacing = 4 };
             AutomationProperties.SetName(panel, L("策略组类型"));
@@ -237,7 +236,7 @@ internal sealed partial class LocalNodesPage
             return ScrollContent(panel, double.PositiveInfinity);
         }
 
-        private FrameworkElement MemberPage(string[] choices)
+        private ScrollViewer MemberPage(string[] choices)
         {
             var count = Hint("");
             var empty = Hint(choices.Length > 0 ? L("没有匹配的策略") : L("启动内核后可以选择策略"));
@@ -361,7 +360,7 @@ internal sealed partial class LocalNodesPage
             return content;
         }
 
-        private FrameworkElement OptionsPage()
+        private ScrollViewer OptionsPage()
         {
             toleranceRow = Line(L("容差（毫秒）"), tolerance, L("延迟差小于它时不切换"));
             strategyRow = Line(L("分配方式"), strategy);
@@ -380,7 +379,7 @@ internal sealed partial class LocalNodesPage
             return ScrollContent(options, double.PositiveInfinity);
         }
 
-        private FrameworkElement RenamePage(Border slot)
+        private ScrollViewer RenamePage(Border slot)
         {
             name.Width = icon.Width = 244;
             var image = new Image { Width = 32, Height = 32 };
@@ -412,11 +411,11 @@ internal sealed partial class LocalNodesPage
             step = next;
             error.Text = "";
             ToolTipService.SetToolTip(error, null);
-            body.Content = pages[step];
             bool members = !rename && step == 1;
             Dialog.Panel.MaxWidth = rename ? 460 : members ? 860 : 700;
             Dialog.Panel.MaxHeight = members ? 620 : double.PositiveInfinity;
             Dialog.Panel.VerticalAlignment = members ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+            body.Child = pages[step];
             Dialog.Subtitle.Text = rename ? L("本地策略组的名称与图标") : step switch
             {
                 0 => L("选择策略组类型"), 1 => L("选择包含的策略"), _ => L("设置名称和选项")
@@ -549,7 +548,7 @@ internal sealed partial class LocalNodesPage
                 if (!rename && step == 1) { Show(2); return false; }
                 var draft = Draft(sources);
                 if (!creating && JsonNode.DeepEquals(draft, LocalStore.Object(item))) return true;
-                body.IsEnabled = back.IsEnabled = false;
+                pages[step].IsEnabled = back.IsEnabled = false;
                 var target = name.Text.Trim();
                 PolicyGroup[] restore = [];
                 if (!creating && target != original && (await Call("kernel:get-status")).Str("phase") == "running")
@@ -571,7 +570,7 @@ internal sealed partial class LocalNodesPage
                 ToolTipService.SetToolTip(error, ex.Message);
                 return false;
             }
-            finally { body.IsEnabled = back.IsEnabled = true; }
+            finally { pages[step].IsEnabled = back.IsEnabled = true; }
         }
 
         private async Task RestoreSelections(PolicyGroup[] previous, string target)
@@ -605,8 +604,19 @@ internal sealed partial class LocalNodesPage
                 if (!owner.IsLoaded || !panel.IsLoaded || form.body.ActualHeight <= 0 || !accept.IsEnabled ||
                     edge.X > panel.ActualWidth || edge.Y > panel.ActualHeight || panel.ActualHeight > form.Dialog.ActualHeight)
                     throw new InvalidOperationException($"Group wizard has clipped actions on {suffix}.");
+                var scroll = form.pages[form.step];
+                if (suffix == "options")
+                {
+                    foreach (var field in new[] { form.name, form.icon, form.testUrl, form.interval, form.tolerance })
+                    {
+                        double left = field.TransformToVisual(scroll).TransformPoint(new(0, 0)).X;
+                        if (!field.IsLoaded || field.ActualWidth <= 0 || left < -1 ||
+                            left + field.ActualWidth > scroll.ActualWidth + 1)
+                            throw new InvalidOperationException($"Clipped group field at {left} + {field.ActualWidth} in {scroll.ActualWidth}.");
+                    }
+                }
                 await capture(suffix);
-                if (suffix == "members" && form.body.Content is ScrollViewer { ScrollableHeight: > 1 } scroll)
+                if (suffix == "members" && scroll.ScrollableHeight > 1)
                 {
                     scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
                     await window.WaitForViewAsync(() => scroll.VerticalOffset >= scroll.ScrollableHeight - 1,

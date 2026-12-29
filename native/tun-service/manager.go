@@ -47,7 +47,8 @@ type sessionManager struct {
 	owned           *ownedProcess
 	conflict        bool
 	blocked         bool
-	lastExit        string
+	shuttingDown    bool
+	lastExit        error
 	hideDiagnostics bool
 	// forwarding keeps 网关模式 IPv4 forwarding; nil where the host has none.
 	forwarding *forwardingKeeper
@@ -58,80 +59,69 @@ func newSessionManager(runtime processRuntime, store ownershipStore) *sessionMan
 }
 
 func (manager *sessionManager) Handle(request serviceRequest) serviceResponse {
-	// Version downloads can legitimately take minutes. They do not read or
-	// mutate process ownership, so never hold the lifecycle mutex while waiting
-	// on the network; status/stop/provider calls must remain responsive.
-	if request.Operation == "install" {
-		manager.installMu.Lock()
-		defer manager.installMu.Unlock()
-		response := serviceResponse{ProtocolVersion: protocolVersion, RequestID: request.RequestID}
-		err := manager.install(request, &response)
-		manager.applyError(request, err, &response)
-		return response
-	}
-	if request.Operation == "forwarding" {
-		response := serviceResponse{ProtocolVersion: protocolVersion, RequestID: request.RequestID}
-		err := manager.applyForwarding(request, &response)
-		manager.applyError(request, err, &response)
-		return response
-	}
-	if request.Operation == "validate" {
-		manager.validateMu.Lock()
-		defer manager.validateMu.Unlock()
-		response := serviceResponse{ProtocolVersion: protocolVersion, RequestID: request.RequestID}
-		err := manager.validate(request, &response)
-		manager.applyError(request, err, &response)
-		return response
-	}
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
 	response := serviceResponse{ProtocolVersion: protocolVersion, RequestID: request.RequestID}
 	var err error
+	hide := false
+	// Downloads and validation can take minutes; neither owns the running child.
 	switch request.Operation {
-	case "start":
-		err = manager.start(request, &response)
-	case "stop":
-		err = manager.stop(request, &response)
-	case "status":
-		// A completed Wait is definitive even if no liveness poll ran yet.
-		// A live child still takes the ordinary in-memory status path.
-		if monitor, ok := manager.runtime.(interface{ exited(int) bool }); ok &&
-			manager.owned != nil && monitor.exited(manager.owned.PID) {
-			err = manager.reconcile(&response)
-		} else {
-			manager.status(&response)
-		}
-	case "reconcile":
-		err = manager.reconcile(&response)
-	case "provider-content":
-		err = manager.providerContent(request, &response)
-	case "core-output":
-		err = manager.coreOutput(request, &response)
+	case "install":
+		manager.installMu.Lock()
+		defer manager.installMu.Unlock()
+		err = manager.runtime.Install(request.Version, request.ProxyPort)
+		response.Outcome = "installed"
+	case "validate":
+		manager.validateMu.Lock()
+		defer manager.validateMu.Unlock()
+		err = manager.runtime.Validate(request.Profile, request.Version)
+		response.Outcome = "valid"
+	case "forwarding":
+		err = manager.applyForwarding(request, &response)
 	default:
-		err = errors.New("operation is not allowlisted")
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		err = manager.handleOwned(request, &response)
+		hide = (request.hideDiagnostics || manager.hideDiagnostics) &&
+			(request.Operation == "reconcile" || request.Operation == "status" || errors.Is(err, errOwnedProcessExited))
 	}
-	manager.applyError(request, err, &response)
-	if (request.hideDiagnostics || manager.hideDiagnostics) && (request.Operation == "reconcile" ||
-		request.Operation == "status" || errors.Is(err, errOwnedProcessExited)) {
-		response.ValidationMessage = nil
+	if err != nil {
+		code := providerErrorCode(err)
+		response.ErrorCode = &code
+		// Only failed responses can carry a message. Conflicts and unconfirmed
+		// stops retain the original owner for a later recovery request.
+		if response.Outcome != "conflict" && response.Outcome != "stopping" {
+			response.Outcome = "failed"
+			if !hide {
+				message := err.Error()
+				if len(message) > 4096 {
+					message = message[len(message)-4096:]
+				}
+				response.ValidationMessage = &message
+			}
+		}
 	}
 	return response
 }
 
-func (manager *sessionManager) applyError(request serviceRequest, err error, response *serviceResponse) {
-	if err != nil {
-		code := providerErrorCode(err)
-		response.ErrorCode = &code
-		if response.Outcome == "" {
-			response.Outcome = "failed"
+func (manager *sessionManager) handleOwned(request serviceRequest, response *serviceResponse) error {
+	switch request.Operation {
+	case "start":
+		return manager.start(request, response)
+	case "stop":
+		return manager.stop(request, response)
+	case "status":
+		if monitor, ok := manager.runtime.(interface{ exited(int) bool }); ok &&
+			manager.owned != nil && monitor.exited(manager.owned.PID) {
+			return manager.reconcile(response)
 		}
-		if response.Outcome == "failed" {
-			message := err.Error()
-			if len(message) > 4096 {
-				message = message[len(message)-4096:]
-			}
-			response.ValidationMessage = &message
-		}
+		return manager.status(response)
+	case "reconcile":
+		return manager.reconcile(response)
+	case "provider-content":
+		return manager.providerContent(request, response)
+	case "core-output":
+		return manager.coreOutput(request, response)
+	default:
+		return errors.New("operation is not allowlisted")
 	}
 }
 
@@ -163,15 +153,6 @@ func (manager *sessionManager) applyForwarding(request serviceRequest, response 
 	return nil
 }
 
-func (manager *sessionManager) validate(request serviceRequest, response *serviceResponse) error {
-	if err := manager.runtime.Validate(request.Profile, request.Version); err != nil {
-		response.Outcome = "failed"
-		return err
-	}
-	response.Outcome = "valid"
-	return nil
-}
-
 func (manager *sessionManager) providerContent(request serviceRequest, response *serviceResponse) error {
 	content, err := manager.runtime.ReadProvider(request.ProviderKind, request.ProviderName)
 	if err != nil {
@@ -186,16 +167,15 @@ func (manager *sessionManager) providerContent(request serviceRequest, response 
 }
 
 func (manager *sessionManager) start(request serviceRequest, response *serviceResponse) error {
+	if manager.shuttingDown {
+		return errors.New("service is shutting down")
+	}
 	if manager.blocked {
 		// One recovery attempt before refusing: a reconcile that can read the
 		// store (and finds no record or a live match) clears the latch, so a
 		// transient store error never wedges enable until service restart.
 		probe := serviceResponse{}
-		if err := manager.reconcile(&probe); err != nil {
-			response.Outcome = "conflict"
-			return errors.New("service recovery is blocked")
-		}
-		if manager.blocked {
+		if err := manager.reconcile(&probe); err != nil || manager.blocked {
 			response.Outcome = "conflict"
 			return errors.New("service recovery is blocked")
 		}
@@ -206,12 +186,12 @@ func (manager *sessionManager) start(request serviceRequest, response *serviceRe
 		response.PID = &manager.owned.PID
 		return errors.New("a child is already owned")
 	}
-	manager.lastExit = ""
+	manager.lastExit = nil
 	manager.hideDiagnostics = request.hideDiagnostics
 	pid, err := manager.runtime.Start(request.Profile, request.SessionID, request.Version)
 	if err != nil {
 		if errors.Is(err, errOwnedProcessExited) {
-			manager.lastExit = err.Error()
+			manager.lastExit = err
 		}
 		response.Outcome = "failed"
 		return err
@@ -240,22 +220,22 @@ func (manager *sessionManager) start(request serviceRequest, response *serviceRe
 	return nil
 }
 
-func (manager *sessionManager) install(request serviceRequest, response *serviceResponse) error {
-	if err := manager.runtime.Install(request.Version, request.ProxyPort); err != nil {
-		response.Outcome = "failed"
-		return err
+// Accepted pipe requests can outlive the listener. Seal starts and stop the
+// current child under one lock so a late start cannot survive shutdown.
+func (manager *sessionManager) shutdown() error {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	manager.shuttingDown = true
+	defer manager.forwarding.ClearDevice()
+	if manager.owned == nil {
+		return nil
 	}
-	response.Outcome = "installed"
-	return nil
+	return manager.stop(serviceRequest{SessionID: manager.owned.SessionID}, &serviceResponse{})
 }
 
 func (manager *sessionManager) stop(request serviceRequest, response *serviceResponse) error {
 	if manager.blocked || manager.conflict {
-		response.Outcome = "conflict"
-		if manager.owned != nil {
-			response.SessionID = &manager.owned.SessionID
-			response.PID = &manager.owned.PID
-		}
+		manager.status(response)
 		return errors.New("refusing to stop an unverified process")
 	}
 	if manager.owned == nil {
@@ -274,12 +254,21 @@ func (manager *sessionManager) stop(request serviceRequest, response *serviceRes
 		response.PID = &manager.owned.PID
 		return err
 	}
-	if err := manager.store.Clear(); err != nil {
-		response.Outcome = "failed"
-		return err
-	}
+	return manager.finishStop(response)
+}
+
+// A confirmed exit ends forwarding immediately. A locked record blocks the
+// next start until reconcile retries cleanup; it cannot make a child live.
+func (manager *sessionManager) finishStop(response *serviceResponse) error {
 	manager.owned = nil
+	manager.conflict = false
 	manager.forwarding.ClearDevice()
+	err := manager.store.Clear()
+	manager.blocked = err != nil
+	if err != nil {
+		response.Outcome = "failed"
+		return fmt.Errorf("clear stopped core ownership: %w", err)
+	}
 	response.Outcome = "stopped"
 	return nil
 }
@@ -306,23 +295,23 @@ func (manager *sessionManager) coreOutput(request serviceRequest, response *serv
 	return nil
 }
 
-func (manager *sessionManager) status(response *serviceResponse) {
-	if manager.blocked || manager.conflict {
+func (manager *sessionManager) status(response *serviceResponse) error {
+	if manager.owned != nil {
+		response.SessionID = &manager.owned.SessionID
+		response.PID = &manager.owned.PID
+	}
+	switch {
+	case manager.blocked || manager.conflict:
 		response.Outcome = "conflict"
-		if manager.owned != nil {
-			response.SessionID = &manager.owned.SessionID
-			response.PID = &manager.owned.PID
-		}
-		return
-	}
-	if manager.owned == nil {
+	case manager.owned == nil:
 		response.Outcome = "stopped"
-		manager.attachLastExit(response)
-		return
+		// Keep the typed failure until replacement so later polls cannot
+		// consume the only actionable child diagnostic.
+		return manager.lastExit
+	default:
+		response.Outcome = "running"
 	}
-	response.Outcome = "running"
-	response.SessionID = &manager.owned.SessionID
-	response.PID = &manager.owned.PID
+	return nil
 }
 
 func (manager *sessionManager) reconcile(response *serviceResponse) error {
@@ -339,77 +328,44 @@ func (manager *sessionManager) reconcile(response *serviceResponse) error {
 		return err
 	}
 	if recorded == nil {
-		manager.owned = nil
+		// A failed write followed by a failed emergency stop leaves only the
+		// in-memory owner. The runtime still has to confirm that PID is gone.
+		recorded = manager.owned
+	}
+	if recorded == nil {
 		manager.blocked = false
 		manager.conflict = false
-		response.Outcome = "stopped"
-		manager.attachLastExit(response)
-		return nil
+		return manager.status(response)
 	}
 	if manager.owned != nil && *manager.owned != *recorded {
-		// A corrected or replaced record cannot inherit the previous capture,
-		// even if the OS has reused the PID.
-		manager.hideDiagnostics = true
+		// A different record cannot replace a possibly live owner.
+		manager.conflict = true
+		manager.status(response)
+		return errOwnershipConflict
 	}
 	live, err := manager.runtime.Inspect(recorded.PID)
 	if errors.Is(err, errOwnedPIDReused) {
 		live, err = false, nil
 	}
+	if errors.Is(err, errOwnedProcessExited) {
+		manager.lastExit = err
+		clearErr := manager.finishStop(response)
+		response.Outcome = "failed"
+		return errors.Join(err, clearErr)
+	}
 	if err != nil {
-		if errors.Is(err, errOwnedProcessExited) {
-			if clearErr := manager.store.Clear(); clearErr != nil {
-				response.Outcome = "failed"
-				return fmt.Errorf("%v; clear exited process ownership: %w", err, clearErr)
-			}
-			manager.owned = nil
-			manager.blocked = false
-			manager.conflict = false
-			manager.lastExit = err.Error()
-			response.Outcome = "failed"
-			return err
-		}
 		manager.owned = recorded
 		manager.conflict = true
-		response.Outcome = "conflict"
-		response.SessionID = &recorded.SessionID
-		response.PID = &recorded.PID
+		manager.status(response)
 		return fmt.Errorf("%w: %v", errOwnershipConflict, err)
 	}
 	if !live {
-		if err := manager.store.Clear(); err != nil {
-			response.Outcome = "failed"
-			return err
-		}
-		manager.owned = nil
-		manager.blocked = false
-		manager.conflict = false
-		response.Outcome = "stopped"
-		return nil
+		return manager.finishStop(response)
 	}
 	manager.owned = recorded
 	manager.blocked = false
 	manager.conflict = false
-	response.Outcome = "running"
-	response.SessionID = &recorded.SessionID
-	response.PID = &recorded.PID
-	return nil
-}
-
-func (manager *sessionManager) attachLastExit(response *serviceResponse) {
-	if manager.lastExit == "" {
-		return
-	}
-	// The wire protocol permits validationMessage only on failed responses.
-	// Keep reporting the last child failure until a replacement starts so a
-	// later liveness poll cannot erase the only actionable mihomo diagnostic.
-	response.Outcome = "failed"
-	message := manager.lastExit
-	if len(message) > 4096 {
-		message = message[len(message)-4096:]
-	}
-	response.ValidationMessage = &message
-	code := "CHILD_EXITED"
-	response.ErrorCode = &code
+	return manager.status(response)
 }
 
 // readStoreResilient reads the ownership store with a short bounded retry so a
@@ -418,15 +374,11 @@ func (manager *sessionManager) attachLastExit(response *serviceResponse) {
 // restart. A persistent failure still returns the error and latches exactly as
 // before — fail-closed is preserved, only single-shot blips are absorbed.
 func (manager *sessionManager) readStoreResilient() (*ownedProcess, error) {
-	const attempts = 3
-	var lastErr error
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		recorded, err := manager.store.Read()
-		if err == nil {
-			return recorded, nil
+		if err == nil || attempt == 3 {
+			return recorded, err
 		}
-		lastErr = err
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, lastErr
 }

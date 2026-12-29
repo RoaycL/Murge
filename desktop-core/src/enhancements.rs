@@ -162,6 +162,7 @@ pub struct ModelStores {
     // save the entire core model and must never undo an outbound mode change.
     outbound_mode: ModelStore,
     pub(crate) startup_modes: Mutex<Value>,
+    pub(crate) suspended_sniffer_signature: Mutex<Option<String>>,
 }
 
 impl ModelStores {
@@ -194,6 +195,7 @@ impl ModelStores {
             ),
             outbound_mode: ModelStore::new(app_data_root, "outbound-mode.json", Some("mode"), None),
             startup_modes: Mutex::new(Value::Null),
+            suspended_sniffer_signature: Mutex::new(None),
         }
     }
 

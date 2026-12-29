@@ -110,6 +110,25 @@ func TestDecodeSafeStart(t *testing.T) {
 	}
 }
 
+func BenchmarkValidateLargeProfile(b *testing.B) {
+	profile := strings.Replace(proxiedProfile, "  - MATCH,PROXY", strings.Repeat("  - DOMAIN,example.invalid,DIRECT\n", 10000)+"  - MATCH,PROXY", 1)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := validateTunProfile(profile); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestStopRejectsFieldsItCannotApply(t *testing.T) {
+	for _, field := range []string{`"version":"preview"`, `"proxyPort":7890`} {
+		data := []byte(`{"protocolVersion":8,"requestId":"1","operation":"stop","sessionId":"` + staleSession + `",` + field + `}`)
+		if _, err := decodeRequest(data); err == nil {
+			t.Fatalf("ignored %s", field)
+		}
+	}
+}
+
 // A profile right at the byte limit is JSON-escaped on the wire (every newline
 // becomes two bytes), so the request line is much longer than the profile.
 // The request cap must leave room for that and leave the exact limit to the
@@ -460,12 +479,22 @@ func TestStartPersistenceAndStopFailureBlocksASecondChild(t *testing.T) {
 	if response := manager.Handle(start); response.Outcome != "stopping" {
 		t.Fatalf("first start: %s", response.Outcome)
 	}
+	// No record reached disk. A liveness poll must not forget the live core
+	// the failed emergency stop left behind.
+	response := manager.Handle(serviceRequest{Operation: "reconcile"})
+	if response.Outcome != "running" || response.PID == nil || *response.PID != 42 {
+		t.Fatalf("lost unpersisted live child during reconcile: %+v", response)
+	}
 	runtime.nextPID = 99
 	if response := manager.Handle(start); response.Outcome != "conflict" {
 		t.Fatalf("second start: %s", response.Outcome)
 	}
 	if manager.owned == nil || manager.owned.PID != 42 {
 		t.Fatal("uncertain child ownership was lost")
+	}
+	runtime.stopErr = nil
+	if got := manager.Handle(serviceRequest{Operation: "stop", SessionID: start.SessionID}); got.Outcome != "stopped" || runtime.live {
+		t.Fatalf("retry stop: %+v", got)
 	}
 }
 

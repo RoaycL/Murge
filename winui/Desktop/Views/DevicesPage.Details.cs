@@ -74,7 +74,7 @@ internal sealed class DeviceDetails
 
     internal void Update(ActiveConnections.Group group)
     {
-        var stats = TrafficHistory.Device(group.Name);
+        var stats = Ui.Window.Activity.Traffic.Device(group.Name);
         up.Text = stats?.Up ?? "—";
         down.Text = stats?.Down ?? "—";
         active.Text = group.Items.Length.ToString("N0");

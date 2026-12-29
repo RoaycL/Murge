@@ -81,6 +81,15 @@ pub fn is_valid_secret(secret: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn validate_controller_secret(secret: &str) -> Result<(), IpcError> {
+    if is_valid_secret(secret) {
+        return Ok(());
+    }
+    Err(IpcError::invalid_argument(
+        "Mihomo controller secret must be a 64-character lowercase hex string",
+    ))
+}
+
 /// The shared auth secret is generated exactly once at the composition root
 /// from the OS CSPRNG (`randomSecret(32)` → 64 hex characters).
 pub fn random_secret() -> String {
@@ -466,11 +475,7 @@ impl KernelConfigStore for StrictMihomoConfigStore {
             // or config never leaves a stale `mihomo-workspace-*` child
             // behind (a failed materialize returns no KernelConfig, so the
             // supervisor could never clean it up).
-            if !is_valid_secret(&secret) {
-                return Err(IpcError::invalid_argument(
-                    "Mihomo controller secret must be a 64-character lowercase hex string",
-                ));
-            }
+            validate_controller_secret(&secret)?;
             let built = self.build_config_text(&secret)?;
             if built.from_profile {
                 let profile_errors =
@@ -926,6 +931,26 @@ pub struct MihomoKernelBinaryResolver {
 
 impl KernelBinaryResolver for MihomoKernelBinaryResolver {
     fn resolve(&self) -> BoxFuture<'_, Result<KernelBinary, IpcError>> {
+        let platform = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            other => other,
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        self.resolve_for(platform, arch)
+    }
+}
+
+impl MihomoKernelBinaryResolver {
+    fn resolve_for(
+        &self,
+        platform: &'static str,
+        arch: &'static str,
+    ) -> BoxFuture<'_, Result<KernelBinary, IpcError>> {
         Box::pin(async move {
             if !self.allow_real {
                 return Err(IpcError::unsupported(
@@ -937,15 +962,6 @@ impl KernelBinaryResolver for MihomoKernelBinaryResolver {
                     "内核已停用：请在「通用」的「内核管理」中启用「启用 Smart 内核」。",
                 ));
             }
-            let platform = std::env::consts::OS
-                .replace("macos", "darwin")
-                .replace("windows", "win32");
-            let arch = match std::env::consts::ARCH {
-                "x86_64" => "x64",
-                "aarch64" => "arm64",
-                "x86" => "x86",
-                other => other,
-            };
             // The kernel-manager version selection routes `specific`+version,
             // `preview` and `smart` through the install hook; the pinned
             // stable build is used when no hook is wired or the channel is
@@ -968,11 +984,11 @@ impl KernelBinaryResolver for MihomoKernelBinaryResolver {
                 let transport = self
                     .bundled_archive_dir
                     .as_ref()
-                    .map(|dir| bundled_archive_transport(dir, &platform, arch))
+                    .map(|dir| bundled_archive_transport(dir, platform, arch))
                     .transpose()?
                     .unwrap_or_else(|| self.transport.clone());
                 crate::mihomo_artifact::resolve_mihomo(
-                    &platform,
+                    platform,
                     arch,
                     &self.workspace_dir,
                     &transport,
@@ -980,7 +996,7 @@ impl KernelBinaryResolver for MihomoKernelBinaryResolver {
                 .await?
             };
             let mut env = BTreeMap::new();
-            env.insert("MIHOMO_PLATFORM".to_string(), platform);
+            env.insert("MIHOMO_PLATFORM".to_string(), platform.to_owned());
             env.insert("MIHOMO_ARCH".to_string(), arch.to_string());
             Ok(KernelBinary {
                 command: resolved.path,
@@ -1350,6 +1366,9 @@ impl KernelSupervisor {
             state.stdout_buf.clear();
         }
         self.set_status(json!({ "phase": "starting", "lastError": null }));
+
+        // Reject invalid local input before a potentially slow binary download.
+        validate_controller_secret(&self.deps.secret).map_err(|error| self.raise_failed(error))?;
 
         // Resolver step: a failure lands as phase `failed` + the message as
         // `lastError` and propagates (the TS raiseFailed).
@@ -2144,7 +2163,9 @@ pub(crate) mod tests {
             version_selection: Some(Arc::new(|| ("stable".to_string(), None))),
             ensure_specific_binary: None,
         };
-        let error = resolver.resolve().await.unwrap_err();
+        // The pinned archive is selected for the product target even when
+        // this sealed-transport test runs on a host without a pinned asset.
+        let error = resolver.resolve_for("win32", "x64").await.unwrap_err();
         assert!(error.0.contains("network sealed in tests"), "{error:?}");
     }
 
@@ -2438,7 +2459,7 @@ pub(crate) mod tests {
                 resolver: resolver.clone(),
                 config_store: store.clone(),
                 adapter: adapter.clone(),
-                secret: "s3cret".to_string(),
+                secret: "a".repeat(64),
                 attach_watchdog: None,
             },
             options,

@@ -85,28 +85,35 @@ pub fn update(root: &Path, change: impl FnOnce(&mut Settings)) -> Result<Setting
     Ok(settings)
 }
 
-/// Record an upload's outcome, but only while `url` is still the saved
-/// target: an upload that finishes after the user switched targets must not
-/// mark the new destination as backed up.
+/// The same WebDAV path can address different storage for different users.
+/// Ignore stale completions without rewriting settings or showing a toast.
 pub fn record(
     root: &Path,
     url: &str,
+    username: &str,
     now: i64,
     outcome: &std::result::Result<(), String>,
-) -> Result<Settings> {
-    update(root, |settings| {
-        if settings.url != url {
-            return;
+) -> Result<bool> {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut settings = load(root);
+    if settings.url != url
+        || settings.username != username
+        || settings
+            .last_attempt_at
+            .is_some_and(|previous| previous > now)
+    {
+        return Ok(false);
+    }
+    settings.last_attempt_at = Some(now);
+    match outcome {
+        Ok(()) => {
+            settings.last_success_at = Some(now);
+            settings.last_error = None;
         }
-        settings.last_attempt_at = Some(now);
-        match outcome {
-            Ok(()) => {
-                settings.last_success_at = Some(now);
-                settings.last_error = None;
-            }
-            Err(error) => settings.last_error = Some(error.clone()),
-        }
-    })
+        Err(error) => settings.last_error = Some(error.clone()),
+    }
+    save(root, &settings)?;
+    Ok(true)
 }
 
 /// The password and passphrase. A trait so tests do not touch the real
@@ -356,11 +363,13 @@ async fn run_once(root: &Path) {
         ),
         Err(_) => {}
     }
-    if let Err(error) = record(root, &settings.url, now, &outcome) {
-        crate::diag!(
+    match record(root, &settings.url, &settings.username, now, &outcome) {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(error) => crate::diag!(
             "[backup] cannot record WebDAV backup result host={host} err={}",
             crate::file_log::detail(&error)
-        );
+        ),
     }
     // Toast once per failure streak, not on every retry.
     if let (Err(error), false) = (&outcome, was_failing) {
@@ -562,6 +571,7 @@ pub mod tests {
         record(
             root.path(),
             URL,
+            "alice",
             5,
             &Err("WebDAV 认证失败或没有权限".into()),
         )
@@ -570,7 +580,8 @@ pub mod tests {
             load(root.path()).last_error.as_deref(),
             Some("WebDAV 认证失败或没有权限")
         );
-        record(root.path(), URL, 6, &Ok(())).unwrap();
+        assert!(record(root.path(), URL, "alice", 6, &Ok(())).unwrap());
+        assert!(!record(root.path(), URL, "alice", 4, &Err("late error".into())).unwrap());
         let settings = load(root.path());
         assert_eq!(
             (settings.last_success_at, settings.last_error),
@@ -585,8 +596,30 @@ pub mod tests {
         .unwrap();
         assert_eq!(load(root.path()).last_success_at, None);
         // A late outcome for the old target leaves the new one untouched.
-        record(root.path(), URL, 7, &Ok(())).unwrap();
+        assert!(!record(root.path(), URL, "alice", 7, &Ok(())).unwrap());
         assert_eq!(load(root.path()).last_success_at, None);
+    }
+
+    #[test]
+    fn same_url_account_switch_ignores_previous_upload_and_keeps_backup_due() {
+        let root = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        secrets.set(PASSPHRASE, "test-passphrase").unwrap();
+        let mut target = form(URL, true);
+        apply(
+            root.path(),
+            &secrets,
+            form(URL, true),
+            SecretInput::default(),
+        )
+        .unwrap();
+        assert!(record(root.path(), URL, "alice", 1, &Ok(())).unwrap());
+        target.username = "bob".into();
+        let fresh = apply(root.path(), &secrets, target, SecretInput::default()).unwrap();
+        assert!(!record(root.path(), URL, "alice", 2, &Ok(())).unwrap());
+        assert!(!record(root.path(), URL, "alice", 3, &Err("late failure".into())).unwrap());
+        assert_eq!(load(root.path()), fresh);
+        assert!(due(&fresh, 4, true));
     }
 
     #[test]

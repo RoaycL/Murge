@@ -282,7 +282,7 @@ internal sealed partial class ActivityPage
     }
 
     // Keep only active counters. Closed connections stay in the observed totals, not in memory.
-    private Dictionary<(string Id, string Start), (long Up, long Down)> counters = [];
+    private readonly TrafficCounters counters = new();
     private readonly Dictionary<string, (long All, long Proxy, bool Proxied, string Icon)>[] rankings = [new(), new(), new()];
     private long observedDirect, observedProxy;
 
@@ -293,45 +293,44 @@ internal sealed partial class ActivityPage
         observedDirect = observedProxy = 0;
     }
 
-    private void ObserveTraffic()
+    private void ObserveTraffic(TrafficSample[] active)
     {
-        var next = new Dictionary<(string Id, string Start), (long Up, long Down)>();
-        HashSet<string> sources = [], hosts = [], apps = [];
+        HashSet<string> sources = [], hosts = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<(string Name, string Path)> apps = [];
         int directCountNow = 0;
-        foreach (var row in active)
+        var deltas = counters.Observe(active);
+        for (int i = 0; i < active.Length; i++)
         {
-            var meta = row.Get("metadata");
-            var source = meta.Str("sourceIP");
-            var app = meta.Str("process").Trim();
-            var host = meta.Str("host") is { Length: > 0 } domain ? domain : meta.Str("destinationIP");
-            apps.Add(app);
-            if (source.Length > 0) sources.Add(source);
+            var row = active[i];
+            var (up, down, _) = deltas[i];
+            var host = row.Host;
+            // Match the process and device list keys, including their unknown groups.
+            apps.Add((row.Process, row.Path));
+            sources.Add(row.Source);
             if (host.Length > 0) hosts.Add(host);
-            var chain = row.Get("chains").Rows().Select(hop => hop.GetString()).ToArray();
-            var direct = chain.Contains("DIRECT");
+            string? policy = null;
+            bool direct = false;
+            foreach (var hop in row.Raw.Get("chains").Rows())
+            {
+                if (hop.ValueKind != JsonValueKind.String) continue;
+                policy = hop.GetString();
+                direct |= policy == "DIRECT";
+            }
             if (direct) ++directCountNow;
-            var key = (Id: row.Str("id"), Start: row.Str("start"));
-            if (key.Id.Length == 0) continue;
-            if (!next.TryGetValue(key, out var previous)) counters.TryGetValue(key, out previous);
-            var up = Math.Max(previous.Up, row.Int("upload"));
-            var down = Math.Max(previous.Down, row.Int("download"));
-            next[key] = (up, down);
-            var delta = up - previous.Up + (down - previous.Down);
+            var delta = up + down;
             if (direct) observedDirect += delta;
             else observedProxy += delta;
             void Add(int index, string name)
             {
                 var group = rankings[index];
                 var before = group.GetValueOrDefault(name);
-                string path = index == 0 ? meta.Str("processPath") : "";
                 group[name] = (before.All + delta, before.Proxy + (direct ? 0 : delta), before.Proxied || !direct,
-                    path.Length > 0 ? path : before.Icon ?? "");
+                    index == 0 && row.Path.Length > 0 ? row.Path : before.Icon ?? "");
             }
-            Add(0, app.Length > 0 ? app : source.Length > 0 ? source : L("未知进程"));
+            Add(0, row.Process.Length > 0 ? row.Process : row.Source.Length > 0 ? row.Source : L("未知进程"));
             Add(1, host.Length > 0 ? host : L("未知目标"));
-            Add(2, chain.LastOrDefault() ?? row.Str("rule", L("未知策略")));
+            Add(2, policy ?? row.Raw.Str("rule", L("未知策略")));
         }
-        counters = next;
         foreach (var group in rankings)
             if (group.Count > 2000)
                 foreach (var pair in group.OrderBy(item => item.Value.All).Take(group.Count - 1800).ToArray())
@@ -341,7 +340,7 @@ internal sealed partial class ActivityPage
         devices.Text = sources.Count.ToString("N0");
         domains.Text = hosts.Count.ToString("N0");
         directCount.Text = LF($"直连 {directCountNow:N0} 条");
-        var parts = SizeText(observedDirect + observedProxy).Split(' ');
+        var parts = SizeText(observedDirect + (double)observedProxy).Split(' ');
         totalBytes.Text = parts[0];
         unit.Text = parts.ElementAtOrDefault(1) ?? "";
         directBytes.Text = SizeText(observedDirect);

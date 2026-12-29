@@ -78,23 +78,35 @@ internal sealed partial class DevicesPage : Page, IRefreshPage
 
     private async Task CloseDevice(ActiveConnections.Group group)
     {
-        var ids = group.Items.Select(c => c.Str("id")).ToHashSet();
-        if (!IPAddress.TryParse(group.Name, out _) || ids.Contains(""))
+        var ids = group.Items.ToDictionary(c => c.Str("id"), c => c.Str("start"));
+        if (!IPAddress.TryParse(group.Name, out _) || ids.ContainsKey(""))
             throw new InvalidOperationException(L("缺少有效来源地址或连接标识，无法断开。"));
         if (!await Confirm(L("断开设备连接"), LF($"仅断开 {group.Title} 的这 {ids.Count} 条连接，不影响新建连接。确定继续吗？")) || !IsLoaded) return;
+        bool Original(TrafficSample row)
+        {
+            if (!ids.TryGetValue(row.Id, out var start) || start != row.Start) return false;
+            if (row.Source != group.Name)
+                throw new InvalidOperationException(L("缺少有效来源地址或连接标识，无法断开。"));
+            return true;
+        }
         closing = true;
         generation++;
         string? error = null;
         try
         {
-            foreach (var batch in ids.Chunk(4))
+            // The confirmation can stay open across reconnects and kernel restarts.
+            // Recheck the original identities before issuing any close command.
+            var current = TrafficSample.Read(await Call("mihomo:get-connections"));
+            if (!IsLoaded) return;
+            var targets = current.Where(Original).Select(c => c.Id).ToArray();
+            foreach (var batch in targets.Chunk(4))
             {
                 try { await Task.WhenAll(batch.Select(id => Call("mihomo:close-connection", id))); }
                 catch (Exception ex) { error ??= ex.Message; }
             }
             var snapshot = await Call("mihomo:get-connections");
             if (!IsLoaded) return;
-            var remaining = snapshot.Get("connections").Rows().Count(c => ids.Contains(c.Str("id")));
+            var remaining = TrafficSample.Read(snapshot).Count(Original);
             if (remaining > 0)
                 throw new InvalidOperationException(LF($"已核对 {ids.Count} 条连接，仍有 {remaining} 条未断开。{error}"));
             await Notice(L("设备连接已断开"), LF($"{group.Name} 原有的 {ids.Count} 条连接均已结束。"));

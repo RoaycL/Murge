@@ -268,7 +268,7 @@ internal static partial class Locale
         ["正在读取本机记录…"] = "Reading local records…",
         ["历史记录已清空。新流量将继续计入统计。"] = "History cleared. New traffic will continue to be recorded.",
         ["{0}流量"] = "{0} traffic",
-        ["总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。"] = "Totals and time rankings use UTC days. Process rankings use a rolling window of recent hours.",
+        ["总量、时段排行和进程排行均按 UTC 自然日统计。"] = "Totals, time rankings and process rankings use UTC calendar days.",
         ["{0} 条"] = "{0}",
         ["时段排行"] = "Top intervals",
         ["按{0}排序，显示当地起始时间"] = "Sorted by {0}. Start times are local.",
@@ -423,6 +423,8 @@ internal static partial class Locale
         ["关闭中…"] = "Closing…",
         ["关闭全部"] = "Close all",
         ["关闭筛选结果"] = "Close matches",
+        ["连接标识无效，请刷新连接列表。"] = "Invalid connection ID. Refresh the list.",
+        ["连接仍然存在，请稍后刷新。"] = "The connection is still active. Refresh the list shortly.",
         ["已关闭 {0} 个连接，{1} 个未能确认"] = "Closed {0}, unconfirmed {1}",
         ["已确认关闭 {0} / {1} 个连接，刷新列表失败"] = "Confirmed closed {0} / {1}. Could not refresh the list",
         ["已关闭"] = "Closed",
@@ -1444,6 +1446,8 @@ internal static partial class Locale
         ["组件尚未安装完成。"] = "Component installation incomplete.",
 
         // TrafficHistory.cs
+        ["连接列表无效，请刷新重试。"] = "Invalid connection list. Refresh and try again.",
+        ["第 {0} 条连接的 {1} 无效，请刷新重试。"] = "Connection {0} has invalid {1}. Refresh and try again.",
         ["正在采样"] = "Sampling",
         ["实时  {0}    ·   累计观测 {1} 条连接"] = "Live  {0}    ·   Observed {1} connections",
         ["观测累计  {0}"] = "Total observed  {0}",

@@ -46,7 +46,6 @@ internal sealed partial class ActivityPage : NativePage
     private int rank;
     private bool proxyOnly;
 
-    private JsonElement[] active = [];
     private string mode = "";
     private bool switching;
     private int generation, ipRequest, probeVersion;
@@ -325,7 +324,6 @@ internal sealed partial class ActivityPage : NativePage
             ResetWidgetSamples();
             probeVersion++;
             Plot();
-            active = [];
             ClearIp();
             latency.Text = directLatency.Text = proxyDelay.Text = dnsDelay.Text = gateway.Text = "—";
             node.Text = L("当前策略");
@@ -337,6 +335,7 @@ internal sealed partial class ActivityPage : NativePage
         var config = await Call("mihomo:get-config");
         var snapshot = await Call("mihomo:get-connections");
         if (token.IsCancellationRequested || version != generation || routeVersion != session.Version) return;
+        var active = TrafficSample.Read(snapshot);
         session.Bind(kernel, summary, config);
         live.Visibility = Visibility.Visible;
         UpdatePulse();
@@ -370,9 +369,8 @@ internal sealed partial class ActivityPage : NativePage
         upRate.Update(upSpeed, snapshot.Int("uploadTotal"));
         downRate.Update(downSpeed, snapshot.Int("downloadTotal"));
         memory.Text = LF($"内存 {Format.Bytes(snapshot.Int("memory"))}");
-        active = snapshot.Get("connections").Rows().ToArray();
-        TrafficHistory.Observe(active);
-        ObserveTraffic();
+        session.Traffic.Observe(active);
+        ObserveTraffic(active);
         ShowRanking();
         UpdateWidgets(upSpeed, downSpeed);
         await RefreshCards(token);

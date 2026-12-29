@@ -133,7 +133,7 @@ func (keeper *forwardingKeeper) Tick() {
 	}
 	keeper.mu.Lock()
 	defer keeper.mu.Unlock()
-	if !keeper.desired && len(keeper.managed) == 0 {
+	if !keeper.desired && len(keeper.managed) == 0 && keeper.lastErr == "" {
 		return
 	}
 	keeper.ensureLocked()
@@ -143,17 +143,7 @@ func (keeper *forwardingKeeper) Tick() {
 // switched on, while remembering whether the GUI wants 网关模式: the core that
 // owned the adapter stopped (or the service is shutting down).
 func (keeper *forwardingKeeper) ClearDevice() {
-	if keeper == nil {
-		return
-	}
-	keeper.mu.Lock()
-	defer keeper.mu.Unlock()
-	keeper.device = ""
-	keeper.program = ""
-	keeper.restoreLocked(nil)
-	keeper.syncFirewallLocked()
-	keeper.targets = nil
-	keeper.tun = false
+	keeper.SetDevice("", "")
 }
 
 func (keeper *forwardingKeeper) Run(stop <-chan struct{}) {
@@ -179,7 +169,7 @@ func (keeper *forwardingKeeper) ensureLocked() {
 	if keeper.desired && keeper.device != "" {
 		adapters, err := keeper.host.Adapters()
 		if err != nil {
-			keeper.lastErr = "list adapters: " + err.Error()
+			keeper.failure("list adapters", err)
 			return
 		}
 		var tun *netAdapter
@@ -213,7 +203,6 @@ func (keeper *forwardingKeeper) ensureLocked() {
 		}
 		return wanted[luids[a]] < wanted[luids[b]]
 	})
-	var failures []string
 	for _, luid := range luids {
 		name := wanted[luid]
 		enabled, err := keeper.host.Forwarding(luid)
@@ -224,17 +213,18 @@ func (keeper *forwardingKeeper) ensureLocked() {
 			}
 		}
 		if err != nil {
-			failures = append(failures, name+": "+err.Error())
+			keeper.failure(name, err)
 		}
 		_, managed := keeper.managed[luid]
 		keeper.targets = append(keeper.targets, forwardingInterface{Name: name, Role: roles[luid], Forwarding: enabled, Managed: managed})
 	}
-	if len(failures) > 0 {
-		if keeper.lastErr != "" {
-			keeper.lastErr += "; "
-		}
-		keeper.lastErr += strings.Join(failures, "; ")
+}
+
+func (keeper *forwardingKeeper) failure(operation string, err error) {
+	if keeper.lastErr != "" {
+		keeper.lastErr += "; "
 	}
+	keeper.lastErr += operation + ": " + err.Error()
 }
 
 // syncFirewallLocked keeps the inbound rule exactly while 网关模式 or allow-lan
@@ -257,10 +247,7 @@ func (keeper *forwardingKeeper) syncFirewallLocked() {
 		err = keeper.host.AllowInbound(want)
 	}
 	if err != nil {
-		if keeper.lastErr != "" {
-			keeper.lastErr += "; "
-		}
-		keeper.lastErr += "firewall: " + err.Error()
+		keeper.failure("firewall", err)
 		return
 	}
 	keeper.firewall = want
@@ -274,10 +261,8 @@ func (keeper *forwardingKeeper) restoreLocked(keep map[uint64]string) {
 			continue
 		}
 		if err := keeper.host.SetForwarding(luid, false); err != nil && !errors.Is(err, errAdapterGone) {
-			if keeper.lastErr != "" {
-				keeper.lastErr += "; "
-			}
-			keeper.lastErr += "restore " + name + ": " + err.Error()
+			keeper.failure("restore "+name, err)
+			continue // retain ownership for the next tick, even after disable
 		}
 		delete(keeper.managed, luid)
 	}

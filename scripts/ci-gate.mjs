@@ -15,11 +15,8 @@
 // stays sound: a run is only skipped when the code it would test already
 // passed.
 //
-// `release` (version job of release.yml) prints `verified=true|false`:
-// true when CI and the Windows build passed on the tagged commit, so the
-// release build need not repeat typecheck and the unit tests. It fails when
-// they finished without passing, and prints false (the release then runs the
-// tests itself) when they are missing or still running after ten minutes.
+// A tag may publish only after both workflows passed on its exact commit.
+// A manual dry run never publishes and can run without prior results.
 //
 // Usage: node scripts/ci-gate.mjs gate | release
 import { execFileSync } from 'node:child_process'
@@ -30,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 
 export const VERSION_FILES = ['package.json', 'package-lock.json', 'desktop-core/Cargo.toml', 'desktop-core/Cargo.lock']
 
-/** Release gating: the workflows whose checks the release build would repeat. */
+/** Required checks for a published release. */
 export const RELEASE_REQUIRED_WORKFLOWS = ['ci.yml', 'winui-build.yml']
 
 /** Docs never reach the build or the tests (brand:check ignores .md files). */
@@ -126,6 +123,7 @@ function git(...args) {
 
 async function api(path) {
   const response = await fetch(`${process.env.GITHUB_API_URL || 'https://api.github.com'}${path}`, {
+    signal: AbortSignal.timeout(30_000),
     headers: {
       accept: 'application/vnd.github+json',
       authorization: `Bearer ${process.env.GH_TOKEN || process.env.GITHUB_TOKEN}`,
@@ -217,7 +215,7 @@ export function releaseState(runs) {
   return runs.length ? 'pending' : 'missing'
 }
 
-async function release() {
+export async function release() {
   const sha = process.env.GITHUB_SHA
   // A tag usually follows the merge within a minute; the runs that the gate
   // skips finish about as fast, so wait a little for them.
@@ -235,7 +233,11 @@ async function release() {
     console.log(Object.entries(states).map(([workflow, state]) => `${workflow}: ${state}`).join(', '))
     if (Object.values(states).every((state) => state === 'passed')) return true
     if (Date.now() >= deadline) {
-      console.log(`CI has not passed on ${sha.slice(0, 7)} yet; the release build runs the tests itself`)
+      const missing = Object.entries(states).filter(([, state]) => state !== 'passed')
+        .map(([workflow, state]) => `${workflow}=${state}`).join(', ')
+      const reason = `CI not verified for ${sha}: ${missing}`
+      if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw new Error(reason)
+      console.log(`${reason}. Continuing manual dry run only.`)
       return false
     }
     await new Promise((done) => setTimeout(done, 20_000))

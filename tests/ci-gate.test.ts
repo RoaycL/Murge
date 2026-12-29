@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { classifyChanges, isDocsPath, onlyVersionChanged, releaseState } from '../scripts/ci-gate.mjs'
+import { describe, expect, it, vi } from 'vitest'
+import { classifyChanges, isDocsPath, onlyVersionChanged, release, releaseState } from '../scripts/ci-gate.mjs'
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 
@@ -85,6 +85,27 @@ describe('CI gate: version-only changes', () => {
 
 describe('CI gate: release reuse', () => {
   const run = (status: string, conclusion: string | null) => ({ status, conclusion })
+  it('blocks a tag on missing or stalled CI but permits a manual dry run', async () => {
+    const sha = '1'.repeat(40)
+    vi.stubEnv('GITHUB_SHA', sha)
+    vi.stubEnv('GITHUB_EVENT_NAME', 'push')
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', async (url: string) => {
+      expect(url).toContain(`head_sha=${sha}`)
+      return Response.json({ workflow_runs: url.includes('winui-build') ? [] : [run('in_progress', null)] })
+    })
+    try {
+      const refused = expect(release()).rejects.toThrow(/ci.yml=pending, winui-build.yml=missing/)
+      await vi.advanceTimersByTimeAsync(600_000)
+      await refused
+      vi.stubEnv('GITHUB_EVENT_NAME', 'workflow_dispatch')
+      expect(await release()).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
   it('reuses a pass, refuses a failure and otherwise waits or tests again', () => {
     expect(releaseState([run('completed', 'failure'), run('completed', 'success')])).toBe('passed')
     expect(releaseState([run('completed', 'failure')])).toBe('failed')

@@ -61,7 +61,9 @@ impl ProfileAutoUpdater {
             self.wake.notify_one();
         }
     }
-    async fn pass(&self, failed: &mut BTreeSet<String>, retry_only: bool) {
+    /// False if the profile list itself could not be read. In that case the
+    /// set of individual failures cannot represent the work left to do.
+    async fn pass(&self, failed: &mut BTreeSet<String>, retry_only: bool) -> bool {
         let mut profiles = match (self.list)().await {
             Ok(profiles) => profiles,
             Err(error) => {
@@ -70,7 +72,7 @@ impl ProfileAutoUpdater {
                     error.parts().0,
                     crate::file_log::detail(error.parts().1)
                 );
-                return;
+                return false;
             }
         };
         let ids: BTreeSet<_> = profiles.iter().map(|profile| profile.id.clone()).collect();
@@ -106,14 +108,18 @@ impl ProfileAutoUpdater {
                 }
             }
         }
+        true
     }
     async fn run(self: Arc<Self>) {
         let mut failed = BTreeSet::new();
-        self.pass(&mut failed, false).await;
+        let mut retry_full = !self.pass(&mut failed, false).await;
         let mut regular = tokio::time::Instant::now() + self.interval;
-        let mut retry = (!failed.is_empty()).then(|| tokio::time::Instant::now() + self.retry);
         while self.active.load(Ordering::SeqCst) {
-            let deadline = retry.map_or(regular, |retry| retry.min(regular));
+            let deadline = if retry_full || !failed.is_empty() {
+                regular.min(tokio::time::Instant::now() + self.retry)
+            } else {
+                regular
+            };
             let woken = tokio::select! {
                 _ = self.wake.notified() => true,
                 _ = tokio::time::sleep_until(deadline) => false,
@@ -121,15 +127,15 @@ impl ProfileAutoUpdater {
             if !self.active.load(Ordering::SeqCst) {
                 break;
             }
-            let full = tokio::time::Instant::now() >= regular;
+            let full = retry_full || tokio::time::Instant::now() >= regular;
             if !full && woken && failed.is_empty() {
                 continue;
             }
-            self.pass(&mut failed, !full).await;
+            let listed = self.pass(&mut failed, !full).await;
+            retry_full = full && !listed;
             if full {
                 regular = tokio::time::Instant::now() + self.interval;
             }
-            retry = (!failed.is_empty()).then(|| tokio::time::Instant::now() + self.retry);
         }
     }
 }
@@ -308,6 +314,50 @@ mod tests {
         worker.stop();
         task.await.unwrap();
     }
+    #[tokio::test]
+    async fn a_failed_launch_listing_retries_the_whole_pass_on_timer_or_wake() {
+        for wake in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let listed = tx.clone();
+            let attempts = AtomicUsize::new(0);
+            let worker = ProfileAutoUpdater::new(
+                Arc::new(move || {
+                    let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+                    if first {
+                        listed.send("list".to_string()).unwrap();
+                    }
+                    Box::pin(async move {
+                        if first {
+                            Err(IpcError::internal("profile directory busy"))
+                        } else {
+                            Ok(profiles(&[("other", false), ("active", true)]))
+                        }
+                    })
+                }),
+                Arc::new(move |id| {
+                    tx.send(id).unwrap();
+                    Box::pin(async { Ok(()) })
+                }),
+                INTERVAL,
+                if wake {
+                    RETRY
+                } else {
+                    Duration::from_millis(10)
+                },
+            );
+            worker.active.store(true, Ordering::SeqCst);
+            let task = tokio::spawn(worker.clone().run());
+            assert_eq!(recv(&mut rx).await, "list");
+            if wake {
+                worker.retry_failed();
+            }
+            assert_eq!(recv(&mut rx).await, "active");
+            assert_eq!(recv(&mut rx).await, "other");
+            worker.stop();
+            task.await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn network_recovery_wakes_only_the_serial_worker() {
         let (worker, mut rx) = timed_worker(INTERVAL, RETRY, true);

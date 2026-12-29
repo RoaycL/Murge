@@ -13,7 +13,7 @@
     "kernel:prepare": "node scripts/prepare-mihomo-assets.mjs",
     "tun-service:test": "cd native/tun-service && go test ./...",
     "tun-service:build": "node scripts/build-tun-service.mjs --all",
-    "test": "vitest run && node --test tests/release-assets.test.mjs tests/updater-manifest.test.mjs",
+    "test": "vitest run && node --test tests/release-assets.test.mjs tests/updater-manifest.test.mjs tools/windows-acceptance/check.test.mjs",
     "build": "pwsh -NoProfile -File winui/build.ps1",
     "package:win": "npm run brand:check && npm run kernel:prepare && npm run tun-service:build && npm run build && node winui/package.mjs x64"
   },

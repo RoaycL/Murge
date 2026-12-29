@@ -78,6 +78,7 @@ internal sealed class ActiveConnections
     private Group? retained;
     private bool updating;
     private readonly bool byProcess;
+    private readonly TrafficHistory traffic = Ui.Window.Activity.Traffic;
     private Group[] groups = [], filtered = [];
     private Group? Selected => list.SelectedIndex is var index && index >= 0 && index < filtered.Length ? filtered[index] : null;
     internal Panel View { get; }
@@ -261,22 +262,19 @@ internal sealed class ActiveConnections
 
     internal void Update(JsonElement snapshot, Func<string, JsonElement[], string>? describeAddress = null)
     {
+        var rows = TrafficSample.Read(snapshot);
+        traffic.Observe(rows);
         tools.Visibility = content.Visibility = Visibility.Visible;
         overview.Visibility = Visibility.Collapsed;
-        TrafficHistory.Observe(snapshot.Get("connections").Rows());
-        groups = snapshot.Get("connections").Rows().GroupBy(connection =>
-        {
-            var meta = connection.Get("metadata");
-            return byProcess ? (meta.Str("process").Trim(), meta.Str("processPath").Trim()) : (meta.Str("sourceIP"), "");
-        }).Select(group =>
+        groups = rows.GroupBy(c => byProcess ? (c.Process, c.Path) : (c.Source, "")).Select(group =>
         {
             var (name, path) = group.Key;
             var title = name.Length == 0 ? (byProcess ? L("未知进程") : L("未知来源")) : name;
-            var items = group.ToArray();
+            var items = group.Select(item => item.Raw).ToArray();
             var meta = items[0].Get("metadata");
             var subtitle = describeAddress?.Invoke(name, items) ?? (path.Length > 0 ? path :
                 $"{meta.Str("network", L("未知网络"))} · {meta.Str("type", L("连接"))}");
-            return new Group(name, path, title, subtitle, items, group.Sum(c => c.Int("upload")), group.Sum(c => c.Int("download")));
+            return new Group(name, path, title, subtitle, items, group.Sum(c => c.Up), group.Sum(c => c.Down));
         }).ToArray();
         Filter();
     }
@@ -295,7 +293,7 @@ internal sealed class ActiveConnections
             2 when !byProcess => matches.OrderBy(g => System.Net.IPAddress.TryParse(g.Name, out var ip)
                 ? Convert.ToHexString(ip.MapToIPv6().GetAddressBytes()) : "~", StringComparer.Ordinal),
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
-            _ when !byProcess => matches.OrderByDescending(g => TrafficHistory.DeviceTotal(g.Name) ?? (g.Up + g.Down)),
+            _ when !byProcess => matches.OrderByDescending(g => traffic.DeviceTotal(g.Name) ?? (g.Up + g.Down)),
             _ => matches.OrderByDescending(g => g.Up + g.Down)
         }).ToArray();
         status.Text = groups.Length == 0 ? L("等待新的网络连接") : term.Length > 0 ?
@@ -382,8 +380,8 @@ internal sealed class ActiveConnections
         }
         cells.Name.Text = group.Title;
         cells.Subtitle.Text = group.Subtitle;
-        cells.Rate.Text = group.Items.Length == 0 ? L("已结束") : TrafficHistory.Rate(byProcess, group.Name, group.Path);
-        var total = !byProcess ? TrafficHistory.DeviceTotal(group.Name) : null;
+        cells.Rate.Text = group.Items.Length == 0 ? L("已结束") : traffic.Rate(byProcess, group.Name, group.Path);
+        var total = !byProcess ? traffic.DeviceTotal(group.Name) : null;
         cells.Total.Text = LF($"总计 {Format.Bytes(total ?? (group.Up + group.Down))} · {group.Items.Length} 个连接");
         cells.Icon.Show(group.Path);
         var description = $"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}";
@@ -420,7 +418,7 @@ internal sealed class ActiveConnections
             deviceDetails.Update(group);
             return;
         }
-        history.Text = TrafficHistory.Describe(true, group.Name, group.Path) +
+        history.Text = traffic.Describe(true, group.Name, group.Path) +
             L("\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。");
         if (group.Items.Length == 0)
         {
@@ -430,8 +428,8 @@ internal sealed class ActiveConnections
         var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();
         var types = metadata.Select(m => m.Str("type")).Where(t => t.Length > 0).Distinct();
         var peers = metadata.Select(m => m.Str("sourceIP")).Where(p => p.Length > 0).Distinct().Take(6);
-        var hosts = metadata.Select(m => m.Str("host") is { Length: > 0 } host ? host : m.Str("destinationIP"))
-            .Where(h => h.Length > 0).GroupBy(h => h).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
+        var hosts = metadata.Select(TrafficHistory.Host)
+            .Where(h => h.Length > 0).GroupBy(h => h, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
         detail.Text = LF($"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}\n入站  {string.Join("、", types)}\n") +
             LF($"{L("来源")}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}");
     }

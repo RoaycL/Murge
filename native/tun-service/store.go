@@ -43,15 +43,13 @@ func (store fileOwnershipStore) Write(owned ownedProcess) error {
 }
 
 func (store fileOwnershipStore) Clear() error {
-	err := os.Remove(store.path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	// Keep the record as a retry marker until the profile is gone.
+	for _, path := range []string{filepath.Join(filepath.Dir(store.path), "session.yaml"), store.path} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	profileErr := os.Remove(filepath.Join(filepath.Dir(store.path), "session.yaml"))
-	if errors.Is(profileErr, os.ErrNotExist) {
-		return nil
-	}
-	return profileErr
+	return nil
 }
 
 func ownershipStoreFor(directory string) fileOwnershipStore {

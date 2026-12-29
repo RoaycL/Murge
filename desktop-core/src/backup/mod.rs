@@ -365,9 +365,18 @@ pub async fn webdav_upload(paths: &AppPaths, payload: &Value) -> Result<Value, I
         webdav_store::resolve_passphrase(payload.get(1), &secrets).map_err(IpcError::internal)?;
     let outcome = upload_archive(&root, &target, pass).await;
     // A manual upload to the saved target also counts for the schedule.
-    if let (Ok(()), Some(url)) = (&outcome, target["url"].as_str()) {
+    if let (Ok(()), Some(url), Some(username)) = (
+        &outcome,
+        target["url"].as_str(),
+        target["username"].as_str(),
+    ) {
         let now = chrono::Utc::now().timestamp_millis();
-        let _ = webdav_store::record(&root, url, now, &Ok(()));
+        if let Err(error) = webdav_store::record(&root, url, username, now, &outcome) {
+            crate::diag!(
+                "[backup] cannot record manual WebDAV backup result err={}",
+                crate::file_log::detail(&error)
+            );
+        }
     }
     outcome.map_err(IpcError::internal)?;
     Ok(json!({"saved":true}))

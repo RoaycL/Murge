@@ -125,7 +125,10 @@ pub fn repair_after_resume(app: crate::desktop::AppHandle) {
 }
 
 async fn repair_tun(app: &crate::desktop::AppHandle) -> Result<(), crate::error::IpcError> {
-    if crate::lifecycle::is_quitting() || !kernel_running(app) {
+    // A profile switch or a user disabling TUN may finish while we wait.
+    // Read both the active status and controller endpoint after acquiring the gate.
+    let _gate = crate::lifecycle::runtime_update_guard().await?;
+    if !kernel_running(app) {
         return Ok(());
     }
     let tun = app.state::<Arc<crate::tun::TunCoordinator>>().clone();
@@ -139,7 +142,6 @@ async fn repair_tun(app: &crate::desktop::AppHandle) -> Result<(), crate::error:
     let system_proxy = app
         .state::<Arc<crate::system_proxy::SystemProxyService>>()
         .clone();
-    let _gate = crate::lifecycle::runtime_update_guard().await?;
     let config = if client.is_responsive(3_000).await {
         client.get_config().await.ok()
     } else {

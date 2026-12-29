@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -17,7 +16,7 @@ namespace Client.Views;
 
 public sealed partial class ConnectionsPage : Page, IRefreshPage
 {
-    private readonly ObservableCollection<ConnectionItem> _visible = [];
+    private readonly ConnectionRows _visible = [];
     private readonly SemaphoreSlim _reader = new(1, 1);
     private readonly LocalIcon _processIcon;
     internal SplitView ConnectionDrawer => Drawer;
@@ -122,6 +121,10 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
 
     // Like the connection list, this is derived from one controller snapshot.
     // Use raw hops: a policy name may itself contain the displayed arrow.
+    private static long AddBytes(long total, ConnectionRow row) =>
+        row.Upload > long.MaxValue - total || row.Download > long.MaxValue - total - row.Upload
+            ? long.MaxValue : total + row.Upload + row.Download;
+
     private void RenderTopology(ConnectionRow[] rows)
     {
         var children = TopologyPanel.Children;
@@ -133,11 +136,11 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         {
             if (row.Hops is not { Length: > 0 } hops) { ++unknown; continue; }
             if (hops.Contains("DIRECT")) ++direct;
-            foreach (var hop in hops) nodes[hop] = nodes.GetValueOrDefault(hop) + row.Upload + row.Download;
+            foreach (var hop in hops) nodes[hop] = AddBytes(nodes.GetValueOrDefault(hop), row);
         }
         children.Add(Label(LF($"代理 {rows.Length - direct - unknown} · 直连 {direct} · 链路未知 {unknown}"), true));
         var paths = rows.GroupBy(c => string.Join("\0", c.Hops ?? []))
-            .Select(g => (Row: g.First(), Bytes: g.Sum(c => c.Upload + c.Download), Count: g.Count()))
+            .Select(g => (Row: g.First(), Bytes: g.Aggregate(0L, AddBytes), Count: g.Count()))
             .OrderByDescending(p => p.Bytes).Take(6);
         var routes = Stack();
         foreach (var path in paths)
@@ -431,59 +434,20 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
     {
         var query = Filter.Text.Trim();
         bool Match(string? value) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
-        var next = new Dictionary<string, ConnectionRow>(StringComparer.Ordinal);
-        foreach (var row in _rows)
-        {
-            if (query.Length == 0 || Match(row.Host) || Match(row.Address) || Match(row.Process) || Match(row.ProcessPath)
-                || Match(row.Network) || Match(row.Rule) || Match(row.Chain))
-                next[row.Id] = row;
-        }
-
-        // Keep item identity so selections survive a snapshot or a filter change.
-        var ordered = _sort switch
-        {
-            1 => next.Values.OrderByDescending(StartedAt),
-            2 => next.Values.OrderByDescending(r => r.Download + r.Upload),
-            3 => next.Values.OrderBy(r => r.Process, StringComparer.OrdinalIgnoreCase),
-            4 => next.Values.OrderBy(r => r.Host, StringComparer.OrdinalIgnoreCase),
-            _ => null
-        };
-        var order = ordered?.ToArray() ?? (_history ? next.Values.ToArray() : null);
+        var matches = query.Length == 0 ? _rows : _rows.Where(row =>
+            Match(row.Host) || Match(row.Address) || Match(row.Process) || Match(row.ProcessPath)
+            || Match(row.Network) || Match(row.Rule) || Match(row.Chain)).ToArray();
         _rendering = true;
         try
         {
-            for (int i = _visible.Count - 1; i >= 0; --i)
-            {
-                var item = _visible[i];
-                if (next.Remove(item.Id, out var row)) item.Update(row);
-                else _visible.RemoveAt(i);
-            }
-            if (order == null)
-                foreach (var row in next.Values) _visible.Add(new ConnectionItem(row, _history) { CanClose = _closing == null });
-            else
-            {
-                for (int index = 0; index < order.Length; index++)
-                {
-                    // Insert new items in final order. Appending and then
-                    // searching/moving each row is quadratic on first load.
-                    if (next.ContainsKey(order[index].Id))
-                    {
-                        _visible.Insert(index, new ConnectionItem(order[index], _history) { CanClose = _closing == null });
-                        continue;
-                    }
-                    if (_visible[index].Id == order[index].Id) continue;
-                    int position = index + 1;
-                    while (position < _visible.Count && _visible[position].Id != order[index].Id) position++;
-                    if (position < _visible.Count) _visible.Move(position, index);
-                }
-            }
+            _visible.Apply(matches, _sort, _history, _closing == null);
             if (Drawer.IsPaneOpen && Details.DataContext is ConnectionItem selected)
             {
-                var live = _visible.FirstOrDefault(item => item.Id == selected.Id);
+                var live = _visible.FirstOrDefault(item => item.Key == selected.Key);
                 if (live == null)
                 {
                     // Keep the drawer and its draft available when the connection ends.
-                    if (!_rows.Any(row => row.Id == selected.Id)) selected.MarkClosed();
+                    if (!_rows.Any(row => (row.Id, row.Start) == selected.Key)) selected.MarkClosed();
                 }
                 else if (ConnectionList.SelectedItem != live || Details.DataContext != live)
                 {
@@ -556,35 +520,47 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
         Mode.IsEnabled = BulkClose.IsEnabled = false;
         CloseLabel.Text = L("关闭中…");
         ActionError.IsOpen = false;
-        var closed = new HashSet<string>();
-        var errors = new List<string>();
+        int closed = 0;
+        string? firstError = null;
         try
         {
-            foreach (var item in items)
+            // Re-read after confirmation. A new connection can reuse the old ID.
+            var current = (await Core.ConnectionsAsync(request.Token))
+                .Select(row => (row.Id, row.Start)).ToHashSet();
+            var targets = items.Where(item => current.Contains(item.Key)).ToArray();
+            foreach (var item in targets)
+                if (!Guid.TryParseExact(item.Id, "D", out var id) || id.ToString() != item.Id)
+                    throw new InvalidOperationException(L("连接标识无效，请刷新连接列表。"));
+            foreach (var batch in targets.Chunk(4))
             {
-                if (request.IsCancellationRequested) return;
+                request.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    await Core.CloseAsync(item.Id, request.Token);
-                    closed.Add(item.Id);
+                    if (Core.IsStandalone)
+                        await Task.WhenAll(batch.Select(item => Call("mihomo:close-connection", item.Id)));
+                    else
+                        await Task.WhenAll(batch.Select(item => Core.CloseAsync(item.Id, request.Token)));
                 }
-                catch (Exception error) { errors.Add(error.Message); }
+                catch (Exception error) { firstError ??= error.Message; }
             }
-            if (request.IsCancellationRequested) return;
-            _rows = _rows.Where(row => !closed.Contains(row.Id)).ToArray();
-            ApplyFilter();
+
+            // Confirm the entire batch in one snapshot, even after a partial failure.
+            // Do not optimistically delete rows on a 204 response.
             await ReadAsync(request.Token);
-            if (!request.IsCancellationRequested && errors.Count > 0)
+            if (request.IsCancellationRequested) return;
+            var remaining = _rows.Select(row => (row.Id, row.Start)).ToHashSet();
+            closed = items.Count(item => !remaining.Contains(item.Key));
+            if (closed != items.Length)
             {
-                ActionError.Title = LF($"已关闭 {closed.Count} 个连接，{errors.Count} 个未能确认");
-                ActionError.Message = errors[0];
+                ActionError.Title = LF($"已关闭 {closed} 个连接，{items.Length - closed} 个未能确认");
+                ActionError.Message = firstError ?? L("连接仍然存在，请稍后刷新。");
                 ActionError.IsOpen = true;
             }
         }
         catch (Exception error)
         {
             if (request.IsCancellationRequested) return;
-            ActionError.Title = LF($"已确认关闭 {closed.Count} / {items.Length} 个连接，刷新列表失败");
+            ActionError.Title = LF($"已确认关闭 {closed} / {items.Length} 个连接，刷新列表失败");
             ActionError.Message = error.Message;
             ActionError.IsOpen = true;
         }
@@ -633,6 +609,7 @@ public sealed partial class ConnectionItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
     private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+    internal (string Id, string Start) Key => (_row.Id, _row.Start);
     public string Id => _row.Id;
     public string Host => Display(_row.Host);
     public string Address => Display(_row.Address);

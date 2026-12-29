@@ -122,7 +122,7 @@ func TestCoreExitIsPrivateAndReplacementDoesNotInheritIt(t *testing.T) {
 		}
 		start.hideDiagnostics = false
 		start.SessionID = "08a80534-6d99-48de-bbdc-f350f4f90d34"
-		if manager.Handle(start).Outcome != "running" || manager.lastExit != "" {
+		if manager.Handle(start).Outcome != "running" || manager.lastExit != nil {
 			t.Fatal("stale exit diagnostic survived replacement")
 		}
 	}

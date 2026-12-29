@@ -51,6 +51,24 @@ public sealed partial class MainWindow
         if (!new[] { missing, local, whole, newer }.OrderByDescending(Views.ConnectionsPage.StartedAt)
                 .SequenceEqual(new[] { newer, whole, local, missing }))
             throw new InvalidOperationException("Connection order must use instants, with unknown times last.");
+
+        var rows = new Views.ConnectionRows();
+        var first = whole with { Id = "old", Upload = long.MaxValue, Download = 1 };
+        var second = local with { Id = "second", Upload = 10 };
+        rows.Apply([second, first], 2, false, true);
+        var selected = rows[0];
+        if (selected.Id != first.Id) throw new InvalidOperationException("Connection traffic overflowed while sorting.");
+        int notifications = 0;
+        rows.CollectionChanged += (_, _) => notifications++;
+        rows.Apply([first, second], 1, false, true);
+        if (notifications != 0) throw new InvalidOperationException("An unchanged order reset the list.");
+        rows.Apply([first, second], 4, false, true);
+        rows.Apply([second, first], 4, false, true);
+        if (rows[1] != selected || notifications != 1)
+            throw new InvalidOperationException("A stable tie lost connection identity or emitted redundant changes.");
+        rows.Apply([first with { Start = newer.Start }, second], 0, false, true);
+        if (rows[0].Id != "second" || rows[1] == selected)
+            throw new InvalidOperationException("A reused connection ID retained the previous lifetime.");
     }
 
     private async Task SmokeTestAsync(bool live)

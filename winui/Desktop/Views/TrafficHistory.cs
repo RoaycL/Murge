@@ -1,77 +1,209 @@
 namespace Client.Views;
 
-// Only the active page samples the controller. A gap starts a new baseline instead of inventing a burst.
-internal static class TrafficHistory
+// Validate the whole frame before advancing any counters. In particular, a bad
+// reading must not look like a real zero and turn the next sample into a spike.
+internal readonly record struct TrafficSample(JsonElement Raw, string Id, string Start, long Up, long Down,
+    string Process, string Path, string Source)
 {
-    private sealed class Entry
+    internal string Host => TrafficHistory.Host(Raw.Get("metadata"));
+
+    internal static InvalidOperationException Invalid(int index, string field) =>
+        new(LF($"第 {index + 1} 条连接的 {field} 无效，请刷新重试。"));
+
+    // These keys are fixed. Match JsonElement's UTF-8 fields without transcoding
+    // every property name on each connection in every poll.
+    private static string Text(JsonElement row, ReadOnlySpan<byte> key) =>
+        row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var field)
+            && field.ValueKind == JsonValueKind.String ? field.GetString()! : "";
+
+    private static long Bytes(JsonElement row, ReadOnlySpan<byte> key, int index) =>
+        row.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number
+            && field.TryGetInt64(out var n) && n >= 0 ? n : throw Invalid(index, System.Text.Encoding.UTF8.GetString(key));
+
+    internal static TrafficSample[] Read(JsonElement snapshot)
     {
-        internal readonly SortedDictionary<long, (long Up, long Down)> Minutes = [];
-        internal long Up, Down, TotalUp, TotalDown, Connections, Last, FirstSeen;
-        internal Dictionary<string, long>? Hosts;
+        var rows = snapshot.Get("connections");
+        if (rows.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException(L("连接列表无效，请刷新重试。"));
+        var result = new TrafficSample[rows.GetArrayLength()];
+        var ids = new HashSet<string>(result.Length);
+        long remaining = long.MaxValue;
+        int index = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            var id = Text(row, "id"u8);
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw Invalid(index, "id");
+            row.TryGetProperty("start"u8, out var start);
+            if (start.ValueKind is not (JsonValueKind.String or JsonValueKind.Undefined)) throw Invalid(index, "start");
+            var up = Bytes(row, "upload"u8, index);
+            var down = Bytes(row, "download"u8, index);
+            if (up > remaining || down > remaining - up) throw Invalid(index, "Σ(upload + download)");
+            remaining -= up + down;
+            row.TryGetProperty("metadata"u8, out var meta);
+            result[index++] = new(row, id, start.ValueKind == JsonValueKind.String ? start.GetString()! : "", up, down,
+                Text(meta, "process"u8).Trim(), Text(meta, "processPath"u8).Trim(), Text(meta, "sourceIP"u8));
+        }
+        return result;
     }
+}
 
-    private static readonly Dictionary<(bool Process, string Name, string Path), Entry> Entries = [];
-    private static Dictionary<string, (long Up, long Down)> previous = [];
-    private static long last;
-    private static double seconds;
+// Activity totals start when the page opens. Device/process history lives for
+// the window lifetime. Both must count the same byte growth for each interval.
+internal sealed class TrafficCounters
+{
+    private Dictionary<string, (string Start, long Up, long Down, bool Missing)> previous = [];
+    private long remaining = long.MaxValue;
 
-    internal static void Reset()
+    internal void Clear()
     {
         previous.Clear();
-        Entries.Clear();
-        last = 0;
+        remaining = long.MaxValue;
     }
 
-    internal static void Observe(IEnumerable<JsonElement> connections)
+    internal (long Up, long Down, bool Fresh)[] Observe(TrafficSample[] rows, bool baseline = false)
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var minute = now / 60000;
-        seconds = (now - last) / 1000d;
-        var continuous = seconds is > 0 and < 15;
-        last = now;
-        foreach (var pair in Entries.ToArray())
+        var next = new Dictionary<string, (string, long, long, bool)>(rows.Length);
+        int matched = 0;
+        var deltas = new (long, long, bool)[rows.Length];
+        var budget = remaining;
+        for (int i = 0; i < rows.Length; ++i)
         {
-            var item = pair.Value;
-            if (item.Last <= minute - 1440 || minute < item.Last) Entries.Remove(pair.Key);
-            item.Up = item.Down = 0;
+            ref readonly var row = ref rows[i];
+            var fresh = !previous.TryGetValue(row.Id, out var before) || before.Start != row.Start;
+            if (fresh) before = default;
+            else matched++;
+            // A stale response may regress one direction while the other advances.
+            var up = Math.Max(row.Up, before.Up);
+            var down = Math.Max(row.Down, before.Down);
+            next.Add(row.Id, (row.Start, up, down, false));
+            var addedUp = baseline ? 0 : up - before.Up;
+            var addedDown = baseline ? 0 : down - before.Down;
+            deltas[i] = (addedUp, addedDown, fresh);
+            // Reject the entire frame before changing any visible aggregate.
+            budget -= addedUp + addedDown;
+            if (budget < 0) throw TrafficSample.Invalid(i, "Σ(upload + download)");
         }
-        var next = new Dictionary<string, (long Up, long Down)>();
-        foreach (var connection in connections)
+        // Keep the same two-poll retirement rule as the hourly ledger.
+        if (matched != previous.Count)
+            foreach (var (id, old) in previous)
+                if (!old.Missing && old.Start.Length > 0)
+                    next.TryAdd(id, (old.Start, old.Up, old.Down, true));
+        remaining = budget;
+        previous = next;
+        return deltas;
+    }
+}
+
+internal sealed partial class TrafficHistory
+{
+    // One prefix per nonempty minute, recorded *before* its first byte. Each
+    // window needs a binary search and subtraction, even with a full day's data.
+    private readonly record struct Mark(long Minute, long Up, long Down) : IComparable<Mark>
+    {
+        public int CompareTo(Mark other) => Minute.CompareTo(other.Minute);
+    }
+
+    private sealed class Entry(long firstSeen)
+    {
+        private readonly List<Mark> minutes = [];
+        internal long Up, Down, TotalUp, TotalDown, Connections, Last;
+        internal readonly long FirstSeen = firstSeen;
+        internal Dictionary<string, long>? Hosts;
+
+        private int First(long minute)
         {
-            var id = connection.Str("id");
-            var up = connection.Int("upload");
-            var down = connection.Int("download");
-            if (id.Length == 0 || !next.TryAdd(id, (up, down))) continue;
-            var fresh = !previous.TryGetValue(id, out var before);
-            var deltaUp = continuous ? Math.Max(0, up - before.Up) : 0;
-            var deltaDown = continuous ? Math.Max(0, down - before.Down) : 0;
-            var meta = connection.Get("metadata");
-            Add(true, meta.Str("process").Trim(), meta.Str("processPath").Trim());
-            Add(false, meta.Str("sourceIP"), "");
+            int slot = minutes.BinarySearch(new(minute, 0, 0));
+            return slot < 0 ? ~slot : slot;
+        }
+
+        internal void Add(long minute, long up, long down)
+        {
+            if (minutes.Count == 0 || minutes[^1].Minute != minute)
+            {
+                // Amortize removal, allowing for 25-hour local days at a DST transition.
+                if (minutes.Count >= 1600) minutes.RemoveRange(0, First(minute - 1500));
+                minutes.Add(new(minute, TotalUp, TotalDown));
+            }
+            TotalUp += up;
+            TotalDown += down;
+        }
+
+        internal (long Up, long Down) Since(long minute)
+        {
+            var slot = First(minute);
+            if (slot == minutes.Count) return default;
+            var mark = minutes[slot];
+            return (TotalUp - mark.Up, TotalDown - mark.Down);
+        }
+    }
+
+    private readonly Dictionary<(bool Process, string Name, string Path), Entry> entries = [];
+    private readonly TrafficCounters counters = new();
+    private long last, minuteOffset;
+    private double seconds;
+    private bool cleared;
+
+    internal void Reset()
+    {
+        counters.Clear();
+        entries.Clear();
+        cleared = true;
+        last = minuteOffset = 0;
+    }
+
+    internal void Observe(TrafficSample[] rows) => Receive(rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    private void Receive(TrafficSample[] rows, long now)
+    {
+        // Only the local clock can move this boundary. Keep minute keys ordered
+        // without rewriting every entry or reporting a rate across the jump.
+        if (now < last)
+        {
+            minuteOffset += last / 60_000 - now / 60_000;
+            last = now;
+        }
+        Observe(rows, now);
+    }
+
+    private void Observe(TrafficSample[] rows, long now)
+    {
+        // An older result cannot prove that a connection closed, nor erase history.
+        if (now < last) return;
+        var minute = now / 60_000 + minuteOffset;
+        var deltas = counters.Observe(rows, baseline: cleared);
+        seconds = last == 0 ? 0 : (now - last) / 1000d;
+        var continuous = seconds is > 0 and < 15;
+        foreach (var item in entries.Values) item.Up = item.Down = 0;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var row = rows[i];
+            var (up, down, fresh) = deltas[i];
+            Add(true, row.Process, row.Path);
+            Add(false, row.Source, "");
 
             void Add(bool process, string name, string path)
             {
                 var key = (process, name, path);
-                if (!Entries.TryGetValue(key, out var entry)) Entries[key] = entry = new() { FirstSeen = now };
+                if (!entries.TryGetValue(key, out var entry)) entries[key] = entry = new(now);
                 entry.Last = minute;
                 if (fresh) entry.Connections++;
-                entry.Up += deltaUp;
-                entry.Down += deltaDown;
-                // The device list also counts bytes already present in its first
-                // snapshot. They have no measured interval and must not affect speed.
-                var addedUp = !process && !continuous ? Math.Max(0, up - before.Up) : deltaUp;
-                var addedDown = !process && !continuous ? Math.Max(0, down - before.Down) : deltaDown;
-                if (addedUp == 0 && addedDown == 0) return;
-                if (!process) AddHost(entry, Host(meta), addedUp + addedDown);
-                entry.TotalUp += addedUp;
-                entry.TotalDown += addedDown;
-                var buckets = entry.Minutes;
-                var bucket = buckets.GetValueOrDefault(minute);
-                buckets[minute] = (bucket.Up + addedUp, bucket.Down + addedDown);
-                while (buckets.First().Key <= minute - 1440) buckets.Remove(buckets.First().Key);
+                // Device totals include open bytes on first display. After a user
+                // clear, both trackers must start from the next observed baseline.
+                if ((process && last == 0) || (up == 0 && down == 0)) return;
+                if (continuous)
+                {
+                    entry.Up += up;
+                    entry.Down += down;
+                }
+                if (!process) AddHost(entry, row.Host, up + down);
+                entry.Add(minute, up, down);
             }
         }
-        previous = next;
+        if (minute != last / 60_000 + minuteOffset)
+            foreach (var (key, item) in entries)
+                if (item.Last < minute - 1500) entries.Remove(key);
+        last = now;
+        cleared = false;
     }
 
     internal static string Host(JsonElement meta) =>
@@ -83,7 +215,7 @@ internal static class TrafficHistory
         if (host.Length == 0) return;
         var hosts = item.Hosts ??= new(StringComparer.OrdinalIgnoreCase);
         // Keep only the largest 64 hosts for a device, as in the original tracker.
-        if (!hosts.ContainsKey(host) && hosts.Count >= 64)
+        if (hosts.Count >= 64 && !hosts.ContainsKey(host))
         {
             var smallest = hosts.MinBy(pair => pair.Value);
             if (smallest.Value > bytes) return;
@@ -92,51 +224,51 @@ internal static class TrafficHistory
         hosts[host] = hosts.GetValueOrDefault(host) + bytes;
     }
 
-    internal static long? DeviceTotal(string name) =>
-        Entries.TryGetValue((false, name, ""), out var entry) ? entry.TotalUp + entry.TotalDown : null;
+    internal long? DeviceTotal(string name) =>
+        entries.TryGetValue((false, name, ""), out var entry) ? entry.TotalUp + entry.TotalDown : null;
 
     internal sealed record DeviceStats(string Up, string Down, long Connections, long FirstSeen,
         string? TopHost, (string Label, string Bytes)[] Traffic);
 
-    internal static DeviceStats? Device(string name)
+    private string Speed(long delta)
     {
-        if (!Entries.TryGetValue((false, name, ""), out var item)) return null;
-        string Speed(long delta) => seconds is > 0 and < 15
-            ? Format.Bytes((long)(delta / seconds)) + "/s" : L("正在采样");
+        if (seconds is <= 0 or >= 15) return L("正在采样");
+        double rate = delta / seconds;
+        return rate < long.MaxValue ? Format.Bytes((long)rate) + "/s" : "—";
+    }
+
+    internal DeviceStats? Device(string name)
+    {
+        if (!entries.TryGetValue((false, name, ""), out var item)) return null;
         return new(Speed(item.Up), Speed(item.Down), item.Connections, item.FirstSeen,
             item.Hosts?.MaxBy(pair => pair.Value).Key, Windows(item).ToArray());
     }
 
-    internal static string Rate(bool process, string name, string path)
-    {
-        if (seconds is <= 0 or >= 15 || !Entries.TryGetValue((process, name, path), out var entry))
-            return L("正在采样");
-        return Format.Bytes((long)((entry.Up + (double)entry.Down) / seconds)) + "/s";
-    }
+    internal string Rate(bool process, string name, string path) =>
+        entries.TryGetValue((process, name, path), out var entry) ? Speed(entry.Up + entry.Down) : L("正在采样");
 
-    internal static string Describe(bool process, string name, string path)
+    internal string Describe(bool process, string name, string path)
     {
-        if (!Entries.TryGetValue((process, name, path), out var item)) return "";
+        if (!entries.TryGetValue((process, name, path), out var item)) return "";
         var speed = seconds is > 0 and < 15
-            ? $"↑ {Format.Bytes((long)(item.Up / seconds))}/s   ↓ {Format.Bytes((long)(item.Down / seconds))}/s" : L("正在采样");
+            ? $"↑ {Speed(item.Up)}   ↓ {Speed(item.Down)}" : L("正在采样");
         var lines = new List<string> { LF($"实时  {speed}    ·   累计观测 {item.Connections} 条连接") };
         foreach (var (label, bytes) in Windows(item)) lines.Add($"{label}   {bytes}");
         return string.Join("\n", lines);
     }
 
-    private static IEnumerable<(string Label, string Bytes)> Windows(Entry item)
+    private IEnumerable<(string Label, string Bytes)> Windows(Entry item)
     {
-        var minute = last / 60000;
-        var midnight = new DateTimeOffset(DateTime.Today).ToUnixTimeMilliseconds() / 60000;
+        var date = DateTimeOffset.FromUnixTimeMilliseconds(last).LocalDateTime.Date;
+        var midnight = new DateTimeOffset(date).ToUnixTimeMilliseconds() / 60_000;
         string Pair(long up, long down) => $"↑ {Format.Bytes(up)}   ↓ {Format.Bytes(down)}";
         yield return (L("观测累计"), Pair(item.TotalUp, item.TotalDown));
         foreach (var minutes in new[] { 0, 5, 15, 60, 360, 720, 1440 })
         {
-            var start = minutes == 0 ? midnight : minute - minutes + 1;
+            // Include the minute straddling the rolling cutoff until it expires.
+            var start = minuteOffset + (minutes == 0 ? midnight : last / 60_000 - minutes);
             var label = minutes == 0 ? L("今天") : minutes < 60 ? LF($"{minutes} 分钟") : LF($"{minutes / 60} 小时");
-            long up = 0, down = 0;
-            foreach (var (time, value) in item.Minutes)
-                if (time >= start) { up += value.Up; down += value.Down; }
+            var (up, down) = item.Since(start);
             yield return (label, Pair(up, down));
         }
     }

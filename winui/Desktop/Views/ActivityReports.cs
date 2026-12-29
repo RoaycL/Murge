@@ -12,7 +12,7 @@ internal sealed partial class ActivityPage
     private int reportId;
     private Panel? countersPanel;
 
-    // The recorder integrates rates over fractional seconds. Even large totals can have fractional bytes.
+    // Older usage files can include fractional bytes from integrating sampled rates.
     private static long RecordedBytes(JsonElement row, string key)
     {
         var value = row.Get(key);
@@ -129,7 +129,8 @@ internal sealed partial class ActivityPage
                 if (clear)
                 {
                     await Call("usage-history:clear");
-                    TrafficHistory.Reset();
+                    ++generation; // Ignore a pre-clear poll still waiting for the controller.
+                    Ui.Window.Activity.Traffic.Reset();
                 }
                 var today = DateTime.Today;
                 var month = today.AddDays(1 - today.Day);
@@ -153,7 +154,7 @@ internal sealed partial class ActivityPage
                     Dashboard.Columns(Stat(L("下载"), Format.Bytes(RecordedBytes(totals, "down"))),
                         Stat(L("连接数"), totals.Int("count").ToString("N0"))), 580));
                 if (range is "7d" or "30d")
-                    output.Children.Add(Label(L("总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。"), true));
+                    output.Children.Add(Label(L("总量、时段排行和进程排行均按 UTC 自然日统计。"), true));
                 output.Children.Add(CalendarUsage(hourly, today, month));
                 var rows = ranking.Rows().Select(row =>
                 {

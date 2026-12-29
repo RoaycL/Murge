@@ -93,7 +93,6 @@ func (service *windowsService) initialize() error {
 	_ = forwardingHost.RemoveInbound()
 	service.manager.forwarding = newForwardingKeeper(forwardingHost)
 	service.stopTicks = make(chan struct{})
-	go service.manager.forwarding.Run(service.stopTicks)
 	service.manager.Handle(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "1", Operation: "reconcile"})
 	pipePath := `\\.\pipe\` + service.config.PipeName
 	listener, err := winio.ListenPipe(pipePath, &winio.PipeConfig{
@@ -109,35 +108,45 @@ func (service *windowsService) initialize() error {
 		return err
 	}
 	service.listener = listener
+	go service.manager.forwarding.Run(service.stopTicks)
 	return nil
+}
+
+func (service *windowsService) logFailure(action string, err error) {
+	if log, openErr := eventlog.Open(service.config.ServiceName); openErr == nil {
+		_ = log.Error(1, action+" failed: "+err.Error())
+		_ = log.Close()
+	}
 }
 
 func (service *windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 	if err := service.initialize(); err != nil {
-		// The only trace of a service that cannot start: the Windows
-		// Application log, readable without administrator rights.
-		if log, logErr := eventlog.Open(service.config.ServiceName); logErr == nil {
-			_ = log.Error(1, "service startup failed: "+err.Error())
-			_ = log.Close()
-		}
+		service.logFailure("service startup", err)
 		return true, 1
 	}
-	go service.serve()
+	// Do not leave SCM reporting Running after the pipe accept loop has died.
+	done := make(chan error, 1)
+	go func() { done <- service.serve() }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	for request := range requests {
-		switch request.Cmd {
-		case svc.Interrogate:
-			status <- request.CurrentStatus
-		case svc.Stop, svc.Shutdown:
+	for {
+		select {
+		case err := <-done:
 			status <- svc.Status{State: svc.StopPending}
+			service.logFailure("service IPC accept", err)
 			service.shutdown()
-			status <- svc.Status{State: svc.Stopped}
-			return false, 0
+			return true, 2
+		case request, ok := <-requests:
+			if !ok || request.Cmd == svc.Stop || request.Cmd == svc.Shutdown {
+				status <- svc.Status{State: svc.StopPending}
+				service.shutdown()
+				return false, 0
+			}
+			if request.Cmd == svc.Interrogate {
+				status <- request.CurrentStatus
+			}
 		}
 	}
-	service.shutdown()
-	return false, 0
 }
 
 func (service *windowsService) runConsole() error {
@@ -145,15 +154,14 @@ func (service *windowsService) runConsole() error {
 		return err
 	}
 	defer service.shutdown()
-	service.serve()
-	return nil
+	return service.serve()
 }
 
-func (service *windowsService) serve() {
+func (service *windowsService) serve() error {
 	for {
 		connection, err := service.listener.Accept()
 		if err != nil {
-			return
+			return err
 		}
 		go service.handleConnection(connection)
 	}
@@ -301,16 +309,8 @@ func (service *windowsService) shutdown() {
 		if service.stopTicks != nil {
 			close(service.stopTicks)
 		}
-		// Never leave the host forwarding after the service is gone.
-		defer service.manager.forwarding.ClearDevice()
-		status := service.manager.Handle(serviceRequest{ProtocolVersion: protocolVersion, RequestID: "18446744073709551614", Operation: "status"})
-		if status.SessionID != nil {
-			service.manager.Handle(serviceRequest{
-				ProtocolVersion: protocolVersion,
-				RequestID:       "18446744073709551615",
-				Operation:       "stop",
-				SessionID:       *status.SessionID,
-			})
+		if err := service.manager.shutdown(); err != nil {
+			service.logFailure("service shutdown", err)
 		}
 	})
 }

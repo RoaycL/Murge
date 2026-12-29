@@ -237,6 +237,9 @@ async fn dispose_services(app: &crate::desktop::AppHandle) {
     if let Some(substore) = app.try_state::<std::sync::Arc<crate::substore::SubStoreService>>() {
         substore.dispose();
     }
+    if let Some(streams) = app.try_state::<crate::events::MihomoStreams>() {
+        streams.close();
+    }
     if let Some(usage) = app.try_state::<std::sync::Arc<crate::usage::UsageHistoryService>>() {
         if let Err(error) = usage.flush() {
             crate::diag!("[usage-history] final flush failed: {error:?}");

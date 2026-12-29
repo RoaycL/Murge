@@ -282,9 +282,7 @@ fn initialize(app: &desktop::AppHandle) {
                     restarted?;
                     // The verification only applies to release tags
                     // (the TS `/^v\d+\.\d+\.\d+$/` gate).
-                    let version_tag =
-                        regex::Regex::new(r"^v\d+\.\d+\.\d+$").expect("version tag regex");
-                    if version_tag.is_match(&version) {
+                    if kernel::is_release_tag(&version) {
                         let applied = kernel_state.get_status_value();
                         let requested = version.trim_start_matches('v');
                         let effective = applied["version"]
@@ -315,9 +313,8 @@ fn initialize(app: &desktop::AppHandle) {
             },
         ));
     }
-    let manager = std::sync::Arc::new(manager);
     let kernel = if is_dev {
-        kernel::KernelServices::for_development(manager)
+        kernel::KernelServices::for_development(std::sync::Arc::new(manager))
     } else if cfg!(windows) {
         // The controller secret is user-configurable and stable
         // across restarts; a fresh install receives a strong value
@@ -399,6 +396,27 @@ fn initialize(app: &desktop::AppHandle) {
                 };
                 (current.kernel_channel.clone(), specific)
             });
+        // The direct supervisor (including --kernel-smoke) uses the embedded
+        // pin. The Windows service uses the archive shipped beside the app.
+        let privileged = if std::env::args().any(|arg| arg == "--kernel-smoke") {
+            None
+        } else {
+            compose_privileged_kernel(app.clone(), version_selection.clone())
+        };
+        if privileged.is_some() {
+            let binding = std::env::current_exe()
+                .map_err(|err| err.to_string())
+                .and_then(|exe| {
+                    let root = exe.parent().ok_or("missing executable directory")?;
+                    manager.bind_service_version(&root.join("resources"), app_info::arch())
+                });
+            if let Err(error) = binding {
+                crate::diag!(
+                    "[kernel] action=bind-stable-version fallback=embedded err={}",
+                    crate::file_log::detail(&error)
+                );
+            }
+        }
         let kernel_workspace = paths.kernel_root().unwrap_or_default();
         let mut services = kernel::KernelServices::for_real_kernel(
             kernel_workspace.clone(),
@@ -409,33 +427,28 @@ fn initialize(app: &desktop::AppHandle) {
             Some(resolve_core),
             Some(resolve_geodata),
             std::sync::Arc::new(|| true), // isEnabled: always true
-            manager,
+            std::sync::Arc::new(manager),
             Some(version_selection.clone()),
             probe,
         );
-        // Packaged Windows: the installed LocalSystem service owns the
-        // only mihomo process (ordinary and TUN modes alike). The
-        // `--kernel-smoke` probe keeps the direct supervisor.
-        if !std::env::args().any(|arg| arg == "--kernel-smoke") {
-            services.privileged = compose_privileged_kernel(app.clone(), version_selection.clone());
-            if let Some(privileged) = &services.privileged {
-                let client = privileged.client().clone();
-                let install_handle = app.clone();
-                let _ = services
-                    .manager
-                    .install_version
-                    .set(std::sync::Arc::new(move |version| {
-                        let client = client.clone();
-                        let mixed_port = install_handle
-                            .try_state::<std::sync::Arc<enhancements::ModelStores>>()
-                            .and_then(|models| {
-                                enhancements::coerce_core_settings(&models.core.get())["mixedPort"]
-                                    .as_i64()
-                            })
-                            .and_then(|port| u16::try_from(port).ok());
-                        Box::pin(async move { client.install_version(&version, mixed_port).await })
-                    }));
-            }
+        services.privileged = privileged;
+        if let Some(privileged) = &services.privileged {
+            let client = privileged.client().clone();
+            let install_handle = app.clone();
+            let _ = services
+                .manager
+                .install_version
+                .set(std::sync::Arc::new(move |version| {
+                    let client = client.clone();
+                    let mixed_port = install_handle
+                        .try_state::<std::sync::Arc<enhancements::ModelStores>>()
+                        .and_then(|models| {
+                            enhancements::coerce_core_settings(&models.core.get())["mixedPort"]
+                                .as_i64()
+                        })
+                        .and_then(|port| u16::try_from(port).ok());
+                    Box::pin(async move { client.install_version(&version, mixed_port).await })
+                }));
         }
         // The profile semantic gate (`mihomo -t`). `-t` reads a file
         // and exits — no port, no adapter, no elevation — so the app
@@ -527,7 +540,7 @@ fn initialize(app: &desktop::AppHandle) {
         services
     } else {
         // Non-Windows production: fail-closed (the disabled resolver).
-        kernel::KernelServices::with_manager(manager)
+        kernel::KernelServices::with_manager(std::sync::Arc::new(manager))
     };
     // Mihomo controller services: log retention + selection cache.
     let mihomo = mihomo::MihomoServices::new(Some(paths.app_data_root.clone().unwrap_or_default()));
@@ -536,42 +549,29 @@ fn initialize(app: &desktop::AppHandle) {
     // transitions by the Phase 3D slice), exactly like the REST client.
     let streams = events::MihomoStreams::new(mihomo.logs.clone());
     events::record_logs(&streams, file_logs.clone());
-    // Usage history collects from the push streams for the whole app
-    // lifetime, independent of which page is mounted.
-    {
-        let traffic_handle = app.clone();
-        streams.subscribe(
-            events::StreamKind::Traffic,
-            std::sync::Arc::new(move |value| {
-                let sample = usage::UsageSample {
-                    up: value["up"].as_f64().unwrap_or(0.0),
-                    down: value["down"].as_f64().unwrap_or(0.0),
-                };
-                if let Some(usage) =
-                    traffic_handle.try_state::<std::sync::Arc<crate::usage::UsageHistoryService>>()
-                {
-                    if let Err(error) = usage.record(&sample, None) {
-                        crate::diag!("[usage-history] background persistence failed: {error:?}");
-                    }
-                }
-            }),
-        );
-        let connections_handle = app.clone();
-        streams.subscribe(
-            events::StreamKind::Connections,
-            std::sync::Arc::new(move |value| {
-                if let Some(usage) = connections_handle
-                    .try_state::<std::sync::Arc<crate::usage::UsageHistoryService>>()
-                {
-                    if let Err(error) =
-                        usage.record_connection_snapshot(value, usage::epoch_millis_now())
-                    {
-                        crate::diag!("[usage-history] background persistence failed: {error:?}");
-                    }
-                }
-            }),
-        );
-    }
+    // Bind before opening the sockets. Capturing just the service avoids an
+    // AppHandle -> streams -> AppHandle cycle and cannot drop the first sample.
+    let usage = std::sync::Arc::new(usage);
+    let traffic = usage.clone();
+    streams.subscribe(
+        events::StreamKind::Traffic,
+        std::sync::Arc::new(move |frame| {
+            if let Err(error) = traffic.record_traffic(frame) {
+                crate::diag!("[usage-history] stream=traffic action=record error={error:?}");
+            }
+        }),
+    );
+    let connections = usage.clone();
+    streams.subscribe(
+        events::StreamKind::Connections,
+        std::sync::Arc::new(move |frame| {
+            if let Err(error) =
+                connections.record_connection_snapshot(frame, usage::epoch_millis_now())
+            {
+                crate::diag!("[usage-history] stream=connections action=record error={error:?}");
+            }
+        }),
+    );
     let core = enhancements::coerce_core_settings(&models.core.get());
     streams.ensure(&events::ControllerEndpoint {
         port: core["controllerPort"].as_i64().unwrap_or(9090),
@@ -641,7 +641,7 @@ fn initialize(app: &desktop::AppHandle) {
             ));
         }
     }
-    app.manage(std::sync::Arc::new(usage));
+    app.manage(usage);
     app.manage(std::sync::Arc::new(kernel));
     app.manage(std::sync::Arc::new(mihomo));
     app.manage(streams);
@@ -1012,9 +1012,11 @@ fn initialize(app: &desktop::AppHandle) {
     // immediately (the proxy must never outlive a dead listener).
     let recovery_app = app.clone();
     let kernel_services = app.state::<std::sync::Arc<crate::kernel::KernelServices>>();
+    let accounting = app.state::<std::sync::Arc<usage::UsageHistoryService>>();
     kernel_services
         .status_listeners()
         .subscribe(std::sync::Arc::new(move |value| {
+            accounting.kernel_status(value);
             if value["phase"].as_str() == Some("running") {
                 startup_timeline::mark("kernel-ready");
                 // The push streams follow the controller the core runs on

@@ -20,9 +20,8 @@
 //! - YAML merge keys (`<<`) are resolved one level deep for `url`/`name`
 //!   lookups (the TS parser merges natively).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -182,7 +181,7 @@ pub fn parse_mihomo_config(input: &Value) -> Result<Value, IpcError> {
     Ok(input.clone())
 }
 
-fn validate_proxy(label: &str, proxy: &Value) -> Result<(), IpcError> {
+fn validate_named_proxy(label: &str, proxy: &Value) -> Result<(), IpcError> {
     let object = proxy
         .as_object()
         .ok_or_else(|| invalid_upstream(label, "Expected object, received null"))?;
@@ -191,16 +190,16 @@ fn validate_proxy(label: &str, proxy: &Value) -> Result<(), IpcError> {
     Ok(())
 }
 
-pub fn parse_mihomo_proxies(input: &Value) -> Result<Value, IpcError> {
-    let proxies = expect_object("proxies", input, "proxies")?;
+pub fn parse_mihomo_proxies(input: Value) -> Result<Value, IpcError> {
+    let proxies = expect_object("proxies", &input, "proxies")?;
     for proxy in proxies.values() {
-        validate_proxy("proxies", proxy)?;
+        validate_named_proxy("proxies", proxy)?;
     }
-    Ok(input.clone())
+    Ok(input)
 }
 
-pub fn parse_mihomo_rules(input: &Value) -> Result<Value, IpcError> {
-    let rules = expect_array("rules", input, "rules")?;
+pub fn parse_mihomo_rules(input: Value) -> Result<Value, IpcError> {
+    let rules = expect_array("rules", &input, "rules")?;
     for rule in rules {
         let object = rule
             .as_object()
@@ -211,32 +210,23 @@ pub fn parse_mihomo_rules(input: &Value) -> Result<Value, IpcError> {
         expect_string("rules", object, "proxy")?;
         expect_number("rules", object, "size")?;
     }
-    Ok(input.clone())
+    Ok(input)
 }
 
-fn validate_provider(label: &str, provider: &Value) -> Result<(), IpcError> {
-    let object = provider
-        .as_object()
-        .ok_or_else(|| invalid_upstream(label, "Expected object, received null"))?;
-    expect_string(label, object, "name")?;
-    expect_string(label, object, "type")?;
-    Ok(())
-}
-
-pub fn parse_mihomo_proxy_providers(input: &Value) -> Result<Value, IpcError> {
-    let providers = expect_object("proxy-providers", input, "providers")?;
+pub fn parse_mihomo_proxy_providers(input: Value) -> Result<Value, IpcError> {
+    let providers = expect_object("proxy-providers", &input, "providers")?;
     for provider in providers.values() {
-        validate_provider("proxy-providers", provider)?;
+        validate_named_proxy("proxy-providers", provider)?;
     }
-    Ok(input.clone())
+    Ok(input)
 }
 
-pub fn parse_mihomo_rule_providers(input: &Value) -> Result<Value, IpcError> {
-    let providers = expect_object("rule-providers", input, "providers")?;
+pub fn parse_mihomo_rule_providers(input: Value) -> Result<Value, IpcError> {
+    let providers = expect_object("rule-providers", &input, "providers")?;
     for provider in providers.values() {
-        validate_provider("rule-providers", provider)?;
+        validate_named_proxy("rule-providers", provider)?;
     }
-    Ok(input.clone())
+    Ok(input)
 }
 
 pub fn parse_mihomo_delay_result(input: &Value) -> Result<Value, IpcError> {
@@ -324,49 +314,64 @@ pub fn parse_mihomo_dns_query(input: &Value) -> Result<Value, IpcError> {
     Ok(input.clone())
 }
 
-pub fn parse_mihomo_connections(input: &Value) -> Result<Value, IpcError> {
-    let object = input
-        .as_object()
-        .ok_or_else(|| invalid_upstream("connections", "Expected object, received null"))?;
-    expect_number("connections", object, "downloadTotal")?;
-    expect_number("connections", object, "uploadTotal")?;
-    expect_number("connections", object, "memory")?;
-    let mut parsed = input.clone();
-    // mihomo may emit null while the tracker is empty/initializing; normalize
-    // at the protocol boundary so every consumer sees an array.
-    if parsed
-        .get("connections")
-        .map(Value::is_null)
-        .unwrap_or(false)
-    {
-        parsed["connections"] = json!([]);
+pub fn parse_mihomo_connections(mut input: Value) -> Result<Value, IpcError> {
+    for key in ["downloadTotal", "uploadTotal", "memory"] {
+        if input[key].as_i64().is_none_or(|n| n < 0) {
+            return Err(invalid_upstream(
+                "connections",
+                format!("{key} must be a non-negative integer"),
+            ));
+        }
     }
-    if !parsed
-        .get("connections")
-        .map(Value::is_array)
-        .unwrap_or(false)
-    {
-        return Err(invalid_upstream(
-            "connections",
-            format!(
-                "Expected array, received {}",
-                type_of(parsed.get("connections").unwrap_or(&Value::Null))
-            ),
-        ));
+    // An idle controller can emit an explicit null. An absent list is not a
+    // valid empty snapshot: it must never close every connection in history.
+    match input.get("connections") {
+        Some(Value::Null) => input["connections"] = json!([]),
+        Some(Value::Array(rows)) => {
+            let mut ids = std::collections::HashSet::with_capacity(rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                let id = row["id"].as_str().unwrap_or_default();
+                if row.get("start").is_some_and(|v| !v.is_string())
+                    || row.get("metadata").is_some_and(|v| !v.is_object())
+                {
+                    return Err(invalid_upstream("connections", format!("connections[{i}] expects a string start and object metadata when present")));
+                }
+                if id.trim().is_empty() || !ids.insert(id) {
+                    return Err(invalid_upstream(
+                        "connections",
+                        format!("connections[{i}].id must be nonempty and unique"),
+                    ));
+                }
+                for key in ["upload", "download"] {
+                    if row[key].as_i64().is_none_or(|n| n < 0) {
+                        return Err(invalid_upstream(
+                            "connections",
+                            format!("connections[{i}].{key} must be a non-negative integer"),
+                        ));
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(invalid_upstream(
+                "connections",
+                "connections must be an array or null",
+            ))
+        }
     }
-    Ok(parsed)
+    Ok(input)
 }
 
-/// Traffic stream frame: `{ up, down, upTotal, downTotal }` + passthrough.
-pub fn parse_mihomo_traffic(input: &Value) -> Result<Value, IpcError> {
-    let object = input
-        .as_object()
-        .ok_or_else(|| invalid_upstream("traffic", "Expected object, received null"))?;
-    expect_number("traffic", object, "up")?;
-    expect_number("traffic", object, "down")?;
-    expect_number("traffic", object, "upTotal")?;
-    expect_number("traffic", object, "downTotal")?;
-    Ok(input.clone())
+pub fn parse_mihomo_traffic(input: Value) -> Result<Value, IpcError> {
+    for key in ["up", "down", "upTotal", "downTotal"] {
+        if input[key].as_u64().is_none() {
+            return Err(invalid_upstream(
+                "traffic",
+                format!("{key} must be a non-negative integer"),
+            ));
+        }
+    }
+    Ok(input)
 }
 
 /// Log stream frame: every field optional; `type` restricted to the 4 levels.
@@ -603,17 +608,10 @@ pub fn parse_dns_query(name: &Value, kind: &Value) -> Result<(String, String), I
 pub fn parse_log_after_seq(value: Option<&Value>) -> Result<i64, IpcError> {
     match value {
         None | Some(Value::Null) => Ok(0),
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(seq) if seq >= 0 && number.as_f64().map(|f| f.fract() == 0.0).unwrap_or(false) => {
-                Ok(seq)
-            }
-            _ => Err(invalid(
-                "log snapshot cursor must be a non-negative integer",
-            )),
-        },
-        Some(_) => Err(invalid(
-            "log snapshot cursor must be a non-negative integer",
-        )),
+        Some(value) => value
+            .as_i64()
+            .filter(|&seq| seq >= 0)
+            .ok_or_else(|| invalid("log snapshot cursor must be a non-negative integer")),
     }
 }
 
@@ -625,80 +623,61 @@ pub fn parse_log_after_seq(value: Option<&Value>) -> Result<i64, IpcError> {
 /// (never reset, not even by clear) and eviction is FIFO once `capacity` is
 /// reached. Capture is independent of who is subscribed.
 pub struct MihomoLogBuffer {
-    entries: Mutex<Vec<Value>>,
-    next_seq: AtomicI64,
+    history: Mutex<LogHistory>,
     capacity: usize,
+}
+
+#[derive(Default)]
+struct LogHistory {
+    entries: VecDeque<Value>,
+    last_seq: i64,
 }
 
 impl MihomoLogBuffer {
     pub fn new() -> Self {
-        MihomoLogBuffer {
-            entries: Mutex::new(Vec::new()),
-            next_seq: AtomicI64::new(0),
+        Self {
+            history: Mutex::default(),
             capacity: 2000,
         }
     }
 
-    /// Retain one message; the stored copy carries its `seq` so the snapshot
-    /// and the live channel agree on ordering.
     pub fn append(&self, mut message: Value) -> i64 {
-        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some(object) = message.as_object_mut() {
-            object.insert("seq".to_string(), json!(seq));
+        // Allocate the sequence *inside* the same critical section as insertion.
+        // Otherwise two writers can publish N+1 before N, skipping N forever.
+        let mut history = self.history.lock().expect("log buffer mutex poisoned");
+        history.last_seq += 1;
+        if let Some(entry) = message.as_object_mut() {
+            entry.insert("seq".into(), history.last_seq.into());
         }
-        let mut entries = self.entries.lock().expect("log buffer mutex poisoned");
-        entries.push(message);
-        if entries.len() > self.capacity {
-            let excess = entries.len() - self.capacity;
-            entries.drain(0..excess);
+        if history.entries.len() == self.capacity {
+            history.entries.pop_front();
         }
-        seq
+        history.entries.push_back(message);
+        history.last_seq
     }
 
-    /// All retained messages with `seq > after_seq`, ascending.
+    /// A cursor never advances past a message absent from this snapshot.
+    /// The retained entries are a contiguous suffix, even after a clear.
+    fn snapshot_with_cursor(&self, after_seq: i64) -> (Vec<Value>, i64) {
+        let history = self.history.lock().expect("log buffer mutex poisoned");
+        let count = (history.last_seq - after_seq.clamp(0, history.last_seq))
+            .min(history.entries.len() as i64) as usize;
+        let first = history.entries.len() - count;
+        (
+            history.entries.range(first..).cloned().collect(),
+            history.last_seq,
+        )
+    }
+
+    #[cfg(test)]
     pub fn snapshot(&self, after_seq: i64) -> Vec<Value> {
-        let entries = self.entries.lock().expect("log buffer mutex poisoned");
-        if after_seq <= 0 {
-            return entries.clone();
-        }
-        if entries.is_empty() {
-            return Vec::new();
-        }
-        let first = entries[0].get("seq").and_then(Value::as_i64).unwrap_or(0);
-        if first > after_seq {
-            return entries.clone();
-        }
-        // Binary search the first entry past the cursor (TS loop parity).
-        let mut lo = 0usize;
-        let mut hi = entries.len() - 1;
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if entries[mid].get("seq").and_then(Value::as_i64).unwrap_or(0) <= after_seq {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if entries[lo].get("seq").and_then(Value::as_i64).unwrap_or(0) > after_seq {
-            entries[lo..].to_vec()
-        } else {
-            Vec::new()
-        }
+        self.snapshot_with_cursor(after_seq).0
     }
 
-    /// Highest sequence number handed out so far (0 = nothing retained yet).
-    pub fn last_seq(&self) -> i64 {
-        self.next_seq.load(Ordering::SeqCst)
-    }
-
-    /// Drop retained lines and return the atomic high-water mark that was
-    /// cleared. Sequence numbering continues uninterrupted.
     pub fn clear(&self) -> i64 {
-        self.entries
-            .lock()
-            .expect("log buffer mutex poisoned")
-            .clear();
-        self.next_seq.load(Ordering::SeqCst)
+        let mut history = self.history.lock().expect("log buffer mutex poisoned");
+        history.entries.clear();
+        history.last_seq
     }
 }
 
@@ -736,37 +715,24 @@ impl ProxySelectionStore {
             .map(|base| base.join(PROXY_SELECTIONS_FILE))
     }
 
-    fn read_all(&self) -> Value {
+    // A missing file is a new store. An unreadable or truncated file is not:
+    // treating it as empty in a read-modify-write would erase every other pick.
+    fn read_all(&self) -> Result<Map<String, Value>, IpcError> {
         let Some(path) = self.file_path() else {
-            return json!({});
+            return Ok(Map::new());
         };
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return json!({});
-        };
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-            return json!({});
-        };
-        if !parsed.is_object() {
-            return json!({});
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                IpcError::internal(format!("无法解析 {PROXY_SELECTIONS_FILE}：{error}"))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+            Err(error) => Err(IpcError::internal(format!(
+                "无法读取 {PROXY_SELECTIONS_FILE}：{error}"
+            ))),
         }
-        // Coerce defensively: only string group -> node pairs survive.
-        let mut out = Map::new();
-        for (profile_id, groups) in parsed.as_object().unwrap() {
-            let Some(groups) = groups.as_object() else {
-                continue;
-            };
-            let mut clean = Map::new();
-            for (group, node) in groups {
-                if let Some(node) = node.as_str().filter(|n| !n.is_empty()) {
-                    clean.insert(group.clone(), json!(node));
-                }
-            }
-            out.insert(profile_id.clone(), Value::Object(clean));
-        }
-        Value::Object(out)
     }
 
-    fn write(&self, all: &Value) -> Result<(), IpcError> {
+    fn write(&self, all: &Map<String, Value>) -> Result<(), IpcError> {
         let Some(path) = self.file_path() else {
             return Ok(());
         };
@@ -775,45 +741,59 @@ impl ProxySelectionStore {
                 .map_err(|error| IpcError::internal(error.to_string()))?;
         }
         let tmp = path.with_file_name(format!(".{PROXY_SELECTIONS_FILE}.{}.tmp", Uuid::new_v4()));
-        let body = format!(
-            "{}\n",
-            serde_json::to_string_pretty(all).unwrap_or_default()
-        );
-        std::fs::write(&tmp, body).map_err(|error| IpcError::internal(error.to_string()))?;
-        std::fs::rename(&tmp, &path).map_err(|error| IpcError::internal(error.to_string()))?;
-        Ok(())
+        let mut body = serde_json::to_vec_pretty(all)
+            .map_err(|error| IpcError::internal(error.to_string()))?;
+        body.push(b'\n');
+        std::fs::write(&tmp, body)
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&tmp);
+                IpcError::internal(format!("无法写入 {PROXY_SELECTIONS_FILE}：{error}"))
+            })
     }
 
-    /// All remembered selections for one profile ({} when none).
+    /// Restoration is best-effort. Only filter the requested profile for display,
+    /// never sanitize unrelated data before saving a different profile.
     pub fn get(&self, profile_id: &str) -> Value {
         let _serial = self.queue.lock().expect("selection queue mutex poisoned");
-        self.read_all()
-            .get(profile_id)
-            .cloned()
-            .unwrap_or(json!({}))
+        match self.read_all().map(|mut all| all.remove(profile_id)) {
+            Ok(Some(Value::Object(mut groups))) => {
+                groups.retain(|_, node| node.as_str().is_some_and(|n| !n.is_empty()));
+                Value::Object(groups)
+            }
+            Err(error) => {
+                crate::diag!(
+                    "[profiles] action=read-selections err={}",
+                    crate::file_log::detail(error.parts().1)
+                );
+                json!({})
+            }
+            _ => json!({}),
+        }
     }
 
     /// Remember `node` for `group` under `profile_id`.
     pub fn set(&self, profile_id: &str, group: &str, node: &str) -> Result<(), IpcError> {
         let _serial = self.queue.lock().expect("selection queue mutex poisoned");
-        let mut all = self.read_all();
-        let entry = all
+        let mut all = self.read_all()?;
+        let groups = all
+            .entry(profile_id)
+            .or_insert_with(|| json!({}))
             .as_object_mut()
-            .unwrap()
-            .entry(profile_id.to_string())
-            .or_insert_with(|| json!({}));
-        entry[group] = json!(node);
+            .ok_or_else(|| {
+                IpcError::internal(format!("{PROXY_SELECTIONS_FILE} 中的策略组记录格式错误"))
+            })?;
+        groups.insert(group.to_string(), json!(node));
         self.write(&all)
     }
 
     /// Drop every remembered selection for a deleted profile.
     pub fn delete_profile(&self, profile_id: &str) -> Result<(), IpcError> {
         let _serial = self.queue.lock().expect("selection queue mutex poisoned");
-        let mut all = self.read_all();
-        if !all.as_object().unwrap().contains_key(profile_id) {
+        let mut all = self.read_all()?;
+        if all.remove(profile_id).is_none() {
             return Ok(());
         }
-        all.as_object_mut().unwrap().remove(profile_id);
         self.write(&all)
     }
 }
@@ -874,29 +854,28 @@ impl MihomoClient {
             request = request.header("Authorization", format!("Bearer {}", self.secret));
         }
         if let Some(body) = &body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(serde_json::to_string(body).unwrap_or_default());
+            request = request.json(body);
         }
-        let response = match request
+        // Headers can arrive well before the body. Preserve transport failures
+        // instead of parsing an empty string when the response is interrupted.
+        let transport_error = |error: reqwest::Error| {
+            if error.is_timeout() {
+                IpcError::code(
+                    code::UPSTREAM_TIMEOUT,
+                    format!("mihomo controller timed out after {timeout_ms}ms"),
+                )
+            } else {
+                IpcError::code(
+                    code::UPSTREAM_UNREACHABLE,
+                    format!("mihomo controller unreachable: {}", error.without_url()),
+                )
+            }
+        };
+        let response = request
             .timeout(Duration::from_millis(timeout_ms))
             .send()
             .await
-        {
-            Ok(response) => response,
-            Err(error) if error.is_timeout() => {
-                return Err(IpcError::code(
-                    code::UPSTREAM_TIMEOUT,
-                    format!("mihomo controller timed out after {timeout_ms}ms"),
-                ))
-            }
-            Err(error) => {
-                return Err(IpcError::code(
-                    code::UPSTREAM_UNREACHABLE,
-                    format!("mihomo controller unreachable: {error}"),
-                ))
-            }
-        };
+            .map_err(transport_error)?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             if path == "/configs" && matches!(method, "PUT" | "PATCH") {
@@ -940,8 +919,8 @@ impl MihomoClient {
         if status == 204 || empty_204 {
             return Ok(None);
         }
-        let raw = response.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&raw).map_err(|error| {
+        let raw = response.bytes().await.map_err(transport_error)?;
+        let parsed: Value = serde_json::from_slice(&raw).map_err(|error| {
             IpcError::code(
                 code::INVALID_UPSTREAM,
                 format!("mihomo returned invalid JSON: {error}"),
@@ -959,9 +938,8 @@ impl MihomoClient {
 
     /// A short liveness probe: /version never waits on a config apply.
     pub async fn is_responsive(&self, timeout_ms: u64) -> bool {
-        self.request("GET", "/version", None, timeout_ms, false)
-            .await
-            .is_ok()
+        matches!(self.request("GET", "/version", None, timeout_ms, false).await,
+            Ok(Some(version)) if parse_mihomo_version(&version).is_ok())
     }
 
     pub async fn get_config(&self) -> Result<Value, IpcError> {
@@ -1054,10 +1032,6 @@ impl MihomoClient {
 
     /// Apply a complete runtime document without replacing the process.
     /// No `force=true`: mihomo keeps the already-bound listeners.
-    pub async fn reload_config(&self, payload: &str) -> Result<Value, IpcError> {
-        self.reload_config_within(payload, DEFAULT_TIMEOUT_MS).await
-    }
-
     pub async fn reload_config_within(
         &self,
         payload: &str,
@@ -1087,7 +1061,7 @@ impl MihomoClient {
         let raw = self
             .request("GET", "/proxies", None, DEFAULT_TIMEOUT_MS, false)
             .await?;
-        parse_mihomo_proxies(&raw.unwrap_or(Value::Null))
+        parse_mihomo_proxies(raw.unwrap_or(Value::Null))
     }
 
     pub async fn select_proxy(&self, group: &str, name: &str) -> Result<Value, IpcError> {
@@ -1106,14 +1080,14 @@ impl MihomoClient {
         let raw = self
             .request("GET", "/rules", None, DEFAULT_TIMEOUT_MS, false)
             .await?;
-        parse_mihomo_rules(&raw.unwrap_or(Value::Null))
+        parse_mihomo_rules(raw.unwrap_or(Value::Null))
     }
 
     pub async fn get_proxy_providers(&self) -> Result<Value, IpcError> {
         let raw = self
             .request("GET", "/providers/proxies", None, DEFAULT_TIMEOUT_MS, false)
             .await?;
-        parse_mihomo_proxy_providers(&raw.unwrap_or(Value::Null))
+        parse_mihomo_proxy_providers(raw.unwrap_or(Value::Null))
     }
 
     /// A provider PUT includes the remote download inside mihomo; do not abort
@@ -1149,7 +1123,7 @@ impl MihomoClient {
         let raw = self
             .request("GET", "/providers/rules", None, DEFAULT_TIMEOUT_MS, false)
             .await?;
-        parse_mihomo_rule_providers(&raw.unwrap_or(Value::Null))
+        parse_mihomo_rule_providers(raw.unwrap_or(Value::Null))
     }
 
     pub async fn refresh_rule_provider(&self, name: &str) -> Result<Value, IpcError> {
@@ -1319,7 +1293,7 @@ impl MihomoClient {
         let raw = self
             .request("GET", "/connections", None, DEFAULT_TIMEOUT_MS, false)
             .await?;
-        parse_mihomo_connections(&raw.unwrap_or(Value::Null))
+        parse_mihomo_connections(raw.unwrap_or(Value::Null))
     }
 
     pub async fn close_connection(&self, id: &str) -> Result<Value, IpcError> {
@@ -1529,8 +1503,7 @@ fn yaml_str(entry: &yaml_rust2::yaml::Hash, key: &str) -> Option<String> {
 // Service composition (main/services/mihomo-service.ts + selection gateway)
 // ---------------------------------------------------------------------------
 
-/// Group types whose `now` member the user can pick (mirrors the renderer).
-const SELECTABLE_GROUP_TYPES: [&str; 3] = ["Selector", "URLTest", "Fallback"];
+type ProviderOwners = HashMap<String, Vec<Value>>;
 
 /// The service state the renderer-facing mihomo channels run through: the log
 /// buffer, the durable selection store and the bounded provider/group caches.
@@ -1539,7 +1512,7 @@ pub struct MihomoServices {
     pub logs: Arc<MihomoLogBuffer>,
     pub selections: ProxySelectionStore,
     mutation: tokio::sync::Mutex<()>,
-    provider_owners: Mutex<Option<(Instant, Value)>>,
+    provider_owners: Mutex<Option<(Instant, ProviderOwners)>>,
     group_test_urls: Mutex<Option<(Instant, Value)>>,
 }
 
@@ -1557,11 +1530,10 @@ impl MihomoServices {
     /// `mihomo:logs-snapshot` — retained history past `after_seq` plus the
     /// high-water mark.
     pub fn logs_snapshot(&self, after_seq: i64) -> Value {
-        let clamped = if after_seq > 0 { after_seq } else { 0 };
-        json!({
-            "entries": self.logs.snapshot(clamped),
-            "lastSeq": self.logs.last_seq()
-        })
+        let (entries, last_seq) = self.logs.snapshot_with_cursor(after_seq);
+        let mut reply = json!({ "lastSeq": last_seq });
+        reply["entries"] = Value::Array(entries);
+        reply
     }
 
     /// `mihomo:clear-logs` — the atomic high-water mark that was cleared.
@@ -1571,15 +1543,20 @@ impl MihomoServices {
 
     /// Provider-name index: node name -> every provider that currently lists
     /// it (first-seen order; duplicates across subscriptions are routine).
-    async fn get_provider_owners(&self, client: &MihomoClient) -> Result<Value, IpcError> {
+    async fn get_provider_owners(
+        &self,
+        client: &MihomoClient,
+        node: &str,
+    ) -> Result<Vec<Value>, IpcError> {
+        // A group test asks once per member. Copy only that member's owners.
         if let Some((at, cached)) = self
             .provider_owners
             .lock()
             .expect("owners mutex poisoned")
-            .clone()
+            .as_ref()
         {
             if at.elapsed() < Duration::from_millis(1000) {
-                return Ok(cached);
+                return Ok(cached.get(node).cloned().unwrap_or_default());
             }
         }
         let providers = client.get_proxy_providers().await?;
@@ -1608,14 +1585,10 @@ impl MihomoServices {
                 }
             }
         }
-        let owners: Value = owners
-            .into_iter()
-            .map(|(name, list)| (name, Value::Array(list)))
-            .collect::<serde_json::Map<String, Value>>()
-            .into();
+        let selected = owners.get(node).cloned().unwrap_or_default();
         *self.provider_owners.lock().expect("owners mutex poisoned") =
-            Some((Instant::now(), owners.clone()));
-        Ok(owners)
+            Some((Instant::now(), owners));
+        Ok(selected)
     }
 
     /// Group -> explicit probe URL from the ACTIVE profile document (bounded
@@ -1657,23 +1630,12 @@ impl MihomoServices {
         timeout: i64,
     ) -> Result<Value, IpcError> {
         let snapshot = client.get_proxies().await?;
-        let proxies = snapshot
-            .get("proxies")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let owner = proxies.get(group);
-        let owner_all = owner
-            .and_then(|owner| owner.get("all"))
-            .and_then(Value::as_array)
-            .cloned();
-        let Some(owner_all) = owner_all else {
-            return Err(IpcError::code(
-                code::NOT_FOUND,
-                format!("策略组 {group} 中不存在成员 {name}"),
-            ));
-        };
-        if !owner_all.iter().any(|member| member.as_str() == Some(name)) {
+        let proxies = &snapshot["proxies"];
+        let owner = &proxies[group];
+        if !owner["all"]
+            .as_array()
+            .is_some_and(|members| members.iter().any(|item| item == name))
+        {
             return Err(IpcError::code(
                 code::NOT_FOUND,
                 format!("策略组 {group} 中不存在成员 {name}"),
@@ -1681,28 +1643,16 @@ impl MihomoServices {
         }
 
         let global_url = global_url.map(str::trim).filter(|url| !url.is_empty());
-        let has_profile_entry = explicit_urls.get(group).is_some();
-        let group_url = if has_profile_entry {
-            explicit_urls[group].as_str().map(str::to_string)
-        } else {
-            owner
-                .and_then(|owner| owner.get("testUrl"))
-                .and_then(Value::as_str)
-                .map(|url| url.trim().to_string())
-                .filter(|url| !url.is_empty())
+        let group_url = match explicit_urls.get(group) {
+            Some(value) => value.as_str(),
+            None => owner["testUrl"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
         };
-        let member = proxies.get(name);
-        let member_is_group = member
-            .and_then(|member| member.get("all"))
-            .map(Value::is_array)
-            .unwrap_or(false);
-        if !member_is_group {
-            let candidates = match self.get_provider_owners(client).await {
-                Ok(owners) => owners
-                    .get(name)
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
+        if !proxies[name]["all"].is_array() {
+            let mut candidates = match self.get_provider_owners(client, name).await {
+                Ok(owners) => owners,
                 Err(error) => {
                     // A controller/provider-list failure must not make a globally
                     // resolvable node untestable; UNAUTHORIZED still propagates.
@@ -1717,35 +1667,25 @@ impl MihomoServices {
             // sorts first tests a different server and its 503 surfaces as this
             // member failing. Keep the providers this group draws from (plus
             // its own compatible provider for inline members) when known.
-            let candidates = match group_providers.get(group).and_then(Value::as_array) {
-                Some(scope) => {
-                    let scoped: Vec<Value> = candidates
-                        .iter()
-                        .filter(|candidate| {
-                            let provider = candidate["name"].as_str().unwrap_or_default();
-                            provider == group
-                                || scope.iter().any(|item| item.as_str() == Some(provider))
-                        })
-                        .cloned()
-                        .collect();
-                    if scoped.is_empty() {
-                        candidates
-                    } else {
-                        scoped
-                    }
+            if let Some(scope) = group_providers.get(group).and_then(Value::as_array) {
+                let in_scope = |candidate: &Value| {
+                    let provider = candidate["name"].as_str().unwrap_or_default();
+                    provider == group || scope.iter().any(|item| item == provider)
+                };
+                if candidates.iter().any(in_scope) {
+                    candidates.retain(in_scope);
                 }
-                None => candidates,
-            };
+            }
             for candidate in candidates {
                 let candidate_test_url = candidate["testUrl"].as_str();
                 let candidate_url = if global_scope {
                     global_url
                 } else {
-                    group_url.as_deref().or(candidate_test_url).or(global_url)
+                    group_url.or(candidate_test_url).or(global_url)
                 };
-                let candidate_name = candidate["name"].as_str().unwrap_or_default().to_string();
+                let candidate_name = candidate["name"].as_str().unwrap_or_default();
                 match client
-                    .provider_delay_test(&candidate_name, name, candidate_url, timeout)
+                    .provider_delay_test(candidate_name, name, candidate_url, timeout)
                     .await
                 {
                     Ok(result) => return Ok(result),
@@ -1766,7 +1706,7 @@ impl MihomoServices {
         let resolved_url = if global_scope {
             global_url
         } else {
-            group_url.as_deref().or(global_url)
+            group_url.or(global_url)
         };
         client.delay_test(name, resolved_url, timeout).await
     }
@@ -1815,7 +1755,7 @@ impl MihomoServices {
                     crate::file_log::detail(error.parts().1)
                 );
                 return Err(IpcError::internal(
-                    "已切换节点，但未能保存选择。请检查应用数据目录的写入权限。",
+                    "已切换节点，但未能保存选择。请检查应用数据目录中的 proxy-selections.json 及其读写权限。",
                 ));
             }
         }
@@ -1860,31 +1800,18 @@ impl MihomoServices {
             let Some(target) = live.get(group) else {
                 continue;
             };
-            if !SELECTABLE_GROUP_TYPES.contains(
-                &target
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ) {
-                continue;
-            }
-            if !target
-                .get("all")
-                .and_then(Value::as_array)
-                .map(|all| all.iter().any(|m| m.as_str() == Some(node)))
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let selected = match target.get("fixed").and_then(Value::as_str) {
-                Some(fixed) if !fixed.is_empty() => fixed.to_string(),
-                _ => target
-                    .get("now")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+            // Automatic groups can currently use the desired node without
+            // having it pinned. Only `fixed` proves the saved choice survived.
+            let selected = match target["type"].as_str() {
+                Some("Selector") => &target["now"],
+                Some("URLTest" | "Fallback") => &target["fixed"],
+                _ => continue,
             };
-            if selected == node {
+            if selected == node
+                || !target["all"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(|m| m == node))
+            {
                 continue;
             }
             match client.select_proxy(group, node).await {
@@ -2174,7 +2101,7 @@ mod tests {
         });
         let client = MihomoClient::new(server.port, "test").unwrap();
         let error = client
-            .reload_config("mode: rule")
+            .reload_config_within("mode: rule", DEFAULT_TIMEOUT_MS)
             .await
             .unwrap_err()
             .extract_message();
@@ -2238,6 +2165,41 @@ mod tests {
             "{}",
             error.0
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_controller_response_keeps_transport_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for stalled in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = client(listener.local_addr().unwrap().port().into());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(socket.read(&mut [0; 2048]).await.unwrap() > 0);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 80\r\nConnection: close\r\n\r\n{",
+                    )
+                    .await
+                    .unwrap();
+                if stalled {
+                    std::future::pending::<()>().await;
+                }
+            });
+            let error = client
+                .request("GET", "/version", None, 500, false)
+                .await
+                .unwrap_err();
+            server.abort();
+            assert_eq!(
+                error.parts().0,
+                if stalled {
+                    code::UPSTREAM_TIMEOUT
+                } else {
+                    code::UPSTREAM_UNREACHABLE
+                }
+            );
+        }
     }
 
     #[tokio::test]
@@ -2332,15 +2294,15 @@ mod tests {
             "PROTOCOL_ERROR:INVALID_UPSTREAM::Invalid version payload: Expected boolean, received string"
         );
         assert!(
-            parse_mihomo_proxies(&json!({"proxies": {"A": {"name": "A", "type": "ss"}}})).is_ok()
+            parse_mihomo_proxies(json!({"proxies": {"A": {"name": "A", "type": "ss"}}})).is_ok()
         );
         assert_eq!(
-            parse_mihomo_proxies(&json!({"proxies": {"A": {"name": 1}}})).unwrap_err().0,
+            parse_mihomo_proxies(json!({"proxies": {"A": {"name": 1}}})).unwrap_err().0,
             "PROTOCOL_ERROR:INVALID_UPSTREAM::Invalid proxies payload: Expected string, received number"
         );
-        assert!(parse_mihomo_rules(&json!({"rules": [{"index": 0, "type": "DOMAIN", "payload": "x", "proxy": "A", "size": 1}]})).is_ok());
+        assert!(parse_mihomo_rules(json!({"rules": [{"index": 0, "type": "DOMAIN", "payload": "x", "proxy": "A", "size": 1}]})).is_ok());
         assert_eq!(
-            parse_mihomo_rules(&json!({"rules": [{"index": 0}]}))
+            parse_mihomo_rules(json!({"rules": [{"index": 0}]}))
                 .unwrap_err()
                 .0,
             "PROTOCOL_ERROR:INVALID_UPSTREAM::Invalid rules payload: Required"
@@ -2350,7 +2312,7 @@ mod tests {
             "PROTOCOL_ERROR:INVALID_UPSTREAM::Invalid delay-map payload: Expected number, received string"
         );
         let connections = parse_mihomo_connections(
-            &json!({"downloadTotal": 1, "uploadTotal": 2, "memory": 3, "connections": null}),
+            json!({"downloadTotal": 1, "uploadTotal": 2, "memory": 3, "connections": null}),
         )
         .unwrap();
         assert_eq!(
@@ -2378,7 +2340,7 @@ mod tests {
             3,
             "numbering never resets"
         );
-        assert_eq!(buffer.last_seq(), 3);
+        assert_eq!(buffer.snapshot_with_cursor(3), (vec![], 3));
     }
 
     #[test]
@@ -2391,6 +2353,41 @@ mod tests {
         let entries = buffer.snapshot(0);
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0]["payload"], 2, "oldest evicted first");
+        assert_eq!(buffer.snapshot(3), &entries[1..]);
+        assert_eq!(buffer.snapshot(i64::MIN), entries);
+        assert!(buffer.snapshot(i64::MAX).is_empty());
+    }
+
+    #[test]
+    fn concurrent_log_cursors_never_skip_an_unpublished_entry() {
+        let services = MihomoServices::new(None);
+        let start = std::sync::Barrier::new(5);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..400 {
+                        services.logs.append(json!({}));
+                    }
+                });
+            }
+            start.wait();
+            let mut cursor = 0;
+            for _ in 0..100 {
+                let snapshot = services.logs_snapshot(cursor);
+                for entry in snapshot["entries"].as_array().unwrap() {
+                    cursor += 1;
+                    assert_eq!(entry["seq"], cursor);
+                }
+                assert_eq!(snapshot["lastSeq"], cursor);
+                std::thread::yield_now();
+            }
+        });
+        let entries = services.logs.snapshot(0);
+        assert_eq!(entries.len(), 1600);
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(entry["seq"], i + 1);
+        }
     }
 
     #[test]
@@ -2406,9 +2403,22 @@ mod tests {
         store.delete_profile("p1").unwrap();
         assert_eq!(store.get("p1"), json!({}));
         assert_eq!(store.get("p2"), json!({"全球": "Node-C"}));
-        // A corrupt cache fails open to {}.
-        std::fs::write(base.join(PROXY_SELECTIONS_FILE), "not json").unwrap();
-        assert_eq!(store.get("p2"), json!({}));
+        // Restoring can skip a broken file. Saving must not replace it.
+        let path = base.join(PROXY_SELECTIONS_FILE);
+        for damaged in [r#"{"p2":{"全球":"Node-C"},"p3":"#, "[]"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(store.get("p2"), json!({}));
+            assert!(store.set("p1", "香港", "Node-A").is_err());
+            assert!(store.delete_profile("p2").is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+        }
+        std::fs::write(&path, r#"{"p1":42,"p2":{"bad":false,"ok":"Node-C"}}"#).unwrap();
+        assert!(store.set("p1", "香港", "Node-A").is_err());
+        assert_eq!(store.get("p2"), json!({"ok":"Node-C"}));
+        store.set("p3", "全球", "Node-C").unwrap();
+        let saved = store.read_all().unwrap();
+        assert_eq!(saved["p1"], 42);
+        assert_eq!(saved["p2"]["bad"], false);
     }
 
     #[test]
@@ -2732,19 +2742,24 @@ mod tests {
 
     #[tokio::test]
     async fn restore_selections_replays_only_live_selectable_groups() {
-        let server = MockServer::start("s3cret", |method, path, body| {
+        let applied = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let observed = applied.clone();
+        let server = MockServer::start("s3cret", move |method, path, body| {
             match (method, path) {
             ("GET", "/proxies") => (
                 200,
                 r#"{"proxies":{
                     "香港":{"name":"香港","type":"Selector","all":["Node-A","Node-B"],"now":"Node-B"},
+                    "auto":{"name":"auto","type":"URLTest","all":["Node-A"],"now":"Node-A","fixed":""},
+                    "backup":{"name":"backup","type":"Fallback","all":["Node-A","Node-B"],"now":"Node-B","fixed":"Node-A"},
                     "规则":{"name":"规则","type":"Rule","all":["Node-A"],"now":"Node-A"},
                     "消失":{"name":"消失","type":"Selector","all":["X"],"now":"X"}
                 }}"#
                 .to_string(),
             ),
-            ("PUT", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => {
-                assert!(body == r#"{"name":"Node-A"}"# || body == r#"{"name":"Node-B"}"#, "{body}");
+            ("PUT", p) => {
+                assert_eq!(body, r#"{"name":"Node-A"}"#);
+                observed.lock().unwrap().push(p.to_string());
                 (204, String::new())
             }
             _ => (404, String::new()),
@@ -2755,16 +2770,16 @@ mod tests {
         services.selections.set("p", "香港", "Node-A").unwrap();
         services.selections.set("p", "规则", "Node-A").unwrap();
         services.selections.set("p", "消失", "Node-A").unwrap();
-        services.selections.set("p", "香港", "Node-A").unwrap();
-        // current now == Node-A would skip; make it differ via a second group
+        services.selections.set("p", "auto", "Node-A").unwrap();
+        services.selections.set("p", "backup", "Node-A").unwrap();
         let client = client(server.port);
         let restored = services
             .restore_selections(&client, Some("p".to_string()))
             .await
             .unwrap();
-        assert_eq!(
-            restored, 1,
-            "only the selectable, differing, still-live group is replayed"
-        );
+        assert_eq!(restored, 2);
+        let mut applied = applied.lock().unwrap();
+        applied.sort();
+        assert_eq!(*applied, ["/proxies/%E9%A6%99%E6%B8%AF", "/proxies/auto"]);
     }
 }

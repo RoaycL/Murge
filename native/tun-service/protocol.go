@@ -82,20 +82,43 @@ func decodeRequest(data []byte) (serviceRequest, error) {
 	if err := validateUint64(request.RequestID); err != nil {
 		return serviceRequest{}, fmt.Errorf("invalid requestId: %w", err)
 	}
-	if request.Operation != "forwarding" && request.Forwarding != "" {
+	op := request.Operation
+	if op != "forwarding" && request.Forwarding != "" {
 		return serviceRequest{}, errors.New("forwarding is only valid for the forwarding operation")
 	}
-	switch request.Operation {
+	if op != "provider-content" && (request.ProviderKind != "" || request.ProviderName != "") {
+		return serviceRequest{}, errors.New("providerKind and providerName require provider-content")
+	}
+	if op != "install" && request.ProxyPort != 0 {
+		return serviceRequest{}, errors.New("proxyPort is only valid for install")
+	}
+	if op != "start" && op != "validate" {
+		if request.Profile != "" || request.ProfileSHA256 != "" {
+			return serviceRequest{}, errors.New("profile and profileSha256 require start or validate")
+		}
+		if op != "install" && request.Version != "" {
+			return serviceRequest{}, errors.New("version requires start, validate or install")
+		}
+	}
+	if op == "start" || op == "stop" || op == "core-output" {
+		if !uuidPattern.MatchString(request.SessionID) {
+			return serviceRequest{}, fmt.Errorf("%s requires a valid sessionId", op)
+		}
+	} else if request.SessionID != "" {
+		return serviceRequest{}, errors.New("sessionId requires start, stop or core-output")
+	}
+	switch op {
+	case "status", "reconcile", "stop", "core-output":
+		// No further fields.
 	case "forwarding":
-		if request.SessionID != "" || request.Profile != "" || request.ProfileSHA256 != "" || request.Version != "" || request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" ||
-			!forwardingActions[request.Forwarding] {
+		if !forwardingActions[request.Forwarding] {
 			return serviceRequest{}, errors.New("invalid forwarding request")
 		}
-	case "start":
-		if !uuidPattern.MatchString(request.SessionID) {
-			return serviceRequest{}, errors.New("invalid start sessionId")
+	case "start", "validate":
+		if request.Version != "" && !versionPattern.MatchString(request.Version) {
+			return serviceRequest{}, fmt.Errorf("invalid %s version", op)
 		}
-		if len([]byte(request.Profile)) == 0 || len([]byte(request.Profile)) > maxProfileBytes {
+		if len(request.Profile) == 0 || len(request.Profile) > maxProfileBytes {
 			return serviceRequest{}, errors.New("profile byte size is invalid")
 		}
 		if !sha256Pattern.MatchString(request.ProfileSHA256) {
@@ -108,47 +131,15 @@ func decodeRequest(data []byte) (serviceRequest, error) {
 		if err := validateTunProfile(request.Profile); err != nil {
 			return serviceRequest{}, fmt.Errorf("unsafe TUN profile: %w", err)
 		}
-		if request.Version != "" && !versionPattern.MatchString(request.Version) {
-			return serviceRequest{}, errors.New("invalid start version")
-		}
-		if request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" {
-			return serviceRequest{}, errors.New("start contains forbidden proxyPort")
-		}
-	case "stop":
-		if !uuidPattern.MatchString(request.SessionID) || request.Profile != "" || request.ProfileSHA256 != "" || request.ProviderKind != "" || request.ProviderName != "" {
-			return serviceRequest{}, errors.New("invalid stop request")
-		}
-	case "core-output":
-		if !uuidPattern.MatchString(request.SessionID) || request.Profile != "" || request.ProfileSHA256 != "" || request.Version != "" || request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" {
-			return serviceRequest{}, errors.New("core-output requires only the current sessionId")
-		}
-	case "status", "reconcile":
-		if request.SessionID != "" || request.Profile != "" || request.ProfileSHA256 != "" || request.Version != "" || request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" {
-			return serviceRequest{}, errors.New("read operation contains forbidden fields")
-		}
 	case "install":
-		if request.SessionID != "" || request.Profile != "" || request.ProfileSHA256 != "" || request.ProviderKind != "" || request.ProviderName != "" || !versionPattern.MatchString(request.Version) ||
+		if !versionPattern.MatchString(request.Version) ||
 			(request.ProxyPort != 0 && (request.ProxyPort < 1024 || request.ProxyPort > 65535)) {
 			return serviceRequest{}, errors.New("invalid install request")
 		}
 	case "provider-content":
-		if request.SessionID != "" || request.Profile != "" || request.ProfileSHA256 != "" || request.Version != "" || request.ProxyPort != 0 ||
-			(request.ProviderKind != "proxy" && request.ProviderKind != "rule") || strings.TrimSpace(request.ProviderName) == "" ||
-			len([]byte(request.ProviderName)) > 512 || strings.ContainsRune(request.ProviderName, '\x00') {
+		if (request.ProviderKind != "proxy" && request.ProviderKind != "rule") || strings.TrimSpace(request.ProviderName) == "" ||
+			len(request.ProviderName) > 512 || strings.ContainsRune(request.ProviderName, '\x00') {
 			return serviceRequest{}, errors.New("invalid provider-content request")
-		}
-	case "validate":
-		if request.SessionID != "" || request.ProxyPort != 0 || request.ProviderKind != "" || request.ProviderName != "" ||
-			len([]byte(request.Profile)) == 0 || len([]byte(request.Profile)) > maxProfileBytes || !sha256Pattern.MatchString(request.ProfileSHA256) ||
-			(request.Version != "" && !versionPattern.MatchString(request.Version)) {
-			return serviceRequest{}, errors.New("invalid validate request")
-		}
-		digest := sha256.Sum256([]byte(request.Profile))
-		if hex.EncodeToString(digest[:]) != request.ProfileSHA256 {
-			return serviceRequest{}, errors.New("profile digest mismatch")
-		}
-		if err := validateTunProfile(request.Profile); err != nil {
-			return serviceRequest{}, fmt.Errorf("unsafe validation profile: %w", err)
 		}
 	default:
 		return serviceRequest{}, errors.New("operation is not allowlisted")
@@ -307,8 +298,9 @@ func ensureContainedPath(path string) error {
 // the YAML tricks (aliases, custom tags, multiple documents) that could smuggle
 // a value past this check.
 func validateTunProfile(text string) error {
+	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var syntax yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &syntax); err != nil {
+	if err := decoder.Decode(&syntax); err != nil {
 		return err
 	}
 	if err := rejectUnsafeYAML(&syntax); err != nil {
@@ -318,12 +310,11 @@ func validateTunProfile(text string) error {
 	// A permissive map decode (no KnownFields): unknown keys are legitimate mihomo
 	// sections, so they are allowed through while the blacklist below still
 	// actively rejects the dangerous ones.
-	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var profile map[string]any
-	if err := decoder.Decode(&profile); err != nil {
+	if err := syntax.Decode(&profile); err != nil {
 		return err
 	}
-	var extra any
+	var extra yaml.Node
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return errors.New("multiple YAML documents are forbidden")
 	}

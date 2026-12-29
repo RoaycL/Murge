@@ -12,7 +12,7 @@ internal sealed partial class ActivityPage
     private int reportId;
     private Panel? countersPanel;
 
-    // The recorder integrates rates over fractional seconds. Even large totals can have fractional bytes.
+    // Older usage files can include fractional bytes from integrating sampled rates.
     private static long RecordedBytes(JsonElement row, string key)
     {
         var value = row.Get(key);
@@ -129,7 +129,8 @@ internal sealed partial class ActivityPage
                 if (clear)
                 {
                     await Call("usage-history:clear");
-                    TrafficHistory.Reset();
+                    ++generation; // Ignore a pre-clear poll still waiting for the controller.
+                    Ui.Window.Activity.Traffic.Reset();
                 }
                 var today = DateTime.Today;
                 var month = today.AddDays(1 - today.Day);

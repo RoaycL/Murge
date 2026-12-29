@@ -31,6 +31,7 @@ internal sealed partial class ActivitySession
     // No live probes, DNS requests or waits for a real minute in Windows smoke.
     internal static async Task CheckAsync()
     {
+        TrafficHistory.CheckCounters();
         long time = 0;
         int requests = 0;
         TaskCompletionSource<JsonElement> response = new();

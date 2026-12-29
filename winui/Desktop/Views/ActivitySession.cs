@@ -19,6 +19,7 @@ internal sealed partial class ActivitySession
         this.now = now ?? (() => Environment.TickCount64);
     }
 
+    internal TrafficHistory Traffic { get; } = new();
     internal int Version { get; private set; }
     internal Queue<double> DnsSamples { get; } = new();
     internal JsonElement Latency { get; private set; }

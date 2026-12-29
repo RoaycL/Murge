@@ -59,7 +59,7 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private long _nextLocalRead;
     private bool _changing;
     private bool _binding;
-    private long? _hits;
+    private decimal? _hits;
 
     private readonly TextBox Filter = new()
     {
@@ -429,7 +429,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
                 rows.Length != _rows.Length || rows.Where((r, i) => !LocalRulesPage.SameRule(r, _rows[i])).Any());
             if (refresh && !savedLocally && !await ReadSources(revision, cancellationToken)) return;
             _rows = rows;
-            _hits = rows.Any(r => r.Hits.HasValue) ? rows.Sum(r => r.Hits ?? 0) : null;
+            _hits = rows.Length > 0 && rows.All(r => r.Hits is >= 0)
+                ? rows.Sum(r => (decimal)r.Hits.GetValueOrDefault()) : null;
             if (refresh) BindSources();
             else ApplyFilter();
         }

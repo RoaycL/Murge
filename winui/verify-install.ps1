@@ -37,6 +37,34 @@ $hash = (Get-FileHash -LiteralPath $installer).Hash
 if ((Get-Content -LiteralPath "$installer.sha256" -Raw).Trim() -ne "$hash  $($setup[0].Name)") {
     throw 'NSIS installer checksum mismatch.'
 }
+. "$PSScriptRoot/authenticode.ps1"
+$signer = (Get-FileHash -LiteralPath "$installer.cer" -Algorithm SHA256).Hash
+Assert-Authenticode $installer $signer
+
+if (!$Upgrade) {
+    $probe = Join-Path $env:RUNNER_TEMP 'signature-probe.exe'
+    try {
+        $bytes = [IO.File]::ReadAllBytes("$publish/$($brand.executableName).exe")
+        # Change the DOS stub without touching the PE headers or certificate.
+        $bytes[0x40] = $bytes[0x40] -bxor 1
+        [IO.File]::WriteAllBytes($probe, $bytes)
+        try {
+            Assert-Authenticode $probe $signer
+            throw 'Accepted a modified executable.'
+        } catch {
+            if ($_.Exception.Message -notlike 'Authenticode verification failed *') { throw }
+        }
+        try {
+            Assert-Authenticode $installer ('0' * 64)
+            throw 'Accepted an unexpected signing certificate.'
+        } catch {
+            if ($_.Exception.Message -notlike 'Unexpected Authenticode signer *') { throw }
+        }
+        Write-Host 'Rejected a modified executable and a mismatched signer.'
+    } finally {
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # The shared pre-install hook can take over a legacy installation too.
 $legacy = Select-String -LiteralPath "$root/desktop-core/nsis/hooks.nsh" -Pattern '^!define \w+_ELECTRON_GUID "([^"]+)"'
@@ -94,6 +122,12 @@ function Assert-Installation([string] $ExpectedVersion, [switch] $WinUI) {
     if ($config.allowedClientPath -ne $desktop -or $config.allowedClientSha256 -ne (Get-FileHash -LiteralPath $desktop).Hash -or
         (Get-FileHash -LiteralPath $serviceExe).Hash -ne (Get-FileHash -LiteralPath "$install/resources/tun-service/tun-service.exe").Hash) {
         throw 'The service binary or its pinned desktop client does not match this installation.'
+    }
+    if ($WinUI) {
+        foreach ($file in $desktop, "$install/$($brand.executableName).dll", "$install/desktop_core.dll",
+                 "$install/resources/tun-service/tun-service.exe", $serviceExe, $uninstall) {
+            Assert-Authenticode $file $signer
+        }
     }
 
     Write-Host "Verified version $ExpectedVersion, running service and desktop client pin."

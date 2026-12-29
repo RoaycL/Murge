@@ -3,6 +3,15 @@ name: WinUI 3
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release_signing:
+        type: boolean
+        required: true
+    secrets:
+      WINDOWS_PFX:
+        required: true
+      WINDOWS_PASSWORD:
+        required: true
   push:
     branches: [main]
   pull_request:
@@ -87,13 +96,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm run kernel:prepare
-      - name: Build the service and native NSIS installer
+      - name: Build the service and verify native NSIS inputs
         run: |
           node scripts/build-tun-service.mjs ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
           node tools/windows-acceptance/check.mjs payload ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw 'Bundled resource validation failed' }
-          node winui/package.mjs ${{ matrix.arch }}
+      - name: Package and sign with a temporary development certificate
+        if: ${{ !inputs.release_signing }}
+        run: node winui/package.mjs ${{ matrix.arch }}
+      - name: Sign with the pinned Windows publisher and package the installer
+        if: inputs.release_signing
+        env:
+          MURGE_WINDOWS_PFX: ${{ secrets.WINDOWS_PFX }}
+          MURGE_WINDOWS_PASSWORD: ${{ secrets.WINDOWS_PASSWORD }}
+        run: node winui/package.mjs ${{ matrix.arch }} --release
       - name: Verify installed WinUI app, service, all pages and uninstall
         if: matrix.arch == 'x64'
         env:

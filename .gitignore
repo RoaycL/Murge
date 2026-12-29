@@ -7,6 +7,8 @@ dist/
 *.tsbuildinfo
 .env
 .env.*
+*.pfx
+*.p12
 resources/bin/mihomo*.exe
 resources/bin/mihomo*
 resources/bin/*/*.zip

@@ -71,6 +71,9 @@ jobs:
       prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+      - name: Only rehearse releases on main
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: echo "Select main for a release rehearsal." >&2 && exit 1
       - name: Tag, package.json and Cargo versions must agree
         id: check
         shell: bash
@@ -108,6 +111,11 @@ jobs:
   build:
     needs: version
     uses: ./.github/workflows/winui-build.yml
+    with:
+      release_signing: true
+    secrets:
+      WINDOWS_PFX: ${{ secrets.MURGE_WINDOWS_PFX }}
+      WINDOWS_PASSWORD: ${{ secrets.MURGE_WINDOWS_PASSWORD }}
 
   publish:
     needs: [version, build]
@@ -128,6 +136,14 @@ jobs:
           pattern: winui-setup-*
           path: ${{ runner.temp }}/release
           merge-multiple: true
+      - name: Check both Windows signing certificates against the publisher
+        run: |
+          set -euo pipefail
+          openssl x509 -in winui/publisher.crt -outform DER -out "$RUNNER_TEMP/release/Windows-Signer.cer"
+          cd "$RUNNER_TEMP/release"
+          cmp Windows-Signer.cer *_x64-setup.exe.cer
+          cmp Windows-Signer.cer *_arm64-setup.exe.cer
+          rm *_x64-setup.exe.cer *_arm64-setup.exe.cer
       # The same notes go into the release and into latest.json, where the
       # update dialog shows them. Dry runs (no tag yet) carry none.
       - name: Generate release notes
@@ -183,7 +199,7 @@ jobs:
           gh release create "$TAG" \
             "${PRODUCT}_${VERSION}_x64-setup.exe" "${PRODUCT}_${VERSION}_x64-setup.exe.sig" \
             "${PRODUCT}_${VERSION}_arm64-setup.exe" "${PRODUCT}_${VERSION}_arm64-setup.exe.sig" \
-            latest.json SHA256SUMS.txt \
+            Windows-Signer.cer latest.json SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag "${kind[@]}" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Point the update feeds at this release
         if: github.event_name == 'push'

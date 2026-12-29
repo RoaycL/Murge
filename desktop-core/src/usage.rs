@@ -39,14 +39,13 @@ fn usage_hour_start(time: i64) -> i64 {
     usage_bucket_start(time, USAGE_BUCKET_MS)
 }
 
-/// Emit a number the way `JSON.stringify` would: integral values without a
-/// decimal point, fractional values as floats.
-fn json_number(value: f64) -> Value {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        json!(value as i64)
-    } else {
-        json!(value)
-    }
+// Old rate-integrated files can have fractional bytes. Never round-trip
+// integer counters through a float, even when reloading legacy histories.
+fn stored_bytes(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        let n = is_non_negative(value)?;
+        (n < u64::MAX as f64).then(|| n.round() as u64)
+    })
 }
 
 fn is_non_negative(value: &Value) -> Option<f64> {
@@ -62,12 +61,7 @@ fn is_non_negative(value: &Value) -> Option<f64> {
 pub fn coerce_usage_bucket(input: &Value) -> Option<Value> {
     let record = input.as_object()?;
     let bucket_start = is_non_negative(record.get("bucketStart")?)?;
-    let bytes = |key| {
-        let value = record.get(key)?;
-        value
-            .as_u64()
-            .or_else(|| is_non_negative(value).map(|number| number.round() as u64))
-    };
+    let bytes = |key| stored_bytes(record.get(key)?);
     let mut bucket = Map::new();
     bucket.insert("bucketStart".into(), json!(bucket_start.floor() as i64));
     bucket.insert("up".into(), json!(bytes("up")?));
@@ -320,14 +314,15 @@ pub const PROCESS_USAGE_OTHER: &str = "其他进程";
 pub const PROCESS_USAGE_UNKNOWN: &str = "未知进程";
 pub const PROCESS_USAGE_FILE: &str = "process-usage.json";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ProcessUsageRow {
     pub name: String,
-    pub up: f64,
-    pub down: f64,
+    pub up: u64,
+    pub down: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProcessUsageBucket {
     pub bucket_start: i64,
     pub rows: Vec<ProcessUsageRow>,
@@ -369,36 +364,19 @@ pub fn coerce_process_usage_buckets(input: &Value, max_buckets: usize) -> Vec<Pr
             if process_usage_name(Some(name)) != name {
                 continue;
             }
-            let (Some(up), Some(down)) =
-                (is_non_negative(&row["up"]), is_non_negative(&row["down"]))
+            let (Some(up), Some(down)) = (stored_bytes(&row["up"]), stored_bytes(&row["down"]))
             else {
                 continue;
             };
             rows.push(ProcessUsageRow {
                 name: name.to_string(),
-                up: up.round(),
-                down: down.round(),
+                up,
+                down,
             });
         }
         unique.insert(bucket_start, ProcessUsageBucket { bucket_start, rows });
     }
     unique.into_values().collect()
-}
-
-fn process_buckets_to_json(buckets: &[ProcessUsageBucket]) -> Value {
-    Value::Array(
-        buckets
-            .iter()
-            .map(|bucket| {
-                json!({
-                    "bucketStart": bucket.bucket_start,
-                    "rows": bucket.rows.iter().map(|row| json!({
-                        "name": row.name, "up": json_number(row.up), "down": json_number(row.down)
-                    })).collect::<Vec<_>>()
-                })
-            })
-            .collect(),
-    )
 }
 
 /// Aggregate per-process bytes over a window, largest total first.
@@ -413,33 +391,34 @@ pub fn process_usage_window(
         ))
     })?;
     let start = usage_bucket_start(now, bucket_ms) - (span - 1) * bucket_ms;
-    let mut totals: HashMap<&str, (f64, f64)> = HashMap::new();
+    let mut totals: HashMap<&str, (u64, u64)> = HashMap::new();
+    let mut observed = 0u64;
     for bucket in buckets {
         if bucket.bucket_start < start || bucket.bucket_start > now {
             continue;
         }
         for row in &bucket.rows {
+            // A checked total bounds every nonnegative per-process subtotal.
+            observed = observed
+                .checked_add(row.up)
+                .and_then(|n| n.checked_add(row.down))
+                .ok_or_else(|| {
+                    IpcError::internal(format!(
+                        "process usage exceeds u64 bytes in window {window}"
+                    ))
+                })?;
             let entry = totals.entry(&row.name).or_default();
             entry.0 += row.up;
             entry.1 += row.down;
         }
     }
-    let mut entries: Vec<_> = totals
-        .into_iter()
-        .map(|(name, (up, down))| (name, up, down))
-        .collect();
-    entries.sort_by(|a, b| {
-        (b.1 + b.2)
-            .partial_cmp(&(a.1 + a.2))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(b.0))
-    });
-    let observed: f64 = entries.iter().map(|(_, up, down)| up + down).sum();
+    let mut entries: Vec<_> = totals.into_iter().collect();
+    entries.sort_unstable_by_key(|&(name, (up, down))| (std::cmp::Reverse(up + down), name));
     Ok(json!({
         "window": window,
-        "observedBytes": json_number(observed),
-        "entries": entries.iter().map(|(name, up, down)| json!({
-            "name": name, "up": json_number(*up), "down": json_number(*down), "total": json_number(up + down)
+        "observedBytes": observed,
+        "entries": entries.into_iter().map(|(name, (up, down))| json!({
+            "name": name, "up": up, "down": down, "total": up + down
         })).collect::<Vec<_>>()
     }))
 }
@@ -491,7 +470,7 @@ impl ProcessUsageStore {
             *self.memory.lock().expect("process usage memory poisoned") = buckets.to_vec();
             return Ok(());
         };
-        write_history(path, PROCESS_USAGE_FILE, &process_buckets_to_json(buckets))
+        write_history(path, PROCESS_USAGE_FILE, buckets)
     }
 }
 
@@ -677,14 +656,19 @@ impl UsageHistoryService {
         if state.traffic.is_some_and(|(last, _, _)| time < last) {
             return Ok(());
         }
-        let previous = state.traffic.replace((time, up, down));
+        let (_, old_up, old_down) = state.traffic.unwrap_or((time, up, down));
+        // A joint reset starts a new baseline. A single lagging direction
+        // must not erase the other's increment or bill the same bytes twice.
+        let reset = (up < old_up && down < old_down) || (up == 0 && down == 0);
+        let (prev_up, prev_down) = if reset {
+            (up, down)
+        } else {
+            (old_up, old_down)
+        };
+        state.traffic = Some((time, up.max(prev_up), down.max(prev_down)));
         let current = self.ensure_bucket(&mut state, time);
-        if let Some((_, old_up, old_down)) = previous {
-            if up >= old_up && down >= old_down {
-                add_bytes(current, "up", up - old_up);
-                add_bytes(current, "down", down - old_down);
-            }
-        }
+        add_bytes(current, "up", up.saturating_sub(prev_up));
+        add_bytes(current, "down", down.saturating_sub(prev_down));
         self.trim_to_bound(&mut state);
         self.maybe_persist(&mut state, time)
     }
@@ -770,7 +754,7 @@ impl UsageHistoryService {
                 add_bytes(current, "direct", split[1]);
             }
             for (name, up, down) in deltas {
-                self.add_process_bytes(&mut state, name, up as f64, down as f64, at);
+                self.add_process_bytes(&mut state, name, up, down, at);
             }
             self.trim_to_bound(&mut state);
         }
@@ -787,8 +771,8 @@ impl UsageHistoryService {
         &self,
         state: &mut UsageState,
         mut name: String,
-        up: f64,
-        down: f64,
+        up: u64,
+        down: u64,
         time: i64,
     ) {
         let start = usage_hour_start(time);
@@ -814,13 +798,14 @@ impl UsageHistoryService {
         let index = index.unwrap_or_else(|| {
             bucket.rows.push(ProcessUsageRow {
                 name,
-                up: 0.0,
-                down: 0.0,
+                up: 0,
+                down: 0,
             });
             bucket.rows.len() - 1
         });
-        bucket.rows[index].up += up;
-        bucket.rows[index].down += down;
+        let row = &mut bucket.rows[index];
+        row.up = row.up.saturating_add(up);
+        row.down = row.down.saturating_add(down);
         if buckets.len() > PROCESS_USAGE_MAX_BUCKETS {
             buckets.remove(0);
         }
@@ -1268,6 +1253,50 @@ mod tests {
     }
 
     #[test]
+    fn a_single_regressing_direction_cannot_rebill_the_other_samples() {
+        let s = UsageHistoryService::new(UsageHistoryStore::in_memory());
+        traffic(&s, 1, 100, 10);
+        traffic(&s, 2, 70, 15);
+        traffic(&s, 3, 110, 12);
+        traffic(&s, 4, 110, 16);
+        assert_eq!(s.hourly(0)[0]["up"], 10);
+        assert_eq!(s.hourly(0)[0]["down"], 6);
+    }
+
+    #[test]
+    fn process_ranking_preserves_a_one_byte_lead_after_reload() {
+        let dir = TempDir::new().unwrap();
+        let open = || {
+            UsageHistoryService::with_stores(
+                UsageHistoryStore::in_memory(),
+                ProcessUsageStore::for_app_data_base(Some(dir.path().to_owned())),
+            )
+            .with_clock(Box::new(|| 10))
+        };
+        let n = 1u64 << 53;
+        let s = open();
+        s.record_connection_snapshot(&json!({"connections":[]}), 1)
+            .unwrap();
+        s.record_connection_snapshot(
+            &json!({"connections":[
+                {"id":"a","metadata":{"process":"a.exe"},"upload":n,"download":0},
+                {"id":"z","metadata":{"process":"z.exe"},"upload":n+1,"download":0}
+            ]}),
+            2,
+        )
+        .unwrap();
+        s.flush().unwrap();
+        let ranking = open().process_ranking("1h").unwrap();
+        assert_eq!(ranking["entries"][0]["name"], "z.exe");
+        assert_eq!(ranking["entries"][0]["total"], n + 1);
+        assert_eq!(ranking["observedBytes"], 2 * n + 1);
+        let invalid = json!([{"bucketStart":0, "rows":[{"name":"a.exe","up":u64::MAX,"down":1}]}]);
+        assert!(
+            process_usage_window(&coerce_process_usage_buckets(&invalid, 1), "1h", 10).is_err()
+        );
+    }
+
+    #[test]
     fn large_counters_and_one_byte_ranking_survive_disk_round_trip() {
         let dir = TempDir::new().unwrap();
         let store = UsageHistoryStore::for_app_data_base(Some(dir.path().to_owned()));
@@ -1494,8 +1523,8 @@ mod tests {
             coerced[0].rows,
             vec![ProcessUsageRow {
                 name: "z.exe".into(),
-                up: 1.0,
-                down: 0.0
+                up: 1,
+                down: 0
             }]
         );
         assert_eq!(process_usage_name(Some("  /usr/bin/curl ")), "curl");

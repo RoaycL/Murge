@@ -423,49 +423,59 @@ impl ProfileRepository {
     pub fn edit_document(&self, id: &str, edits: &[ConfigEdit]) -> ProfileResult<Value> {
         let profile = self.get(id)?;
         let updated_document = apply_edits(profile["document"].as_str().unwrap_or_default(), edits);
-        self.write_bytes(&self.doc_path(id)?, &updated_document)?;
-        let mut meta = profile["meta"].clone();
-        if let Some(object) = meta.as_object_mut() {
-            object.insert("updatedAt".into(), Value::Number((self.now)().into()));
-            object.insert("size".into(), Value::Number(updated_document.len().into()));
-        }
-        self.write_bytes(
-            &self.meta_path(id)?,
-            &serde_json::to_string(&meta).expect("meta serializes"),
-        )?;
-        Ok(meta)
+        self.commit_document(id, profile, &updated_document, None)
     }
 
-    /// Atomically restore a trusted document snapshot after a failed live
-    /// apply.
-    #[allow(dead_code)]
+    /// Restore a trusted document snapshot after a failed live apply.
     pub fn restore_document(&self, id: &str, document: &str) -> ProfileResult<()> {
-        let profile = self.get(id)?;
-        self.write_bytes(&self.doc_path(id)?, document)?;
-        let mut meta = profile["meta"].clone();
-        if let Some(object) = meta.as_object_mut() {
-            object.insert("updatedAt".into(), Value::Number((self.now)().into()));
-            object.insert("size".into(), Value::Number(document.len().into()));
-        }
-        self.write_bytes(
-            &self.meta_path(id)?,
-            &serde_json::to_string(&meta).expect("meta serializes"),
-        )?;
-        Ok(())
+        self.replace_document(id, document).map(|_| ())
     }
 
     pub fn replace_document(&self, id: &str, document: &str) -> ProfileResult<Value> {
-        let profile = self.get(id)?;
-        self.write_bytes(&self.doc_path(id)?, document)?;
-        let mut meta = profile["meta"].clone();
-        if let Some(object) = meta.as_object_mut() {
-            object.insert("updatedAt".into(), Value::Number((self.now)().into()));
-            object.insert("size".into(), Value::Number(document.len().into()));
+        self.commit_document(id, self.get(id)?, document, None)
+    }
+
+    /// Metadata and YAML are separate files. If publishing metadata fails,
+    /// restore the previous YAML before the service releases its profile lock.
+    fn commit_document(
+        &self,
+        id: &str,
+        mut profile: Value,
+        document: &str,
+        source: Option<&Value>,
+    ) -> ProfileResult<Value> {
+        let doc_path = self.doc_path(id)?;
+        let meta_path = self.meta_path(id)?;
+        let mut meta = profile["meta"].take();
+        if !meta.is_object() {
+            return Err(IpcError::internal(format!("配置 {id} 的元数据格式错误")));
         }
-        self.write_bytes(
-            &self.meta_path(id)?,
-            &serde_json::to_string(&meta).expect("meta serializes"),
-        )?;
+        if let Some(source) = source {
+            meta["source"] = source.clone();
+        }
+        meta["updatedAt"] = (self.now)().into();
+        meta["size"] = document.len().into();
+        let encoded = serde_json::to_string(&meta).expect("meta serializes");
+        let previous = profile["document"]
+            .as_str()
+            .ok_or_else(|| IpcError::internal("profile document is not a string"))?;
+        if previous != document {
+            self.write_bytes(&doc_path, document)?;
+        }
+        if let Err(error) = self.write_bytes(&meta_path, &encoded) {
+            if previous != document {
+                self.write_bytes(&doc_path, previous).map_err(|rollback| {
+                    IpcError::internal(format!(
+                        "配置 {id} 元数据写入失败（{}），还原原配置也失败（{}）。请检查磁盘空间和写入权限。",
+                        error.extract_message(), rollback.extract_message()
+                    ))
+                })?;
+            }
+            return Err(IpcError::internal(format!(
+                "配置 {id} 元数据写入失败，已保留原配置（{}）",
+                error.extract_message()
+            )));
+        }
         Ok(meta)
     }
 
@@ -483,28 +493,14 @@ impl ProfileRepository {
         Ok(meta)
     }
 
-    /// Replace document AND source envelope in one commit (a subscription
-    /// update). Name, id and active pointer preserved; callers validate first.
-    #[allow(dead_code)]
+    /// Replace document and source without changing the name, id or active pointer.
     pub fn replace_from_source(
         &self,
         id: &str,
         document: &str,
         source: &Value,
     ) -> ProfileResult<Value> {
-        let profile = self.get(id)?;
-        self.write_bytes(&self.doc_path(id)?, document)?;
-        let mut meta = profile["meta"].clone();
-        if let Some(object) = meta.as_object_mut() {
-            object.insert("source".into(), source.clone());
-            object.insert("updatedAt".into(), Value::Number((self.now)().into()));
-            object.insert("size".into(), Value::Number(document.len().into()));
-        }
-        self.write_bytes(
-            &self.meta_path(id)?,
-            &serde_json::to_string(&meta).expect("meta serializes"),
-        )?;
-        Ok(meta)
+        self.commit_document(id, self.get(id)?, document, Some(source))
     }
 }
 
@@ -974,6 +970,39 @@ mod tests {
         assert_eq!(meta["source"]["url"], "https://e.com/s2");
         assert_eq!(meta["active"], true);
         assert_eq!(repo.get(&id).unwrap()["document"], "mode: global\n");
+    }
+
+    #[test]
+    fn failed_subscription_metadata_publish_restores_the_exact_original_yaml() {
+        let temp = TempDir::new().unwrap();
+        let mut repo = repo_in(&temp);
+        let original = "# user comment\r\nmode: rule\r\n";
+        let meta = repo
+            .import("Home", original, &url_source(Some("https://e.com/a")), true)
+            .unwrap();
+        let id = meta["id"].as_str().unwrap();
+        let path = repo.meta_path(id).unwrap();
+        let saved = path.with_extension("saved");
+        // Replace the metadata destination with a directory after the read,
+        // making the second rename fail even when tests run as administrator.
+        repo.now = Box::new({
+            let path = path.clone();
+            let saved = saved.clone();
+            move || {
+                fs::rename(&path, &saved).unwrap();
+                fs::create_dir(&path).unwrap();
+                42
+            }
+        });
+        let error = repo
+            .replace_from_source(id, "mode: direct\n", &url_source(Some("https://e.com/b")))
+            .unwrap_err();
+        assert!(error.extract_message().contains("元数据写入失败"));
+        fs::remove_dir(&path).unwrap();
+        fs::rename(saved, path).unwrap();
+        let restored = repo.get(id).unwrap();
+        assert_eq!(restored["document"], original);
+        assert_eq!(restored["meta"], meta);
     }
 
     #[test]

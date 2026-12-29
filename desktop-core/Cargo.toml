@@ -37,8 +37,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # Push-stream WebSocket transports (/traffic, /logs, /connections).
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 # Tray clipboard (复制终端代理命令); pure-Rust, no system deps on Linux CI.
-arboard = "3"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std", "io"] }
+arboard = { version = "3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # The controller client awaits HTTP; `#[tokio::test]` covers the async paths.
 tokio = { version = "1", features = ["process", "macros", "rt-multi-thread", "sync", "net", "io-util", "time"] }
 boa_engine = "0.20"
@@ -60,7 +60,6 @@ scrypt = "0.11"
 rfd = "0.18"
 # Existing signed update feeds use a signed minisign trusted comment.
 minisign-verify = "0.2.5"
-tempfile = "3"
 jaq-core = "2"
 jaq-std = { version = "2", default-features = false, features = ["format", "math", "regex", "time"] }
 jaq-json = "1"
@@ -70,7 +69,11 @@ rquickjs = { version = "0.15", features = ["array-buffer"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
+tempfile = "3"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Foundation", "Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT",

@@ -19,13 +19,14 @@ use crate::mihomo::{
 
 /// A typed listener registry — the Rust mirror of the TS `Set<listener>` +
 /// unsubscribe contract used by every stream and status emitter.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct EventHub {
     // Shared inner state: clones of a hub are THE SAME hub (the streams and
     // the service must fan out to one listener set).
     inner: Arc<EventHubInner>,
 }
 
+#[derive(Default)]
 struct EventHubInner {
     listeners: Mutex<Vec<(i64, EventListener)>>,
     next_id: AtomicI64,
@@ -35,17 +36,12 @@ pub type EventListener = Arc<dyn Fn(&Value) + Send + Sync>;
 
 impl EventHub {
     pub fn new() -> Self {
-        EventHub {
-            inner: Arc::new(EventHubInner {
-                listeners: Mutex::new(Vec::new()),
-                next_id: AtomicI64::new(0),
-            }),
-        }
+        Self::default()
     }
 
     /// Register a listener; returns the unsubscribe handle.
     pub fn subscribe(&self, listener: EventListener) -> i64 {
-        let id = self.next_seq();
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.inner
             .listeners
             .lock()
@@ -84,21 +80,7 @@ impl EventHub {
             .expect("event hub mutex poisoned")
             .len()
     }
-
-    fn next_seq(&self) -> i64 {
-        self.inner.next_id.fetch_add(1, Ordering::SeqCst) + 1
-    }
 }
-
-impl Default for EventHub {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Stream transport (mihomo-stream.ts)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StreamKind {
@@ -191,6 +173,7 @@ struct StreamShared {
     logs: Option<Arc<MihomoLogBuffer>>,
     closed: AtomicBool,
     attempt: AtomicI64,
+    parse_failures: AtomicI64,
 }
 
 impl StreamShared {
@@ -208,22 +191,15 @@ impl StreamShared {
             }
         };
         let value = match self.kind {
-            StreamKind::Traffic => {
-                let parsed = match parse_mihomo_traffic(&parsed) {
-                    Ok(parsed) => parsed,
-                    Err(error) => return self.report_parse_error(error),
-                };
-                // The forwarder-visible sample carries its arrival timestamp.
-                let mut sample = json!({ "timestamp": now_millis() });
-                if let (Some(target), Some(source)) = (sample.as_object_mut(), parsed.as_object()) {
-                    for (key, value) in source {
-                        target.insert(key.clone(), value.clone());
-                    }
+            StreamKind::Traffic => match parse_mihomo_traffic(parsed) {
+                Ok(mut sample) => {
+                    sample["timestamp"] = json!(now_millis());
+                    sample
                 }
-                sample
-            }
-            StreamKind::Connections => match parse_mihomo_connections(&parsed) {
-                Ok(parsed) => parsed,
+                Err(error) => return self.report_parse_error(error),
+            },
+            StreamKind::Connections => match parse_mihomo_connections(parsed) {
+                Ok(snapshot) => snapshot,
                 Err(error) => return self.report_parse_error(error),
             },
             StreamKind::Logs => {
@@ -238,7 +214,10 @@ impl StreamShared {
                 message
             }
         };
-        self.listeners.emit(&value);
+        if !self.closed.load(Ordering::Acquire) {
+            self.parse_failures.store(0, Ordering::Relaxed);
+            self.listeners.emit(&value);
+        }
     }
 
     fn report_parse_error(self: &Arc<Self>, error: IpcError) {
@@ -255,7 +234,24 @@ impl StreamShared {
     /// `{ code, message: "<source> stream: <message>", source, kind }` — the
     /// exact `MihomoStreamError` shape.
     fn report_error(self: &Arc<Self>, kind: &str, error: &IpcError) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         let (error_code, message) = error.parts();
+        let attempt = if kind == "parse" {
+            self.parse_failures
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1)
+        } else {
+            self.attempt.load(Ordering::Relaxed).max(1)
+        };
+        if (attempt as u64).is_power_of_two() {
+            crate::diag!(
+                "[controller] stream={} kind={kind} code={error_code} attempt={attempt} error={}",
+                self.kind.source(),
+                crate::file_log::detail(message)
+            );
+        }
         self.errors.emit(&json!({
             "code": error_code,
             "message": format!("{} stream: {}", self.kind.source(), message),
@@ -273,24 +269,12 @@ fn now_millis() -> u64 {
 }
 
 #[cfg(not(test))]
-fn spawn_task<F>(future: F) -> tokio::task::JoinHandle<()>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    crate::desktop::spawn(future)
-}
-
+use crate::desktop::spawn as spawn_task;
 #[cfg(test)]
-fn spawn_task<F>(future: F) -> tokio::task::JoinHandle<()>
-where
-    F: std::future::Future<Output = ()> + Send + 'static,
-{
-    tokio::spawn(future)
-}
+use tokio::spawn as spawn_task;
 
-type WsStream = futures_util::stream::SplitStream<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Connect one WebSocket and yield the raw-text message stream. `Err` carries
 /// a human-readable transport message (mapped to `connection` errors).
@@ -305,16 +289,43 @@ async fn connect_socket(url: &str, secret: &str) -> Result<WsStream, String> {
                 .map_err(|_| "invalid header".to_string())?,
         );
     }
-    let (stream, _response) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(stream.split().1)
+    let (stream, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| "controller handshake timed out after 10s".to_string())?
+    .map_err(|error| error.to_string())?;
+    Ok(stream)
 }
 
-/// The reconnect loop. Backoff semantics mirror the TS transport exactly:
-/// retry forever while listeners remain (`max_retries: 0`), reset the attempt
-/// counter only after the socket stayed open for the "stable" window, and
-/// surface every failure immediately to the error hub.
+// Only traffic and connections are periodic. Pings are not samples; a
+// responsive socket with no more snapshots must reconnect as well.
+async fn next_sample(
+    source: &mut WsStream,
+    kind: StreamKind,
+    deadline: Duration,
+) -> Result<String, String> {
+    let read = async {
+        loop {
+            match source.next().await {
+                Some(Ok(tungstenite::Message::Text(text))) => return Ok(text),
+                Some(Ok(tungstenite::Message::Close(_))) | None => {
+                    return Err("stream closed unexpectedly".into())
+                }
+                Some(Err(error)) => return Err(error.to_string()),
+                _ => {}
+            }
+        }
+    };
+    if kind == StreamKind::Logs {
+        return read.await;
+    }
+    tokio::time::timeout(deadline, read)
+        .await
+        .map_err(|_| format!("no snapshot for {} ms", deadline.as_millis()))?
+}
+
 async fn run_stream(shared: Arc<StreamShared>) {
     loop {
         if shared.closed.load(Ordering::SeqCst) {
@@ -334,19 +345,11 @@ async fn run_stream(shared: Arc<StreamShared>) {
                     if shared.closed.load(Ordering::SeqCst) {
                         return;
                     }
-                    match futures_util::StreamExt::next(&mut source).await {
-                        Some(Ok(tungstenite::Message::Text(text))) => {
-                            shared.handle_message(&text);
-                        }
-                        Some(Ok(_)) => continue, // pings/pongs/binary keep the socket
-                        Some(Err(error)) => {
+                    match next_sample(&mut source, shared.kind, Duration::from_secs(15)).await {
+                        Ok(text) => shared.handle_message(&text),
+                        Err(message) => {
+                            shared.report_connection_error(&message);
                             shared.finish_drop(opened_at);
-                            shared.report_connection_error(&error.to_string());
-                            break;
-                        }
-                        None => {
-                            shared.finish_drop(opened_at);
-                            shared.report_connection_error("stream closed unexpectedly");
                             break;
                         }
                     }
@@ -374,161 +377,86 @@ impl StreamShared {
     }
 }
 
-#[cfg(not(test))]
-type SpawnJoin = tokio::task::JoinHandle<()>;
-#[cfg(test)]
-type SpawnJoin = tokio::task::JoinHandle<()>;
-
-struct StreamSlot {
-    shared: Option<Arc<StreamShared>>,
-    #[allow(dead_code)] // read by close() during shutdown
-    task: Option<SpawnJoin>,
+struct RunningStreams {
+    endpoint: ControllerEndpoint,
+    tasks: [(Arc<StreamShared>, tokio::task::JoinHandle<()>); 3],
 }
 
-/// The three push streams of one controller endpoint plus the shared
-/// stream-error hub. `ensure` (re)binds the streams when the endpoint changes.
+impl Drop for RunningStreams {
+    fn drop(&mut self) {
+        for (stream, task) in &self.tasks {
+            stream.closed.store(true, Ordering::Release);
+            task.abort();
+        }
+    }
+}
+
+/// A single lock owns both endpoint and tasks. Rebinding and shutdown can
+/// never acquire them in opposite orders. Subscribers survive a rebind.
 pub struct MihomoStreams {
-    slots: Mutex<[StreamSlot; 3]>,
-    /// Parsed-value hubs per stream kind. They outlive the transports, so a
-    /// subscription taken before the first `ensure` (the startup forwarder) or
-    /// across an endpoint rebind keeps receiving values.
+    active: Mutex<Option<RunningStreams>>,
     hubs: [EventHub; 3],
     pub errors: EventHub,
-    endpoint: Mutex<Option<ControllerEndpoint>>,
     logs: Arc<MihomoLogBuffer>,
 }
 
 impl MihomoStreams {
     pub fn new(logs: Arc<MihomoLogBuffer>) -> Self {
-        MihomoStreams {
-            slots: Mutex::new([
-                StreamSlot {
-                    shared: None,
-                    task: None,
-                },
-                StreamSlot {
-                    shared: None,
-                    task: None,
-                },
-                StreamSlot {
-                    shared: None,
-                    task: None,
-                },
-            ]),
-            hubs: [EventHub::new(), EventHub::new(), EventHub::new()],
+        Self {
+            active: Mutex::new(None),
+            hubs: Default::default(),
             errors: EventHub::new(),
-            endpoint: Mutex::new(None),
             logs,
         }
     }
 
-    /// Build the three transports for `endpoint`. Called from app setup with
-    /// the controller the kernel will use; later slices rebind on kernel
-    /// transitions. Already-running streams for the same endpoint are kept.
     pub fn ensure(&self, endpoint: &ControllerEndpoint) {
-        let mut current = self
-            .endpoint
-            .lock()
-            .expect("streams endpoint mutex poisoned");
-        if current.as_ref() == Some(endpoint) {
+        let mut current = self.active.lock().expect("stream lifecycle mutex poisoned");
+        if current.as_ref().is_some_and(|active| {
+            active.endpoint == *endpoint && active.tasks.iter().all(|(_, task)| !task.is_finished())
+        }) {
             return;
         }
-        let mut slots = self.slots.lock().expect("streams slot mutex poisoned");
-        for index in 0..3 {
-            // Retire the previous endpoint's transport first: it would otherwise
-            // keep reconnecting and fan duplicate values into the shared hub.
-            if let Some(previous) = slots[index].shared.take() {
-                previous.closed.store(true, Ordering::SeqCst);
-            }
-            if let Some(task) = slots[index].task.take() {
-                task.abort();
-            }
-            let kind = [
-                StreamKind::Traffic,
-                StreamKind::Connections,
-                StreamKind::Logs,
-            ][index];
+        *current = None;
+        let tasks = [
+            StreamKind::Traffic,
+            StreamKind::Connections,
+            StreamKind::Logs,
+        ]
+        .map(|kind| {
             let shared = Arc::new(StreamShared {
                 kind,
-                // No trailing slash: mihomo routes `/traffic` and `/logs` exactly and
-                // answers `/traffic/` with 404 (same URLs as the Electron transport).
                 url: stream_url(endpoint.port, kind),
                 secret: endpoint.secret.clone(),
                 options: StreamOptions::default(),
-                listeners: self.hubs[index].clone(),
+                listeners: self.hubs[kind as usize].clone(),
                 errors: self.errors.clone(),
-                logs: if kind == StreamKind::Logs {
-                    Some(self.logs.clone())
-                } else {
-                    None
-                },
+                logs: (kind == StreamKind::Logs).then(|| self.logs.clone()),
                 closed: AtomicBool::new(false),
                 attempt: AtomicI64::new(0),
+                parse_failures: AtomicI64::new(0),
             });
             let task = spawn_task(run_stream(shared.clone()));
-            slots[index] = StreamSlot {
-                shared: Some(shared),
-                task: Some(task),
-            };
-        }
-        *current = Some(endpoint.clone());
+            (shared, task)
+        });
+        *current = Some(RunningStreams {
+            endpoint: endpoint.clone(),
+            tasks,
+        });
     }
 
-    /// Subscribe to one stream's parsed values (the forwarder holds this for
-    /// the app lifetime, like the TS startup subscription).
     pub fn subscribe(&self, kind: StreamKind, listener: EventListener) -> i64 {
-        self.hubs[index_of(kind)].subscribe(listener)
+        self.hubs[kind as usize].subscribe(listener)
     }
 
-    #[allow(dead_code)] // lifecycle API exercised by tests; the app process teardown owns shutdown
     pub fn close(&self) {
-        let mut slots = self.slots.lock().expect("streams slot mutex poisoned");
-        for slot in slots.iter_mut() {
-            if let Some(shared) = &slot.shared {
-                shared.closed.store(true, Ordering::SeqCst);
-                shared
-                    .listeners
-                    .inner
-                    .listeners
-                    .lock()
-                    .expect("event hub mutex poisoned")
-                    .clear();
-            }
-            if let Some(task) = slot.task.take() {
-                task.abort();
-            }
-            slot.shared = None;
-        }
-        *self
-            .endpoint
-            .lock()
-            .expect("streams endpoint mutex poisoned") = None;
-    }
-}
-
-fn index_of(kind: StreamKind) -> usize {
-    match kind {
-        StreamKind::Traffic => 0,
-        StreamKind::Connections => 1,
-        StreamKind::Logs => 2,
+        *self.active.lock().expect("stream lifecycle mutex poisoned") = None;
     }
 }
 
 fn stream_url(port: i64, kind: StreamKind) -> String {
-    format!("ws://127.0.0.1:{port}/{}", path_of(kind))
+    format!("ws://127.0.0.1:{port}/{}", kind.source())
 }
-
-fn path_of(kind: StreamKind) -> &'static str {
-    match kind {
-        StreamKind::Traffic => "traffic",
-        StreamKind::Connections => "connections",
-        StreamKind::Logs => "logs",
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Desktop log subscription
-// ---------------------------------------------------------------------------
 
 pub fn record_logs(streams: &MihomoStreams, file_logs: Arc<crate::file_log::FileLogService>) {
     streams.subscribe(
@@ -622,6 +550,7 @@ mod tests {
             logs: None,
             closed: AtomicBool::new(false),
             attempt: AtomicI64::new(0),
+            parse_failures: AtomicI64::new(0),
         });
         let (received, listener) = collector();
         shared.errors.subscribe(listener);
@@ -825,6 +754,72 @@ mod tests {
         assert_eq!(error[0]["source"], "traffic");
         streams.close();
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn heartbeat_is_not_a_snapshot_but_quiet_logs_stay_connected() {
+        use futures_util::SinkExt;
+        use tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/traffic", listener.local_addr().unwrap());
+        let (socket, mut server) = tokio::join!(connect_socket(&url, ""), async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        });
+        let mut socket = socket.unwrap();
+        server.send(Message::Ping(vec![1])).await.unwrap();
+        let short = Duration::from_millis(15);
+        let error = next_sample(&mut socket, StreamKind::Traffic, short)
+            .await
+            .unwrap_err();
+        assert!(error.contains("no snapshot"));
+        let send = async {
+            tokio::time::sleep(short * 2).await;
+            server.send(Message::Text("late log".into())).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                next_sample(&mut socket, StreamKind::Logs, short)
+            ),
+            send
+        );
+        assert_eq!(result.unwrap().unwrap(), "late log");
+    }
+
+    #[tokio::test]
+    async fn concurrent_rebind_and_close_leave_exactly_one_live_generation() {
+        let streams = MihomoStreams::new(Arc::new(MihomoLogBuffer::new()));
+        let endpoint = ControllerEndpoint {
+            port: 1,
+            secret: String::new(),
+        };
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let _entered = runtime.enter();
+                    for _ in 0..50 {
+                        streams.ensure(&endpoint);
+                        streams.close();
+                    }
+                });
+            }
+        });
+        streams.ensure(&endpoint);
+        let current = streams
+            .active
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .tasks
+            .each_ref()
+            .map(|(stream, _)| stream.clone());
+        streams.ensure(&endpoint);
+        assert!(current.iter().all(|s| !s.closed.load(Ordering::Acquire)));
+        streams.close();
+        assert!(current.iter().all(|s| s.closed.load(Ordering::Acquire)));
     }
 
     #[tokio::test]

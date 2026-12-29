@@ -1202,37 +1202,26 @@ pub async fn dispatch(
             Ok(Value::String(enhancements::tun_config_preview_text(&input)))
         }
 
-        // --- usage history (Phase 3A) ---------------------------------------
-        "usage-history:get-window" => usage.get_window(&required_string(
-            payload,
-            0,
-            "usage-history:get-window window",
-        )?),
-        "usage-history:rank" => {
-            let window = required_string(payload, 0, "usage-history:rank window")?;
-            let ranking = required_string(payload, 1, "usage-history:rank ranking")?;
-            let limit = arg(payload, 2)
-                .and_then(Value::as_u64)
-                .map(|value| value as usize);
-            usage.rank(&window, &ranking, limit)
-        }
-        "usage-history:process-ranking" => usage.process_ranking(&required_string(
-            payload,
-            0,
-            "usage-history:process-ranking window",
-        )?),
-        "usage-history:clear" => usage.clear().map(|()| Value::Null),
-        "usage-history:get-capacity" => Ok(usage.get_capacity()),
-        "usage-history:hourly" => {
-            let since = arg(payload, 0)
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .ok_or_else(|| {
-                    IpcError::invalid_argument(
-                        "usage-history:hourly since must be a non-negative number",
-                    )
-                })?;
-            Ok(usage.hourly(since as i64))
+        name if name.starts_with("usage-history:") => {
+            let args = payload.as_array().ok_or_else(|| {
+                IpcError::invalid_argument(format!("{name} expects an argument array"))
+            })?;
+            match (name, args.as_slice()) {
+                ("usage-history:get-window", [Value::String(window)]) => usage.get_window(window),
+                ("usage-history:process-ranking", [Value::String(window)]) => usage.process_ranking(window),
+                ("usage-history:rank", [Value::String(window), Value::String(metric), rest @ ..]) if rest.len() <= 1 => {
+                    let limit = rest.first().map(|value| value.as_u64()
+                        .and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0)
+                        .ok_or_else(|| IpcError::invalid_argument("usage-history:rank limit must be a positive integer"))).transpose()?;
+                    usage.rank(window, metric, limit)
+                }
+                ("usage-history:clear", []) => usage.clear().map(|()| Value::Null),
+                ("usage-history:get-capacity", []) => Ok(usage.get_capacity()),
+                ("usage-history:hourly", [since]) => since.as_i64().filter(|time| *time >= 0)
+                    .map(|since| usage.hourly(since))
+                    .ok_or_else(|| IpcError::invalid_argument("usage-history:hourly since must be a non-negative integer in milliseconds")),
+                _ => Err(IpcError::invalid_argument(format!("{name}: invalid operation or arguments"))),
+            }
         }
 
         // --- kernel + runtime (Phase 3B) ------------------------------------
@@ -3766,6 +3755,34 @@ mod tests {
         rollback().await.unwrap();
         assert_eq!(f.profiles.get_active().unwrap()["meta"]["id"], old["id"]);
         assert_eq!(f.profiles.get(id).unwrap()["document"], document);
+    }
+
+    #[tokio::test]
+    async fn invalid_history_arguments_never_clear_or_broaden_a_query() {
+        use serde_json::json;
+        let f = fixtures();
+        f.usage
+            .record_traffic(&json!({"timestamp":0,"upTotal":0,"downTotal":0}))
+            .unwrap();
+        for (op, args) in [
+            ("rank", json!(["1h", "up", -1])),
+            ("rank", json!(["7d", "up", 0])),
+            ("rank", json!(["1h", "total", "5"])),
+            ("hourly", json!([1.1])),
+            ("hourly", json!([u64::MAX])),
+            ("clear", json!([false])),
+            ("clear", Value::Null),
+        ] {
+            let channel = format!("usage-history:{op}");
+            let error = call_dispatch(&f, &channel, args).await.unwrap_err();
+            assert_eq!(error.parts().0, crate::error::code::INVALID_ARGUMENT);
+            assert!(error.parts().1.contains(&channel));
+        }
+        assert_eq!(f.usage.hourly(0).as_array().unwrap().len(), 1);
+        call_dispatch(&f, "usage-history:clear", json!([]))
+            .await
+            .unwrap();
+        assert_eq!(f.usage.hourly(0), json!([]));
     }
 
     async fn call_dispatch(f: &Fixture, channel: &str, payload: Value) -> IpcResult {

@@ -39,58 +39,33 @@ fn document_config(text: Option<&str>) -> Result<serde_json::Map<String, Value>,
     }
 }
 
-/// `waitForTunDataPlaneReady`: a responsive controller only proves that
-/// mihomo parsed the configuration. On Windows, the TUN interface and routes
-/// can become usable later. Confirm one real DIRECT request through the
-/// newly started child before publishing active. The regional connectivity
-/// endpoints are ALTERNATIVES, not a sequence — the first success proves the
-/// path. `deadline` is the bounded startup window (the TS abort signal).
-pub async fn wait_for_tun_data_plane_ready(
+/// Readiness is diagnostic only. Race both DIRECT probes, accepting the
+/// first positive delay, and cancel outstanding work at the overall deadline.
+async fn wait_for_tun_data_plane_ready(
     client: MihomoClient,
     deadline: std::time::Instant,
-    urls: &[&str],
-    probe_timeout_ms: i64,
-    retry_delay_ms: u64,
 ) -> Result<(), String> {
-    let urls: Vec<String> = if urls.is_empty() {
-        vec![
-            "https://www.msftconnecttest.com/connecttest.txt".to_string(),
-            "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-        ]
-    } else {
-        urls.iter().map(|url| url.to_string()).collect()
-    };
-    loop {
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        if client.get_version().await.is_ok() {
-            // Promise.any parity: first success wins; every failure is retried
-            // together until the owner aborts the window.
-            let attempts = urls.iter().map(|url| {
-                let client = client.clone();
-                let url = url.clone();
-                async move {
-                    client
-                        .delay_test("DIRECT", Some(&url), probe_timeout_ms)
-                        .await
-                }
-            });
-            if futures_util::future::join_all(attempts)
-                .await
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    const URLS: [&str; 2] = [
+        "https://www.msftconnecttest.com/connecttest.txt",
+        "https://connectivitycheck.platform.hicloud.com/generate_204",
+    ];
+    tokio::time::timeout_at(deadline.into(), async {
+        loop {
+            let mut attempts: FuturesUnordered<_> = URLS
                 .iter()
-                .any(|result| result.is_ok())
-            {
-                return Ok(());
+                .map(|url| client.delay_test("DIRECT", Some(url), DEFAULT_PROBE_TIMEOUT_MS))
+                .collect();
+            while let Some(result) = attempts.next().await {
+                if result.is_ok_and(|probe| probe["delay"].as_u64().is_some_and(|ms| ms > 0)) {
+                    return;
+                }
             }
+            tokio::time::sleep(std::time::Duration::from_millis(DEFAULT_RETRY_DELAY_MS)).await;
         }
-        // The child may still be binding its controller; retry until the
-        // bounded startup window expires.
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let pause = retry_delay_ms.min(remaining.as_millis() as u64).max(1);
-        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
-    }
-    Err("TUN data-plane readiness timed out".to_string())
+    })
+    .await
+    .map_err(|_| "TUN data-plane readiness timed out".to_string())
 }
 
 /// Boxed-future aliases for the reader closures.
@@ -287,28 +262,10 @@ where
             // Probe it in the background for diagnostics only: public test
             // endpoints must never turn a locally-confirmed TUN switch into a
             // 20-second UI block or a false rollback on a restricted network.
-            let factory = self.client_factory.clone();
             let deadline =
                 std::time::Instant::now() + std::time::Duration::from_millis(self.ready_timeout_ms);
-            let readiness = tokio::spawn(async move {
-                let Ok(client) = factory().await else {
-                    return Err("TUN data-plane readiness timed out".to_string());
-                };
-                wait_for_tun_data_plane_ready(
-                    client,
-                    deadline,
-                    &[],
-                    DEFAULT_PROBE_TIMEOUT_MS,
-                    DEFAULT_RETRY_DELAY_MS,
-                )
-                .await
-            });
             Ok(TunEnableResult::Active {
-                readiness: Some(Box::pin(async move {
-                    readiness.await.unwrap_or_else(|join_error| {
-                        Err(format!("TUN data-plane readiness timed out: {join_error}"))
-                    })
-                })),
+                readiness: Some(Box::pin(wait_for_tun_data_plane_ready(client, deadline))),
             })
         })
     }
@@ -374,8 +331,6 @@ mod tests {
     type Configs = std::sync::Arc<Mutex<Vec<Value>>>;
 
     fn factory(configs: Configs, log: SharedLog, fail_patches: bool) -> ControllerClientFactory {
-        let port_holder: std::sync::Arc<std::sync::Mutex<Option<i64>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(None));
         let server = crate::mihomo::mock_controller::MockServer::start(
             "s3cret",
             move |method, path, body| match (method, path) {
@@ -402,7 +357,6 @@ mod tests {
                 _ => (404, String::new()),
             },
         );
-        *port_holder.lock().unwrap() = Some(server.port);
         let port = server.port;
         std::sync::Arc::new(move || {
             let port = port;
@@ -421,6 +375,37 @@ mod tests {
 
     fn dns_reader(document: Option<&'static str>) -> impl Fn() -> BoxFutDocument {
         move || Box::pin(async move { Ok(document.map(str::to_string)) }) as BoxFutDocument
+    }
+
+    #[tokio::test]
+    async fn readiness_uses_first_positive_probe_and_bounds_stalled_requests() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for delay in [19, 0] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client =
+                MihomoClient::new(listener.local_addr().unwrap().port().into(), "").unwrap();
+            let server = tokio::spawn(async move {
+                // Hold one request open. Only the competing request responds.
+                let (_stalled, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 2048];
+                let n = socket.read(&mut request).await.unwrap();
+                assert!(request[..n].starts_with(b"GET /proxies/DIRECT/delay?"));
+                let body = json!({"delay":delay}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let deadline = std::time::Instant::now() + Duration::from_millis(800);
+            let result = tokio::time::timeout(
+                Duration::from_secs(3),
+                wait_for_tun_data_plane_ready(client, deadline),
+            )
+            .await
+            .expect("controller requests exceeded readiness budget");
+            server.abort();
+            assert_eq!(result.is_ok(), delay > 0);
+        }
     }
 
     #[tokio::test]

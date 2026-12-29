@@ -16,12 +16,10 @@ use serde_json::{json, Value};
 use crate::events::EventHub;
 use crate::settings::SettingsStore;
 
-/// The pinned bundled mihomo build (resources/mihomo-assets.json `version`).
-pub const MIHOMO_VERSION: &str = "v1.19.30";
-
-/// `v1.2.3` → `1.2.3` (the release-tag normalization).
-pub(crate) fn version_no_v(version: &str) -> String {
-    version.trim_start_matches('v').to_string()
+pub(crate) fn is_release_tag(version: &str) -> bool {
+    regex::Regex::new(r"^v\d+\.\d+\.\d+$")
+        .expect("version tag regex")
+        .is_match(version)
 }
 
 /// Scripted GitHub seams (the TS `fetchVersions` / `fetchReleaseAssets`
@@ -108,6 +106,7 @@ pub(crate) static RUNTIME_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::c
 /// the rest is transient state owned by this service.
 pub struct KernelManagerService {
     transient: Mutex<Value>,
+    stable_version: String,
     /// `state` event listeners — every commit fans out here.
     pub state_listeners: EventHub,
     /// Directory that owns the `versions/<version>` workspaces
@@ -137,6 +136,7 @@ impl KernelManagerService {
     pub fn new() -> Self {
         KernelManagerService {
             transient: Mutex::new(DEFAULT_STATE),
+            stable_version: crate::mihomo_artifact::mihomo_version(),
             state_listeners: EventHub::new(),
             workspace_root: std::env::temp_dir().join("murge-kernel-versions"),
             fetch_versions: None,
@@ -154,6 +154,48 @@ impl KernelManagerService {
         service
     }
 
+    /// The service starts the archive selected at packaging time. Only use
+    /// its release tag for display and post-start comparison when the lock
+    /// describes the same archive as the installed service template.
+    pub(crate) fn bind_service_version(
+        &mut self,
+        resources: &std::path::Path,
+        arch: &str,
+    ) -> Result<(), String> {
+        let read = |name: &str| -> Result<Value, String> {
+            let bytes =
+                std::fs::read(resources.join(name)).map_err(|err| format!("{name}: {err}"))?;
+            serde_json::from_slice(&bytes).map_err(|err| format!("{name}: {err}"))
+        };
+        let manifest = read("mihomo-resolved.json")?;
+        let template = read("tun-service/service-template.json")?;
+        let tag = manifest["version"]
+            .as_str()
+            .filter(|tag| is_release_tag(tag))
+            .ok_or("invalid bundled mihomo release tag")?;
+        let filename = crate::mihomo_artifact::mihomo_asset_filename("win32", arch, tag);
+        let digest = template["archiveSha256"]
+            .as_str()
+            .filter(|sha| sha.len() == 64)
+            .ok_or("missing service archive digest")?;
+        if template["archiveFilename"] != filename
+            || !manifest["assets"].as_array().is_some_and(|assets| {
+                assets.iter().any(|asset| {
+                    asset["platform"] == "win32"
+                        && asset["arch"] == arch
+                        && asset["filename"] == filename
+                        && asset["sha256"] == digest
+                })
+            })
+        {
+            return Err(format!(
+                "service archive does not match bundled mihomo {tag} for {arch}"
+            ));
+        }
+        self.stable_version = tag.to_owned();
+        Ok(())
+    }
+
     fn transient_guard(&self) -> std::sync::MutexGuard<'_, Value> {
         self.transient
             .lock()
@@ -164,7 +206,7 @@ impl KernelManagerService {
     /// transient fields, coerced with the exact fallback rules.
     pub fn build_state(&self, settings: &SettingsStore) -> Value {
         let app_settings = settings.get();
-        let stable_version = MIHOMO_VERSION;
+        let stable_version = &self.stable_version;
         // The Windows service supports installing a specific release too.
         let specific_versions_supported = true;
         let raw_channel = app_settings.kernel_channel.as_str();
@@ -283,7 +325,7 @@ impl KernelManagerService {
         })));
         let target_version = match channel {
             "specific" => previous.1.clone(),
-            "stable" => Some(MIHOMO_VERSION.to_string()),
+            "stable" => Some(self.stable_version.clone()),
             other => Some(other.to_string()),
         };
         if let Some(target) = target_version {
@@ -342,10 +384,7 @@ impl KernelManagerService {
     /// workspace, persist the channel selection, then apply + verify on a
     /// live kernel with channel rollback on failure.
     pub async fn install(&self, settings: &SettingsStore, version: &str) -> Value {
-        if !regex::Regex::new(r"^v\d+\.\d+\.\d+$")
-            .expect("version tag regex")
-            .is_match(version)
-        {
+        if !is_release_tag(version) {
             let mut transient = self.transient_guard();
             transient["error"] = json!(format!("无效的版本号：{version}"));
             drop(transient);
@@ -480,7 +519,7 @@ impl KernelManagerService {
         let mut found: Option<crate::mihomo_artifact::MihomoAsset> = None;
         for release_asset in &assets {
             found = crate::mihomo_artifact::build_mihomo_asset_from_release(
-                &version_no_v(version),
+                version,
                 &platform,
                 &arch,
                 &serde_json::to_value(release_asset).expect("asset serializes"),
@@ -978,8 +1017,11 @@ mod tests {
         let state = manager.get_state(&settings);
         assert_eq!(state["enabled"], true, "kept for wire compatibility");
         assert_eq!(state["channel"], "stable");
-        assert_eq!(state["stableVersion"], "v1.19.30");
-        assert_eq!(state["effectiveVersion"], "v1.19.30");
+        assert_eq!(
+            state["stableVersion"],
+            crate::mihomo_artifact::mihomo_version()
+        );
+        assert_eq!(state["effectiveVersion"], state["stableVersion"]);
         assert_eq!(state["specificVersion"], Value::Null);
         assert_eq!(
             state["specificVersionsSupported"], true,
@@ -987,6 +1029,47 @@ mod tests {
         );
         assert_eq!(state["versions"], json!([]));
         assert_eq!(state["error"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn stable_switch_verifies_the_installed_service_archive_for_both_architectures() {
+        let temp = tempfile::tempdir().unwrap();
+        let resources = temp.path().join("resources");
+        std::fs::create_dir_all(resources.join("tun-service")).unwrap();
+        let template = resources.join("tun-service/service-template.json");
+        let tag = "v9.8.7";
+        let manifest = json!({"version": tag, "assets": [
+            {"platform":"win32", "arch":"x64", "filename":"mihomo-windows-amd64-v9.8.7.zip", "sha256":"a".repeat(64)},
+            {"platform":"win32", "arch":"arm64", "filename":"mihomo-windows-arm64-v9.8.7.zip", "sha256":"b".repeat(64)}
+        ]});
+        std::fs::write(resources.join("mihomo-resolved.json"), manifest.to_string()).unwrap();
+        let settings = SettingsStore::new(Some(temp.path().to_path_buf()));
+        for asset in manifest["assets"].as_array().unwrap() {
+            let arch = asset["arch"].as_str().unwrap();
+            let mut manager = KernelManagerService::new();
+            let mut installed =
+                json!({"archiveFilename":asset["filename"], "archiveSha256":"c".repeat(64)});
+            std::fs::write(&template, installed.to_string()).unwrap();
+            assert!(manager.bind_service_version(&resources, arch).is_err());
+            assert_eq!(
+                manager.stable_version,
+                crate::mihomo_artifact::mihomo_version()
+            );
+            installed["archiveSha256"] = asset["sha256"].clone();
+            std::fs::write(&template, installed.to_string()).unwrap();
+            manager.bind_service_version(&resources, arch).unwrap();
+            manager.set_channel(&settings, "smart").await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            manager.apply_installed_version = Some(Arc::new(move |target, _, _| {
+                tx.send(target).unwrap();
+                Box::pin(async { Ok(()) })
+            }));
+            let state = manager.set_channel(&settings, "stable").await;
+            assert_eq!(rx.try_recv().unwrap(), tag);
+            assert_eq!(state["channel"], "stable");
+            assert_eq!(state["stableVersion"], tag);
+            assert_eq!(state["effectiveVersion"], tag);
+        }
     }
 
     #[tokio::test]
@@ -1009,7 +1092,10 @@ mod tests {
         let state = manager.set_channel(&settings, "specific").await;
         assert_eq!(state["channel"], "specific");
         assert_eq!(state["specificVersion"], Value::Null);
-        assert_eq!(state["effectiveVersion"], "v1.19.30");
+        assert_eq!(
+            state["effectiveVersion"],
+            crate::mihomo_artifact::mihomo_version()
+        );
         // Stable persists and clears the error.
         let state = manager.set_channel(&settings, "stable").await;
         assert_eq!(state["channel"], "stable");
@@ -1122,11 +1208,7 @@ mod tests {
                 // The release metadata for the requested tag carries exactly
                 // one asset for this platform/arch with a real digest shape.
                 Ok(vec![crate::mihomo_artifact::MihomoReleaseAsset {
-                    name: crate::mihomo_artifact::mihomo_asset_filename(
-                        &platform,
-                        &arch,
-                        version.trim_start_matches('v'),
-                    ),
+                    name: crate::mihomo_artifact::mihomo_asset_filename(&platform, &arch, &version),
                     digest: Some(format!("sha256:{}", "a".repeat(64))),
                     size: Some(1024),
                     browser_download_url: "https://example.invalid/mihomo.gz".to_string(),

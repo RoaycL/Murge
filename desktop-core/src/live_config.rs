@@ -48,12 +48,6 @@ const GEODATA_KEYS: [&str; 5] = [
     "geox-url",
 ];
 
-/// The loaded-sniffer dispatcher signature temporarily muted by the runtime
-/// `sniffing` gate (`LiveConfigReloader.suspendedSnifferSignature`). The TS
-/// reloader is a single app-lifetime instance; the Rust reloader is built per
-/// dispatch, so the shared state lives here instead.
-static SUSPENDED_SNIFFER_SIGNATURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
 const DEFAULT_IP_URL: &str = "http://ip.sb";
 const DEFAULT_TIMEOUT_MS: u64 = 5000;
 
@@ -454,34 +448,39 @@ impl<'a> LiveConfigReloader<'a> {
         // restarting (which would repeat the downloads and tear TUN down);
         // the caller's tail (selection restore) then runs on the applied
         // config. Only a controller that stops answering fails the reload.
+        // Rebuilding the dispatcher invalidates the fast toggle even when
+        // the PUT response is lost and the new document may already be live.
+        self.models
+            .suspended_sniffer_signature
+            .lock()
+            .expect("suspended sniffer signature")
+            .take();
         let reload = self.client.reload_config_within(&payload, RELOAD_CAP_MS);
         tokio::pin!(reload);
         let mut reported = false;
         loop {
-            match tokio::time::timeout(
-                std::time::Duration::from_millis(self.reload_timeout_ms),
-                &mut reload,
-            )
-            .await
-            {
-                Ok(result) => {
+            // A slow /version probe must not hide an acknowledged PUT.
+            tokio::select! {
+                biased;
+                result = &mut reload => {
                     result?;
                     self.verify_reload(&expected).await?;
                     return Ok(true);
                 }
-                Err(_) if self.client.is_responsive(3_000).await => {
+                alive = async {
+                    tokio::time::sleep(std::time::Duration::from_millis(self.reload_timeout_ms)).await;
+                    self.client.is_responsive(3_000).await
+                } => {
+                    if !alive {
+                        return Err(IpcError::code(
+                            crate::error::code::UPSTREAM_TIMEOUT,
+                            "mihomo stopped answering while applying the new config",
+                        ));
+                    }
                     if !reported {
                         reported = true;
-                        crate::diag!(
-                            "[live-config] mihomo is still applying the new config (providers loading); waiting instead of restarting"
-                        );
+                        crate::diag!("[live-config] mihomo is still applying the new config (providers loading); waiting instead of restarting");
                     }
-                }
-                Err(_) => {
-                    return Err(IpcError::code(
-                        crate::error::code::UPSTREAM_TIMEOUT,
-                        "mihomo stopped answering while applying the new config",
-                    ))
                 }
             }
         }
@@ -492,6 +491,11 @@ impl<'a> LiveConfigReloader<'a> {
     /// DNS and sniffer blocks, so those use the full payload reload;
     /// geodata supports the partial endpoint.
     pub async fn apply_sections(&self, sections: &[&str]) -> Result<bool, IpcError> {
+        if sections.is_empty() {
+            return Err(IpcError::invalid_argument(
+                "live config requires at least one section",
+            ));
+        }
         for section in sections {
             if !LIVE_SECTIONS.contains(section) {
                 return Err(IpcError::invalid_argument(format!(
@@ -499,58 +503,46 @@ impl<'a> LiveConfigReloader<'a> {
                 )));
             }
         }
+        if sections.contains(&"dns") || sections.contains(&"sniffer") {
+            let applied = self.reload_if_running().await?;
+            if applied && sections.contains(&"dns") {
+                // Failed cache cleanup must not roll back an applied document.
+                let (dns, fake_ip) = tokio::join!(
+                    self.client.flush_dns_cache(),
+                    self.client.flush_fakeip_cache()
+                );
+                for (cache, result) in [("dns", dns), ("fake-ip", fake_ip)] {
+                    if let Err(error) = result {
+                        crate::diag!(
+                            "[live-config] action=flush-cache cache={cache} code={} err={}",
+                            error.parts().0,
+                            crate::file_log::detail(error.parts().1)
+                        );
+                    }
+                }
+            }
+            return Ok(applied);
+        }
         if !self.kernel_running() {
             return Ok(false);
         }
         let current = self.client.get_config().await?;
         let payload = self.build_payload(&current)?;
-
-        if sections.contains(&"dns") || sections.contains(&"sniffer") {
-            let expected = document_modes(&payload)?;
-            self.client.reload_config(&payload).await?;
-            self.verify_reload(&expected).await?;
-            *SUSPENDED_SNIFFER_SIGNATURE
-                .lock()
-                .expect("suspended sniffer signature") = None;
-            if sections.contains(&"dns") {
-                // A changed fake-IP range must not keep mappings from the
-                // previous DNS model. Cache cleanup is best-effort because
-                // the reload succeeded (`Promise.allSettled`).
-                let _ = tokio::join!(
-                    self.client.flush_dns_cache(),
-                    self.client.flush_fakeip_cache()
-                );
-            }
-            return Ok(true);
-        }
-
         let data = override_apply::parse_yaml_to_object(&payload)
             .ok_or_else(|| IpcError::internal("live config payload failed to parse"))?;
-        let mut patch = serde_json::Map::new();
-        for section in sections {
-            if *section == "geodata" {
-                let geodata = enhancements::coerce_geodata_settings(&self.models.geodata.get());
-                let fallback = enhancements::build_geodata_block(&geodata);
-                for key in GEODATA_KEYS {
-                    patch.insert(
-                        key.to_string(),
-                        data.get(key)
-                            .cloned()
-                            .unwrap_or_else(|| fallback.get(key).cloned().unwrap_or(Value::Null)),
-                    );
-                }
-                continue;
-            }
-            let value = data.get(*section).cloned().unwrap_or(Value::Null);
-            patch.insert(
-                (*section).to_string(),
-                if value.is_object() {
-                    value
-                } else {
-                    json!({ "enable": false })
-                },
-            );
-        }
+        let geodata = enhancements::coerce_geodata_settings(&self.models.geodata.get());
+        let fallback = enhancements::build_geodata_block(&geodata);
+        let patch = GEODATA_KEYS
+            .into_iter()
+            .map(|key| {
+                let value = data
+                    .get(key)
+                    .or_else(|| fallback.get(key))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                (key.to_string(), value)
+            })
+            .collect();
 
         self.client
             .patch_config_from(&current, &Value::Object(patch))
@@ -580,7 +572,9 @@ impl<'a> LiveConfigReloader<'a> {
             // Decide under the lock, never hold it across an await.
             let disabling = next.get("enabled").and_then(Value::as_bool) == Some(false);
             let armed = {
-                let suspended = SUSPENDED_SNIFFER_SIGNATURE
+                let suspended = self
+                    .models
+                    .suspended_sniffer_signature
                     .lock()
                     .expect("suspended sniffer signature");
                 disabling || suspended.as_deref() == Some(signature.as_str())
@@ -592,16 +586,15 @@ impl<'a> LiveConfigReloader<'a> {
                     .patch_config_from(&current, &json!({ "sniffing": !disabling }))
                     .await?;
                 if confirmed["sniffing"] == !disabling {
-                    *SUSPENDED_SNIFFER_SIGNATURE
+                    *self
+                        .models
+                        .suspended_sniffer_signature
                         .lock()
                         .expect("suspended sniffer signature") = disabling.then_some(signature);
                     return Ok(true);
                 }
             }
         }
-        *SUSPENDED_SNIFFER_SIGNATURE
-            .lock()
-            .expect("suspended sniffer signature") = None;
         self.apply_sections(&["sniffer"]).await
     }
 
@@ -739,11 +732,25 @@ pub async fn restart_kernel_for_active_profile(
         // after a failed replacement that recovered the previous profile.
         if running {
             let intent = json!({ "schemaVersion": 2, "device": "Mihomo", "stack": "mixed" });
-            if let Err(error) = tun.enable(&intent).await {
-                crate::diag!(
-                    "[tun] re-enable after kernel restart failed: {}",
-                    error.extract_message()
-                );
+            let started = std::time::Instant::now();
+            let restored = tun.enable(&intent).await.and_then(|status| {
+                if status.phase == "active" {
+                    Ok(())
+                } else {
+                    let detail = status
+                        .error_message
+                        .or(status.conflict_detail)
+                        .unwrap_or_default();
+                    Err(IpcError::internal(format!(
+                        "phase={} {detail}",
+                        status.phase
+                    )))
+                }
+            });
+            // Keep the new profile committed. A failed TUN restore is a
+            // separate operational failure, including Ok(conflict/failed).
+            if restored.is_err() {
+                crate::file_log::kernel_result("restore-tun", "reason=restart", started, &restored);
             }
         }
     }
@@ -933,6 +940,11 @@ pub fn build_service_profile(
     let runtime = LiveConfigRuntime::from_core(&core);
     let payload = build_tun_profile(document, core, &runtime, models, false)?;
     *models.startup_modes.lock().expect("startup modes") = document_modes(&payload)?;
+    models
+        .suspended_sniffer_signature
+        .lock()
+        .expect("suspended sniffer signature")
+        .take();
     record_applied_mixed_port(runtime.mixed_port);
     Ok(payload)
 }
@@ -966,9 +978,6 @@ pub async fn apply_tun_dns_takeover(
     };
     match reloaded {
         Ok(true) => {
-            *SUSPENDED_SNIFFER_SIGNATURE
-                .lock()
-                .expect("suspended sniffer signature") = None;
             restore_selections_after_reload(mihomo, models, profiles).await;
         }
         Ok(false) => {}
@@ -1762,6 +1771,7 @@ mod tests {
             &overrides,
             &models,
         );
+        assert!(reloader.apply_sections(&[]).await.is_err());
         assert!(!reloader.apply_sections(&["dns"]).await.unwrap());
         assert!(!reloader.reload_if_running().await.unwrap());
     }
@@ -1835,7 +1845,7 @@ mod tests {
 
     /// A controller that answers concurrently (like mihomo): PUT /configs
     /// hangs past the reload budget, GET /version answers when `alive`.
-    fn slow_apply_controller(alive: bool) -> u16 {
+    fn slow_apply_controller(alive: bool, apply_ms: u64) -> u16 {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1847,7 +1857,7 @@ mod tests {
                     let mut request_line = String::new();
                     let _ = reader.read_line(&mut request_line);
                     let (status, body) = if request_line.starts_with("PUT /configs") {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        std::thread::sleep(std::time::Duration::from_millis(apply_ms));
                         (204, String::new())
                     } else if request_line.starts_with("GET /configs") {
                         (200, json!({ "mode": "direct" }).to_string())
@@ -1876,7 +1886,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_apply_on_a_live_core_is_awaited_not_failed() {
         let (_temp, profiles, overrides, models) = service();
-        let port = slow_apply_controller(true);
+        let port = slow_apply_controller(true, 800);
         let kernel = running_kernel().await;
         let reloader = LiveConfigReloader::with_client(
             kernel.as_ref(),
@@ -1891,9 +1901,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acknowledged_section_reload_wins_even_if_version_probe_stalls() {
+        let (_temp, profiles, overrides, models) = service();
+        let port = slow_apply_controller(false, 500);
+        let kernel = running_kernel().await;
+        let reloader = LiveConfigReloader::with_client(
+            kernel.as_ref(),
+            crate::mihomo::MihomoClient::new(port as i64, "").unwrap(),
+            runtime(),
+            &profiles,
+            &overrides,
+            &models,
+        )
+        .with_reload_timeout(100);
+        *models.suspended_sniffer_signature.lock().unwrap() = Some("previous".into());
+        assert!(reloader.apply_sections(&["sniffer"]).await.unwrap());
+        assert!(models.suspended_sniffer_signature.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn a_reload_timeout_on_a_hung_controller_still_fails() {
         let (_temp, profiles, overrides, models) = service();
-        let port = slow_apply_controller(false);
+        let port = slow_apply_controller(false, 6000);
         let kernel = running_kernel().await;
         let reloader = LiveConfigReloader::with_client(
             kernel.as_ref(),

@@ -151,7 +151,7 @@ async fn close_requires_the_target_to_disappear_not_just_a_204() {
                 ("GET", "/connections") => {
                     let id = if still_open { ID } else { "another-connection" };
                     (status, json!({
-                        "downloadTotal":0, "uploadTotal":0, "memory":0, "connections":[{"id":id}]
+                        "downloadTotal":0, "uploadTotal":0, "memory":0, "connections":[{"id":id,"upload":0,"download":0}]
                     }).to_string())
                 }
                 _ => (404, String::new()),
@@ -276,7 +276,7 @@ fn activity_rates_survive_readers_but_not_stalled_or_restarted_streams() {
 #[test]
 fn closed_connections_ignore_incomplete_snapshots_and_keep_last_totals() {
     let mut history = ConnectionHistory::default();
-    for bytes in [10, 99] {
+    for bytes in [10, 99, 86] {
         history.observe(
             &json!({"connections":[{"id":"a","upload":bytes,"download":0,
             "metadata":{"host":"example.test"},"chains":["DIRECT","Test"]}]}),
@@ -301,4 +301,19 @@ fn node_import_rejects_partial_lists() {
         assert_eq!(parse_nodes(&[json!(input)]).unwrap()[0]["name"], "Test");
     }
     assert!(parse_nodes(&[json!("[{name: A, type: direct}, {name: B}]")]).is_err());
+}
+
+#[test]
+fn closed_connections_distinguish_reuse_from_a_resumed_snapshot() {
+    let mut history = ConnectionHistory::default();
+    let row = |start: &str| json!({"connections":[{"id":"a", "start":start, "upload":7, "download":0, "metadata":{}}]});
+    history.observe(&row("old"));
+    history.observe(&json!({"connections":[]}));
+    history.observe(&row("old"));
+    assert!(history.closed.is_empty());
+    history.observe(&row("new"));
+    history.observe(&json!({"connections":[]}));
+    assert_eq!(history.closed.len(), 2);
+    assert_eq!(history.closed[0]["start"], "new");
+    assert_eq!(history.closed[1]["start"], "old");
 }

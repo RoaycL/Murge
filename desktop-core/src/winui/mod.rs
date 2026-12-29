@@ -389,13 +389,40 @@ impl ConnectionHistory {
         let mut next = HashMap::with_capacity(rows.len());
         for row in rows {
             let id = text(row, "id");
-            if id.is_empty() {
+            if id.is_empty()
+                || !row["metadata"].is_object()
+                || row["upload"].as_u64().is_none()
+                || row["download"].as_u64().is_none()
+            {
                 return;
             }
-            next.insert(id.to_owned(), row.clone());
+            let mut current = row.clone();
+            if let Some(old) = self
+                .active
+                .get(id)
+                .filter(|old| text(old, "start") == text(row, "start"))
+            {
+                for key in ["upload", "download"] {
+                    if row[key].as_u64() < old[key].as_u64() {
+                        current[key] = old[key].clone();
+                    }
+                }
+            }
+            if next.insert(id.to_owned(), current).is_some() {
+                return;
+            }
         }
+        // A transient omission followed by the very same lifetime is a
+        // resumption. Keep the closed list disjoint from active connections.
+        self.closed.retain(|old| {
+            next.get(text(old, "id"))
+                .is_none_or(|new| text(old, "start") != text(new, "start"))
+        });
         for (id, row) in self.active.drain() {
-            if !next.contains_key(&id) {
+            if next
+                .get(&id)
+                .is_none_or(|new| text(new, "start") != text(&row, "start"))
+            {
                 if let Ok(compact) = connection_row(&row) {
                     self.closed.push_front(compact);
                     self.closed.truncate(500);

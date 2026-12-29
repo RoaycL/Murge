@@ -263,6 +263,8 @@ internal sealed partial class GeneralPage : EditorPage
         var account = new TextBox { Header = L("用户名") };
         var pass = new PasswordBox { Header = L("WebDAV 密码"), MaxLength = 1024 };
         var key = new PasswordBox { Header = L("备份加密口令"), MaxLength = 256 };
+        AutomationProperties.SetAutomationId(pass, "WebDavPassword");
+        AutomationProperties.SetAutomationId(key, "WebDavPassphrase");
         var auto = new CheckBox { Content = L("定时备份"), VerticalAlignment = VerticalAlignment.Bottom };
         var hours = new ComboBox { Header = L("备份间隔") };
         var summary = Label("", true);

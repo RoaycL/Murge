@@ -27,7 +27,8 @@ function Invoke-DesktopSmoke([string]$Mode, [string]$DataDir) {
         DESKTOP_SMOKE_RESULT = $resultFile
     }
     try {
-        if (-not $app.WaitForExit(150000)) {
+        $timeout = if ($Mode -eq '--smoke-host') { 240000 } else { 150000 }
+        if (-not $app.WaitForExit($timeout)) {
             $lastStep = if ([IO.File]::Exists($resultFile)) { [IO.File]::ReadAllText($resultFile) } else { 'before startup' }
             throw "$Mode timed out during $($lastStep -replace '[a-f0-9]{64}', '[redacted]')"
         }
@@ -131,8 +132,14 @@ try {
         foreach ($page in @($pages | Where-Object { $_.BaseName.EndsWith('-compact') })) {
             if ("$($page.BaseName)-en" -notin $shots.BaseName) { throw "Missing English view for $($page.BaseName)" }
         }
-        foreach ($shot in @('tray-english-popup', 'activity-english-modal')) {
-            if ($shot -notin $shots.BaseName) { throw "Missing English view for $shot" }
+        foreach ($shot in @('tray-english-popup', 'activity-english-modal', 'tray-group-popup')) {
+            if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
+        }
+        foreach ($variant in @('', '-compact', '-dark', '-compact-dark', '-compact-en')) {
+            foreach ($step in @('node', 'node-text', 'type', 'members', 'options', 'rename')) {
+                $shot = "local-nodes${variant}-${step}-modal"
+                if ($shot -notin $shots.BaseName) { throw "Missing editor view: $shot" }
+            }
         }
         foreach ($theme in @('', '-dark')) {
             foreach ($shot in @("appearance-compact${theme}-bottom", "tray${theme}-popup", "tray-modules${theme}-popup")) {

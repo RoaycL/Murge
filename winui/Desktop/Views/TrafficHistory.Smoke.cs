@@ -19,18 +19,35 @@ internal sealed partial class TrafficHistory
         var history = new TrafficHistory();
         var now = 29_000_000 * minute + 50_000;
         history.Observe(Frame(Row(100, 0)), now);
+        if (history.Total(true, "app", "") != 100 || history.Stats(true, "app", "")?.Up != L("正在采样"))
+            throw new InvalidOperationException("The first frame must count open bytes without reporting a rate.");
         history.Observe(Frame(Row(70, 40)), now + 1_000);
         history.Observe([], now + 500);
         history.Observe([], now + 1_500);
         history.Observe(Frame(Row(110, 60)), now + 2_000);
         var process = history.entries[(true, "app", "")];
-        if (history.DeviceTotal(source) != 170 || (process.TotalUp, process.TotalDown) != (10, 60)
+        if (history.Total(false, source, "") != 170 || (process.TotalUp, process.TotalDown) != (110, 60)
             || (process.Up, process.Down) != (10, 20))
             throw new InvalidOperationException("A late connection counter duplicated bytes or lost progress in the other direction.");
 
         history.Observe(Frame(Row(5, 7, "B")), now + minute);
-        if (history.DeviceTotal(source) != 182 || process.Connections != 2 || history.Rate(true, "app", "") != L("正在采样"))
+        if (history.Total(false, source, "") != 182 || process.Connections != 2 || history.Rate(true, "app", "") != L("正在采样"))
             throw new InvalidOperationException("A reused connection ID lost traffic or an observation gap inflated the transfer rate.");
+
+        var paths = new TrafficHistory();
+        static object App(string id, string path, string host, long bytes) => new
+        {
+            id, start = "A", upload = bytes, download = 0,
+            metadata = new { sourceIP = source, process = "app", processPath = path, host }
+        };
+        paths.Observe(Frame(App("1", "left", "large.test", 100), App("2", "left", "small.test", 5),
+            App("3", "right", "other.test", 200)), now);
+        paths.Observe(Frame(App("2", "left", "small.test", 10)), now + 1_000);
+        if (paths.Total(true, "app", "left") != 110 || paths.Total(false, source, "") != 310 ||
+            paths.Stats(true, "app", "left") is not { Connections: 2, TopHost: "large.test", Up: "5 B/s" } ||
+            paths.Stats(true, "app", "right") is not { Connections: 1, TopHost: "other.test" } ||
+            paths.Stats(true, "app", "missing") != null)
+            throw new InvalidOperationException("A closed connection or same-name process changed the wrong totals or top host.");
 
         Reject(() => Frame(Row(-1, 0)));
         Reject(() => Frame(Row(long.MaxValue, 1)));
@@ -40,28 +57,28 @@ internal sealed partial class TrafficHistory
         limit.Observe(Frame(Row(long.MaxValue - 1, 0)), now);
         Reject(() => limit.Observe(Frame(Row(2, 0, "B")), now + 1_000));
         limit.Observe(Frame(Row(long.MaxValue, 0)), now + 2_000);
-        if (limit.DeviceTotal(source) != long.MaxValue || limit.Device(source)?.Connections != 1)
+        if (limit.Total(false, source, "") != long.MaxValue || limit.Stats(false, source, "")?.Connections != 1)
             throw new InvalidOperationException("An overflowing frame partially modified the traffic counters.");
 
         history.Reset();
         history.Observe(Frame(Row(500, 500, "B")), now + 2 * minute);
         history.Observe(Frame(Row(501, 501, "B")), now + 2 * minute + 1_000);
-        if (history.DeviceTotal(source) != 2)
+        if (history.Total(false, source, "") != 2 || history.Total(true, "app", "") != 2)
             throw new InvalidOperationException("Clearing history re-counted the bytes of an open connection.");
 
         var cutoff = now + 2 * minute + day - 30_000;
         history.Observe([], cutoff);
-        if (history.Device(source)?.Traffic[^1].Bytes != "↑ 1 B   ↓ 1 B")
+        if (history.Stats(false, source, "")?.Traffic[^1].Bytes != "↑ 1 B   ↓ 1 B")
             throw new InvalidOperationException("A partially overlapping minute expired before the 24-hour cutoff.");
         history.Observe([], cutoff + minute);
-        if (history.Device(source)?.Traffic[^1].Bytes != "↑ 0 B   ↓ 0 B" || history.DeviceTotal(source) != 2)
+        if (history.Stats(false, source, "")?.Traffic[^1].Bytes != "↑ 0 B   ↓ 0 B" || history.Total(false, source, "") != 2)
             throw new InvalidOperationException("Expiration changed the lifetime total or kept an expired minute.");
 
         var adjusted = new TrafficHistory();
         adjusted.Receive(Frame(Row(20, 0)), now);
         adjusted.Receive(Frame(Row(21, 0)), now - 60 * minute);
         adjusted.Receive(Frame(Row(22, 0)), now - 60 * minute + 1000);
-        if (adjusted.DeviceTotal(source) != 22 || adjusted.Rate(true, "app", "") == L("正在采样"))
+        if (adjusted.Total(false, source, "") != 22 || adjusted.Rate(true, "app", "") == L("正在采样"))
             throw new InvalidOperationException("A backwards local clock froze the active connection.");
 
         var dense = new Entry(now);

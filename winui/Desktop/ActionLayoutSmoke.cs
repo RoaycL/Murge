@@ -29,9 +29,11 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException($"{route} {name} misaligned at {Y(a)} and {Y(b)}.");
         }
 
-        if (route == "general" && Descendants<PasswordBox>(root).SingleOrDefault(p => p.Header as string == L("WebDAV 密码")) is { } password)
+        if (route == "general")
         {
-            var key = Descendants<PasswordBox>(root).Single(p => p.Header as string == L("备份加密口令"));
+            // The local restore and WebDAV forms both say "Backup passphrase" in English.
+            var password = Descendants<PasswordBox>(root).Single(p => AutomationProperties.GetAutomationId(p) == "WebDavPassword");
+            var key = Descendants<PasswordBox>(root).Single(p => AutomationProperties.GetAutomationId(p) == "WebDavPassphrase");
             var schedule = Descendants<CheckBox>(root).Single(c => c.Content as string == L("定时备份"));
             var interval = Descendants<ComboBox>(root).Single(c => c.Header as string == L("备份间隔"));
             Aligned(password, key, "WebDAV credentials");
@@ -113,9 +115,10 @@ public sealed partial class MainWindow
         var drawer = Overlays.Children.OfType<SplitView>().Single();
         if (list.Items.Count == 0) throw new InvalidOperationException($"No {kind} for the live loopback connections.");
         list.SelectedIndex = 0;
+        string detailId = device ? "DeviceDetails" : "ProcessDetails";
         await WaitForViewAsync(() => drawer.IsPaneOpen && drawer.Pane is Border { IsLoaded: true, ActualWidth: > 0 } &&
-            (!device || Descendants<StackPanel>(drawer.Pane).Any(p => AutomationProperties.GetAutomationId(p) == "DeviceDetails" &&
-                p.ActualHeight > 0)), $"{kind} details did not open.");
+            Descendants<StackPanel>(drawer.Pane).Any(p => AutomationProperties.GetAutomationId(p) == detailId &&
+                p.ActualHeight > 0), $"{kind} details did not open.");
         var action = Descendants<Button>(drawer.Pane).Single(b =>
             AutomationProperties.GetAutomationId(b) == (device ? "DeviceDisconnect" : "ProcessRule"));
         var bottom = action.TransformToVisual(Surface).TransformPoint(new(0, action.ActualHeight)).Y;
@@ -124,6 +127,19 @@ public sealed partial class MainWindow
             throw new InvalidOperationException($"{kind} action must stay below the scrollable details.");
         CheckDrawerBrush(drawer);
         await CaptureAsync(Smoke.ScreenshotPath(kind + suffix + "-drawer"));
+        var scroll = Descendants<ScrollViewer>(drawer.Pane).Single(view =>
+            view.Content is StackPanel body && AutomationProperties.GetAutomationId(body) == detailId);
+        var values = Descendants<TextBlock>(scroll).ToArray();
+        var connections = values.Single(t => AutomationProperties.GetAutomationId(t) == "GroupConnections");
+        if (!values.Any(t => t.Text == L("观测累计")) || !connections.Text.Contains('↑') ||
+            !connections.Text.Contains('↓') || (!device && !values.Any(t => t.Text == L("来源地址"))))
+            throw new InvalidOperationException($"{kind} drawer lost its observed history or active connections.");
+        scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+        await WaitForViewAsync(() => scroll.VerticalOffset >= scroll.ScrollableHeight - 1, $"{kind} connections are unreachable.");
+        var end = connections.TransformToVisual(action).TransformPoint(new(0, connections.ActualHeight)).Y;
+        if (end > 1 || Math.Abs(action.TransformToVisual(Surface).TransformPoint(new(0, action.ActualHeight)).Y - bottom) > 1)
+            throw new InvalidOperationException($"{kind} connections overlap or move the pinned action.");
+        await CaptureAsync(Smoke.ScreenshotPath(kind + suffix + "-drawer-bottom"));
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => drawer.Visibility == Visibility.Collapsed && list.SelectedIndex < 0,
             $"Closing the {kind} drawer left a stale selection.");

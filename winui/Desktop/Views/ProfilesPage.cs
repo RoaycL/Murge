@@ -103,24 +103,11 @@ internal sealed partial class ProfilesPage : NativePage
                     : L("没有匹配的配置，请调整搜索条件。"), true)));
                 return;
             }
-            panel.Children.Add(TileGrid(rows.Select(p => ProfileActions(p, airports.Contains(p.Str("id")))),
+            panel.Children.Add(TileGrid(rows.Select(p => ProfileActions(p, airports.Contains(p.Str("id")), out _)),
                 minWidth: Ui.Scale(200), gap: 14));
         }
         _render = Render;
         Render();
-    }
-
-    private static MenuFlyoutItem Option(string title, Func<Task> action)
-    {
-        var option = new MenuFlyoutItem { Text = title };
-        option.Click += async (_, _) =>
-        {
-            option.IsEnabled = false;
-            try { await action(); }
-            catch (Exception error) { Ui.Window.Report(error, LF($"{title}失败")); }
-            finally { option.IsEnabled = true; }
-        };
-        return option;
     }
 
     private static (string Badge, string Description) Kind(JsonElement profile) => profile.Get("source").Str("type") switch
@@ -169,13 +156,13 @@ internal sealed partial class ProfilesPage : NativePage
         });
     }
 
-    private Border ProfileActions(JsonElement profile, bool airport)
+    private Border ProfileActions(JsonElement profile, bool airport, out MenuFlyout menu)
     {
         var source = profile.Get("source");
         string id = profile.Str("id"), name = profile.Str("name");
         var active = profile.Bool("active");
         var remote = source.Str("type") == "url";
-        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         var actions = menu.Items;
         var kind = Kind(profile);
         var updated = Updated(profile.Int("updatedAt"));
@@ -282,14 +269,29 @@ internal sealed partial class ProfilesPage : NativePage
         }
         if (!active) actions.Add(Option(L("使用此配置"), Activate));
         actions.Add(Option(L("配置详情"), ShowDetails));
-        actions.Add(Option(L("编辑 YAML"), EditProfile));
-        if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
+        if (remote)
+        {
+            actions.Add(Option(L("查看配置"), ViewProfile));
+            actions.Add(Option(L("另存为本地副本"), SaveCopy));
+        }
+        else
+        {
+            actions.Add(Option(L("编辑 YAML"), EditProfile));
+            if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
+            actions.Add(Option(L("外部编辑"), OpenFile));
+            actions.Add(Option(L("读取工作副本"), async () =>
+            {
+                var temporary = await Call("profiles:read-external", id);
+                if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException(L("该配置没有工作副本。"));
+                await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
+            }));
+        }
         actions.Add(Option(L("重命名"), async () =>
         {
             if (await Prompt(L("重命名配置"), L("配置名称"), name) is { } text)
                 await Mutate("profiles:rename", id, Required(text, L("名称")));
         }));
-        if (source.Str("type") == "url")
+        if (remote)
         {
             actions.Add(Option(L("订阅地址"), async () =>
             {
@@ -302,13 +304,6 @@ internal sealed partial class ProfilesPage : NativePage
             }));
         }
         actions.Add(Option(airport ? L("取消作为机场") : L("用作机场"), ToggleAirport));
-        actions.Add(Option(L("外部编辑"), OpenFile));
-        actions.Add(Option(L("读取工作副本"), async () =>
-        {
-            var temporary = await Call("profiles:read-external", id);
-            if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException(L("该配置没有工作副本。"));
-            await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
-        }));
         if (!active) actions.Add(Option(L("删除"), Remove));
         var more = new Button
         {
@@ -443,6 +438,12 @@ internal sealed partial class ProfilesPage : NativePage
     {
         var id = (await Call("profiles:list")).Rows().Single(p => p.Str("name") == "WinUI").Str("id");
         var profile = await Call("profiles:get", id);
+        var subscription = JsonSerializer.SerializeToElement(new { id, name = "Fixture", source = new { type = "url" }, active = true });
+        ProfileActions(subscription, false, out var menu);
+        var commands = menu.Items.OfType<MenuFlyoutItem>().Select(entry => entry.Text).ToHashSet();
+        if (!commands.IsSupersetOf([L("查看配置"), L("另存为本地副本"), L("订阅地址")]) ||
+            commands.Overlaps([L("编辑 YAML"), L("外部编辑"), L("读取工作副本"), L("模式与端口")]))
+            throw new InvalidOperationException("A subscription exposes a document write or lacks its read-only actions.");
         var window = Ui.Window;
         foreach (bool readOnly in new[] { false, true })
         {
@@ -461,6 +462,11 @@ internal sealed partial class ProfilesPage : NativePage
     private async Task DocumentEditor(JsonElement profile, string? initial = null, string? file = null)
     {
         var meta = profile.Get("meta");
+        if (meta.Get("source").Str("type") == "url")
+        {
+            await ViewDocument(profile);
+            return;
+        }
         string id = meta.Str("id"), original = profile.Str("document");
         bool create = id.Length == 0;
         var name = Field(L("配置名称"), file == null ? meta.Str("name") : System.IO.Path.GetFileNameWithoutExtension(file));

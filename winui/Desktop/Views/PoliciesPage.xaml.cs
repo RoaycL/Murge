@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Shapes;
+using static Client.Views.LocalForms;
 
 namespace Client.Views;
 
@@ -37,6 +38,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     internal SplitView MemberDrawer => Drawer;
     internal string? SelectedMember => MemberList.SelectedItem as string;
     private bool _editingLocal;
+    private readonly Dictionary<string, string> _localGroups = new(StringComparer.Ordinal);
 
     public PoliciesPage()
     {
@@ -136,7 +138,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void CloseMembers(object sender, RoutedEventArgs args) => Drawer.IsPaneOpen = false;
 
-    private async Task EditLocal(string? id, bool group = false)
+    private async Task EditLocal(string? id, bool group = false, bool rename = false, LocalNodesPage.Change? change = null)
     {
         if (_editingLocal) return;
         _editingLocal = true;
@@ -144,18 +146,38 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         {
             var state = await Call("local:get-state");
             if (!IsLoaded) return;
-            _nextOrderRead = 0;
-            if (group) await LocalNodesPage.Group(this, state, default);
-            else
-            {
-                var node = id == null ? default : state.Get("settings").Get("nodes").Rows()
-                    .FirstOrDefault(n => n.Str("id") == id);
-                if (id != null && node.ValueKind == JsonValueKind.Undefined)
-                    throw new InvalidOperationException(L("节点已被删除，请刷新后重试。"));
-                await LocalNodesPage.Node(this, state, node);
-            }
+            var item = id == null ? default : state.Get("settings").Get(group ? "groups" : "nodes").Rows()
+                .FirstOrDefault(n => n.Str("id") == id);
+            if (id != null && item.ValueKind == JsonValueKind.Undefined)
+                throw new InvalidOperationException(L("项目已不存在，请刷新后重试。"));
+            if (change.HasValue) await LocalNodesPage.Mutate(this, state, item, group, change.Value);
+            else if (rename) await LocalNodesPage.GroupNameIcon(this, state, item);
+            else if (group) await LocalNodesPage.Group(this, state, item);
+            else await LocalNodesPage.Node(this, state, item);
         }
-        finally { _editingLocal = false; }
+        finally { _nextOrderRead = 0; _editingLocal = false; }
+    }
+
+    private MenuFlyout GroupMenu(string name, string localId)
+    {
+        var menu = new MenuFlyout();
+        menu.Items.Add(Option(L("查看策略"), () => { OpenMembers(name); return Task.CompletedTask; }));
+        menu.Items.Add(Option(L("测试当前组"), async () =>
+        {
+            OpenMembers(name);
+            if (_active?.Name == name) await ProbeAsync();
+        }));
+        if (!Core.IsStandalone) return menu;
+        menu.Items.Add(new MenuFlyoutSeparator());
+        if (localId.Length == 0)
+            menu.Items.Add(Option(L("新建策略组"), () => EditLocal(null, true)));
+        else
+        {
+            menu.Items.Add(Option(L("编辑名称与图标"), () => EditLocal(localId, true, rename: true)));
+            menu.Items.Add(Option(L("编辑策略组"), () => EditLocal(localId, true)));
+            menu.Items.Add(Option(L("删除"), () => EditLocal(localId, true, change: LocalNodesPage.Change.Delete)));
+        }
+        return menu;
     }
 
     private sealed record GroupTile(Button Button, TextBlock Kind, TextBlock Current, Border Selected, LocalIcon Icon);
@@ -270,10 +292,27 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void ShowLocalNodes(JsonElement state)
     {
+        _localGroups.Clear();
+        var skippedNodes = Strings(state.Get("skippedNodes")).ToHashSet(StringComparer.Ordinal);
+        var skipped = Strings(state.Get("skippedGroups")).ToHashSet(StringComparer.Ordinal);
+        foreach (var group in state.Get("settings").Get("groups").Rows())
+            if (group.Bool("enabled", true) && !skipped.Contains(group.Str("id")))
+                _localGroups.TryAdd(group.Get("config").Str("name"), group.Str("id"));
+
         Button Node(JsonElement item)
         {
             var config = item.Get("config");
-            var tile = CardTile(config.Str("name"), () => EditLocal(item.Str("id")), true);
+            string id = item.Str("id");
+            var tile = CardTile(config.Str("name"), () => EditLocal(id), true);
+            var menu = new MenuFlyout();
+            menu.Items.Add(Option(L("编辑节点"), () => EditLocal(id)));
+            menu.Items.Add(Option(L("复制节点"), () => EditLocal(id, change: LocalNodesPage.Change.Duplicate)));
+            menu.Items.Add(Option(item.Bool("enabled") ? L("停用") : L("启用"),
+                () => EditLocal(id, change: LocalNodesPage.Change.Toggle)));
+            menu.Items.Add(Option(L("删除"), () => EditLocal(id, change: LocalNodesPage.Change.Delete)));
+            if (item.Bool("enabled") && !skippedNodes.Contains(id))
+                menu.Items.Add(Option(L("测速"), () => LocalNodesPage.TestNode(config.Str("name"))));
+            tile.Button.ContextFlyout = menu;
             tile.Kind.Text = config.Str("type");
             tile.Current.Text = config.Str("server");
             tile.Button.Opacity = item.Bool("enabled", true) ? 1 : 0.55;
@@ -305,6 +344,12 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         foreach (var group in groups)
         {
             var tile = _tiles[group.Name];
+            var localId = _localGroups.GetValueOrDefault(group.Name, "");
+            if (tile.Button.Tag as string != localId)
+            {
+                tile.Button.ContextFlyout = GroupMenu(group.Name, localId);
+                tile.Button.Tag = localId;
+            }
             bool selected = group.Name == _active?.Name;
             tile.Selected.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
             tile.Button.BorderBrush = Tint(selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush");
@@ -532,7 +577,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             ShowMode(config.Str("mode").ToLowerInvariant());
         }
 
-        if (Core.IsStandalone && (Environment.TickCount64 >= _nextOrderRead ||
+        if (Core.IsStandalone && (_editingLocal || Environment.TickCount64 >= _nextOrderRead ||
             !_groups.Select(g => g.Name).ToHashSet().SetEquals(groups.Select(g => g.Name))))
         {
             // The order is parsed from the profile document, not the controller.
@@ -553,6 +598,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request != _refresh) return;
+                _localGroups.Clear();
                 LocalPanel.Visibility = Visibility.Collapsed;
                 Ui.Window.Report(error, L("本地节点读取失败，仍可使用内核策略组"));
             }

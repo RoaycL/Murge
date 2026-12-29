@@ -14,6 +14,9 @@ internal sealed partial class AppDialog : Grid
     private readonly TaskCompletionSource<bool> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Button close;
     private readonly Button cancel;
+    private readonly Grid layout;
+    private readonly TextBlock heading;
+    internal TextBlock Subtitle { get; } = Ui.Label("", true);
     private bool pending;
     internal Button Accept { get; }
     internal Border Panel { get; }
@@ -30,7 +33,7 @@ internal sealed partial class AppDialog : Grid
         shade.Tapped += (_, e) => { e.Handled = true; Hide(); };
         Children.Add(shade);
 
-        var heading = Views.Dashboard.Heading(title);
+        heading = Views.Dashboard.Heading(title);
         heading.FontSize = Ui.Scale(20);
         // A user-supplied profile name may span the entire compact window.
         // Keep both the body and the commands reachable without losing the name.
@@ -51,7 +54,7 @@ internal sealed partial class AppDialog : Grid
             text.MaxHeight = text.Height;
             text.Height = double.NaN;
         }
-        var layout = new Grid
+        layout = new Grid
         {
             RowSpacing = 18,
             RowDefinitions = { new() { Height = GridLength.Auto }, new(), new() { Height = GridLength.Auto } },
@@ -78,6 +81,45 @@ internal sealed partial class AppDialog : Grid
             e.Handled = true;
             Hide();
         };
+    }
+
+    // The native node editor and group wizard keep their navigation outside
+    // the scrolling form. Retain the standard Escape, cancel and save handling.
+    internal void CustomizeEditor(FrameworkElement? headerAction = null, string? subtitle = null,
+        FrameworkElement? beforeAccept = null, FrameworkElement? footerNote = null)
+    {
+        var header = (Grid)layout.Children[0];
+        header.Children.Remove(close);
+        if (headerAction != null)
+        {
+            SetColumn(headerAction, 1);
+            header.Children.Add(headerAction);
+        }
+        if (subtitle != null)
+        {
+            Subtitle.Text = subtitle;
+            header.Children.Remove(heading);
+            header.Children.Add(new StackPanel { Spacing = 4, Children = { heading, Subtitle } });
+        }
+        var actions = (ButtonRow)layout.Children[2];
+        actions.Children.Remove(cancel);
+        if (beforeAccept != null) actions.Children.Insert(0, beforeAccept);
+        layout.Children.Remove(actions);
+        var footer = new Grid { ColumnSpacing = 10 };
+        footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new());
+        footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        footer.Children.Add(cancel);
+        if (footerNote != null)
+        {
+            SetColumn(footerNote, 1);
+            footer.Children.Add(footerNote);
+        }
+        SetRow(actions, 0);
+        SetColumn(actions, 2);
+        footer.Children.Add(actions);
+        SetRow(footer, 2);
+        layout.Children.Add(footer);
     }
 
     private Task Cancel() { Hide(); return Task.CompletedTask; }

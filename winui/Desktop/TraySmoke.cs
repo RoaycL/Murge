@@ -79,7 +79,11 @@ public sealed partial class MainWindow
             foreach (var id in new[] { "show", "system-proxy", "group:Example", "processes", "configuration" })
             {
                 var row = (Grid)Find(id).Content;
-                if (row.Children[0] is not FontIcon { ActualWidth: > 0 } ||
+                bool leading = id == "group:Example"
+                    ? row.Children[0] is Grid { ActualWidth: > 0, Children.Count: 1 } slot &&
+                        slot.Children[0] is Grid { Children.Count: 3, Visibility: Visibility.Visible }
+                    : row.Children[0] is FontIcon { ActualWidth: > 0 };
+                if (!leading ||
                     (id is "group:Example" or "processes" or "configuration" &&
                         row.Children.Last() is not FontIcon { ActualWidth: > 0 }) ||
                     row.Children.OfType<TextBlock>().Any(t => t.IsTextTrimmed))
@@ -87,6 +91,30 @@ public sealed partial class MainWindow
             }
             await CaptureAsync(Smoke.ScreenshotPath($"tray{suffix}-popup"), menu);
             if (english) return;
+            if (suffix.Length == 0)
+            {
+                // No remote calls. Swap a real image and corrupt input for the
+                // same group, then ensure the label and submenu stay in place.
+                var initial = (Grid)Find("group:Example").Content;
+                var labelX = initial.Children[1].TransformToVisual(menu).TransformPoint(new(0, 0)).X;
+                var svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='12' fill='#0589eb'/><path d='M5 11L19 5L13 19L11 13Z' fill='white'/></svg>";
+                var data = "data:image/svg+xml;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(svg));
+                menu.UpdateModel(TraySample("light", groupIcon: data), false);
+                Grid Row() => (Grid)Find("group:Example").Content;
+                Grid Slot() => (Grid)Row().Children[0];
+                await WaitForViewAsync(() => Slot().Children[0].Visibility == Visibility.Collapsed &&
+                    Slot().Children[1] is Image { Source: not null, Visibility: Visibility.Visible, ActualWidth: > 0 },
+                    "The group artwork did not replace the default tray glyph.");
+                if (Math.Abs(Row().Children[1].TransformToVisual(menu).TransformPoint(new(0, 0)).X - labelX) > 1)
+                    throw new InvalidOperationException("Group icon shifted its tray label.");
+                await CaptureAsync(Smoke.ScreenshotPath("tray-group-popup"), menu);
+                menu.UpdateModel(TraySample("light", groupIcon: "data:image/png;base64,invalid"), false);
+                await Task.Delay(300);
+                if (Slot().Children[0].Visibility != Visibility.Visible || Slot().Children[1].Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Invalid group artwork hid the fallback glyph.");
+                menu.UpdateModel(model, false);
+                menu.UpdateLayout();
+            }
             await Click("outbound-mode:global");
             if (command != "outbound-mode:global") throw new InvalidOperationException("Inline tray mode did not dispatch.");
             await Click("modules");
@@ -119,11 +147,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private static JsonElement TraySample(string theme, bool enabled = true)
+    private static JsonElement TraySample(string theme, bool enabled = true, string? groupIcon = null)
     {
         string T(string zh, string en) => Locale.LanguageTag == "en-US" ? en : zh;
-        static object Item(string id, string label, string kind = "normal", bool check = false,
-            bool enabled = true, params object[] children) => new { id, label, kind, @checked = check, enabled, children };
+        object Item(string id, string label, string kind = "normal", bool check = false,
+            bool enabled = true, params object[] children) => new { id, label, kind, @checked = check, enabled, children,
+                icon = id == "group:Example" ? groupIcon : null };
         object line = Item("", "", "separator", enabled: false);
         return JsonSerializer.SerializeToElement(new
         {

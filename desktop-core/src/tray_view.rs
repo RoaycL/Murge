@@ -56,11 +56,15 @@ fn item_json(item: &TrayMenuItem) -> Value {
         MenuKind::Normal if !item.children.is_empty() => "submenu",
         MenuKind::Normal => "normal",
     };
-    json!({
+    let mut row = json!({
         "id": item.id, "label": item.label, "enabled": item.enabled,
         "checked": item.checked, "kind": kind,
         "children": item.children.iter().map(item_json).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(icon) = &item.icon {
+        row["icon"] = Value::String(icon.clone());
+    }
+    row
 }
 
 fn enabled_leaf(items: &[TrayMenuItem], id: &str) -> bool {

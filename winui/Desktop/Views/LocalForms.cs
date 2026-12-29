@@ -13,10 +13,24 @@ internal static class LocalForms
 {
     internal static Action? ExitReminder { get; private set; }
 
-    internal static async Task<StorageFile?> PickConfigFile()
+    internal static MenuFlyoutItem Option(string title, Func<Task> action)
+    {
+        var option = new MenuFlyoutItem { Text = title };
+        option.Click += async (_, _) =>
+        {
+            option.IsEnabled = false;
+            try { await action(); }
+            catch (Exception error) { Ui.Window.Report(error, LF($"{title}失败")); }
+            finally { option.IsEnabled = true; }
+        };
+        return option;
+    }
+
+    internal static async Task<StorageFile?> PickConfigFile(bool nodes = false)
     {
         var picker = new FileOpenPicker();
         foreach (string extension in new[] { ".yaml", ".yml", ".json", ".txt" }) picker.FileTypeFilter.Add(extension);
+        if (nodes) picker.FileTypeFilter.Add(".conf");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(Ui.Window));
         return await picker.PickSingleFileAsync();
     }

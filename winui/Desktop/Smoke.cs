@@ -239,6 +239,10 @@ public sealed partial class MainWindow
             CheckAppearance();
             await Views.ActivitySession.CheckAsync();
             await Views.ProfileYamlEditor.CheckAsync();
+            Views.NodeImports.Check();
+            Views.WireGuardFile.Check();
+            Views.LocalRulesPage.CheckRuleOptions();
+            Views.MitmPage.CheckRecentRequest();
             await CheckWindowPollingAsync();
             foreach (var compact in new[] { false, true })
             {
@@ -391,6 +395,7 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, suffixName);
                         if (page is Views.DevicesPage or Views.ProcessesPage)
                             await CheckGroupDrawerAsync((Page)page, suffixName);
                         if (page is Views.SubStorePage store && suffixName.Length == 0)
@@ -543,6 +548,7 @@ public sealed partial class MainWindow
                 Surface.UpdateLayout();
                 CheckButtonRows(Surface, route.Id);
                 await CaptureAsync(Smoke.ScreenshotPath(route.Id + "-compact-en"));
+                if (_page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, "-compact-en");
                 if (route.Id == "activity") await CheckEnglishMenusAsync();
                 if (_page is Views.ProfilesPage profiles)
                     await profiles.CheckEditorAsync(kind => CaptureAsync(Smoke.ScreenshotPath($"profiles-compact-en-{kind}")));
@@ -606,6 +612,16 @@ public sealed partial class MainWindow
             First = token;
             return Release.Task;
         }
+    }
+
+    private async Task CheckNestedEditorsAsync(Views.LocalNodesPage page, string suffix)
+    {
+        var state = await Ui.Call("local:get-state");
+        Task Shot(string id) => CaptureAsync(Smoke.ScreenshotPath($"local-nodes{suffix}-{id}-modal"));
+        await Views.LocalNodesPage.CheckNodeAsync(page, state, Shot);
+        await Views.LocalNodesPage.CheckGroupAsync(page, state, Shot);
+        if (ActiveDialog != null || !JsonElement.DeepEquals(state.Get("settings"), (await Ui.Call("local:get-state")).Get("settings")))
+            throw new InvalidOperationException("Cancelling the node or group editor changed local settings or left a dialog open.");
     }
 
     private async Task CheckWindowPollingAsync()

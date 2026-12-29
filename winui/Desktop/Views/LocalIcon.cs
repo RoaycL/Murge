@@ -7,7 +7,9 @@ using Windows.Storage.Streams;
 namespace Client.Views;
 
 // Realized cards and the detail pane share process lookups on the UI thread.
-internal sealed class LocalIcon(Image view, UIElement? fallback = null, bool cacheOnly = false)
+internal enum IconFetch { Refresh, IfMissing, CacheOnly }
+
+internal sealed class LocalIcon(Image view, UIElement? fallback = null, IconFetch fetch = IconFetch.Refresh)
 {
     private static readonly Dictionary<string, Task<ImageSource?>> Processes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim Slots = new(4, 4);
@@ -34,7 +36,8 @@ internal sealed class LocalIcon(Image view, UIElement? fallback = null, bool cac
         view.Visibility = Visibility.Collapsed;
         view.Source = null;
         if (fallback != null) fallback.Visibility = Visibility.Visible;
-        if (source.Length == 0 || !Core.IsStandalone) return;
+        bool inline = group.Length > 0 && source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase);
+        if (source.Length == 0 || !inline && !Core.IsStandalone) return;
         void Display(ImageSource? icon)
         {
             if (revision != _revision || icon == null) return;
@@ -66,21 +69,25 @@ internal sealed class LocalIcon(Image view, UIElement? fallback = null, bool cac
                 Display(await request);
                 return;
             }
-            await Task.Delay(180);
-            if (revision != _revision) return;
-            if (source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            if (inline)
             {
                 result = await Decode(source);
             }
             else
             {
-                var name = "policy:" + group;
+                if (source.Length > 2048 || !source.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
+                // Two subscriptions can name different groups "GLOBAL". Only reuse
+                // artwork from the same URL, including when the user edits an icon.
+                var name = "policy-url:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(source)));
                 var cached = (await Call("app:get-cached-icon", name, null, false)).GetString();
                 result = await Decode(cached);
                 Display(result);
                 if (revision != _revision) return;
-                if (!cacheOnly && source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                if (fetch == IconFetch.Refresh || fetch == IconFetch.IfMissing && result == null)
                 {
+                    await Task.Delay(180);
+                    if (revision != _revision) return;
                     var fresh = (await Call("app:get-cached-icon", name, source, true)).GetString();
                     if (fresh != cached) result = await Decode(fresh) ?? result;
                 }

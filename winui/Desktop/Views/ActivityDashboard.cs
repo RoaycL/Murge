@@ -388,7 +388,7 @@ internal sealed partial class ActivityPage
             var image = new Image { Visibility = Visibility.Collapsed };
             View = new Grid { Width = 18, Height = 18, CornerRadius = new CornerRadius(5),
                 Background = Ink(127, 127, 127, 33), Children = { fallback, image } };
-            icon = new LocalIcon(image, fallback, cacheOnly: true);
+            icon = new LocalIcon(image, fallback, IconFetch.CacheOnly);
         }
 
         internal void Show(int dimension, string name, string path, string policyIcon)

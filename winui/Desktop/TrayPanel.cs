@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Windows.System;
 using Windows.UI;
 using static Microsoft.UI.Text.FontWeights;
@@ -287,12 +288,34 @@ internal sealed partial class TrayPanel : Grid
         {
             "show" => "\uE8A7", "network-quality" => "\uE968", "processes" => "\uE71D",
             "system-proxy" => "\uE774", "configuration" => "\uE8C8",
-            _ when id.StartsWith("group:", StringComparison.Ordinal) => "\uE81E",
             "tun" => "\uEA18", "copy-terminal-proxy" => "\uE756", "modules" => "\uEA86",
             "open-directory" => "\uE838", "check-update" => "\uE896", "quit" or "force-quit" => "\uE7E8",
             "quit-blocked" or "quitting" => "\uE7BA", _ => null
         };
         return glyph == null ? null : TrayGlyph(glyph);
+    }
+
+    // Draw the original Layers outline synchronously, even on the first frame
+    // of a freshly created popup. The artwork occupies exactly the same slot.
+    private static Grid GroupIcon(string group, string source, out Grid layers)
+    {
+        layers = new Grid
+        {
+            Children =
+            {
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(7.5, 1), new(14, 4), new(7.5, 7), new(1, 4), new(7.5, 1) } },
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(1, 7.5), new(7.5, 10.5), new(14, 7.5) } },
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(1, 11), new(7.5, 14), new(14, 11) } }
+            }
+        };
+        var slot = new Grid { Width = 15, Height = 15, Children = { layers } };
+        if (source.Length == 0) return slot;
+        var image = new Image { Visibility = Visibility.Collapsed, Stretch = Stretch.Uniform };
+        slot.Children.Add(image);
+        var loader = new Views.LocalIcon(image, layers, fetch: Views.IconFetch.IfMissing);
+        slot.Loaded += (_, _) => loader.Show(source, group);
+        slot.Unloaded += (_, _) => loader.Clear();
+        return slot;
     }
 
     private Button MenuRow(JsonElement item)
@@ -307,7 +330,10 @@ internal sealed partial class TrayPanel : Grid
         button.Padding = new Thickness(10, 0, 10, 0);
         button.Content = layout;
         var leading = plain ? null : Glyph(id);
-        if (leading != null) Add(layout, leading);
+        Grid? layers = null;
+        if (!plain && id.StartsWith("group:", StringComparison.Ordinal))
+            Add(layout, GroupIcon(id["group:".Length..], item.Str("icon"), out layers));
+        else if (leading != null) Add(layout, leading);
         var (text, detail) = Split(label);
         var caption = Text(text, ink, bold: on && kind == "radio");
         Add(layout, caption, true);
@@ -346,6 +372,8 @@ internal sealed partial class TrayPanel : Grid
             var subdued = !enabled ? faint : active ? selected : muted;
             if (suffix != null) suffix.Foreground = subdued;
             if (leading != null) leading.Foreground = warning ? caption.Foreground : subdued;
+            if (layers != null)
+                foreach (Polyline line in layers.Children) line.Stroke = subdued;
             if (trailing != null) trailing.Foreground = subdued;
             if (rail?.Child is not Border knob) return;
             knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;

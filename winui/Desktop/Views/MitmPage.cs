@@ -94,6 +94,33 @@ internal abstract partial class MitmStatusPage : EditorPage
 
 internal sealed partial class MitmPage : MitmStatusPage
 {
+    private static string RecentRequest(JsonElement entry)
+    {
+        var status = entry.Get("status") is { ValueKind: JsonValueKind.Number } value ? value.ToString() : "—";
+        var summary = $"{Time(entry.Int("time"))}  {entry.Str("method")}  {entry.Str("host")}  {status}  {entry.Int("durationMs")} ms";
+        var error = entry.Str("error").Trim();
+        if (error.Length == 0) return summary;
+        // Keep this local summary to one host and its failure. A provider may
+        // include the complete request URL (including query credentials) in an error.
+        var reason = System.Text.RegularExpressions.Regex.Replace(error.ReplaceLineEndings(" "),
+            @"https?://\S+", "[URL]", System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+        return $"{summary}\n    {L("错误")} · {reason}";
+    }
+
+    internal static void CheckRecentRequest()
+    {
+        var failed = RecentRequest(JsonSerializer.SerializeToElement(new
+        {
+            method = "TLS", host = "example.test", status = (int?)null, durationMs = 7,
+            error = "Handshake failed https://example.test/?private-fixture", scriptLogs = new[] { "private-fixture" }
+        }));
+        var success = RecentRequest(JsonSerializer.SerializeToElement(new { status = 204, durationMs = 1 }));
+        if (!failed.Contains("example.test  —  7 ms") || !failed.Contains("Handshake failed") ||
+            failed.Contains("private-fixture") || !success.Contains("204  1 ms"))
+            throw new InvalidOperationException("Recent request status or safe failure reason was lost.");
+    }
+
     private static Border Section(string title, string brush)
     {
         var heading = Dashboard.Heading(title, true);
@@ -352,8 +379,7 @@ internal sealed partial class MitmPage : MitmStatusPage
         Body.Children.Add(ActionRow(Link(L("最近解密的请求…"), async () =>
         {
             var rows = (await Call("mitm:recent-requests")).Rows().ToArray();
-            await View(this, L("最近请求"), rows.Length == 0 ? L("暂无请求记录。") : string.Join("\n", rows.Select(r =>
-                $"{Time(r.Int("time"))}  {r.Str("method")}  {r.Str("host")}  {r.Int("status")}  {r.Int("durationMs")} ms")));
+            await View(this, L("最近请求"), rows.Length == 0 ? L("暂无请求记录。") : string.Join("\n", rows.Select(RecentRequest)));
         }), Link(L("清空请求记录"), async () =>
         {
             if (!await Confirm(L("清空请求记录"), L("确定清空当前保留的请求记录吗？"))) return;

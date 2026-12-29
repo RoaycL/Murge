@@ -139,9 +139,14 @@ impl SceneIdentity {
         let mut hash = Sha256::new();
         hash.update(identity.as_bytes());
         hash.update([0, u8::from(wifi)]);
-        if wifi {
-            hash.update(ssid.filter(|s| !s.trim().is_empty())?.as_bytes());
-        }
+        let ssid = if wifi {
+            ssid.filter(|s| !s.trim().is_empty())?
+        } else {
+            ""
+        };
+        // Earlier prompt-only bindings used the display SSID. Keep the
+        // exact SSID in the new automatic binding, including any spaces.
+        hash.update(ssid.trim().as_bytes());
         let key = format!("{:x}", hash.finalize());
         let binding = address
             .filter(|mac| mac[0] & 1 == 0 && *mac != [0; 6])
@@ -149,6 +154,7 @@ impl SceneIdentity {
                 let mut hash = Sha256::new();
                 hash.update(b"scene-v2");
                 hash.update(key.as_bytes());
+                hash.update(ssid.as_bytes());
                 hash.update(mac);
                 format!("{:x}", hash.finalize())
             });
@@ -532,6 +538,12 @@ mod tests {
             .unwrap();
         assert_eq!(first.key, other.key);
         assert_ne!(first.binding, other.binding);
+        let spaced = snapshot_of(route, |_| Some(("guest ".to_owned(), [2; 6])))
+            .unwrap()
+            .scene
+            .unwrap();
+        assert_eq!(first.key, spaced.key);
+        assert_ne!(first.binding, spaced.binding);
         assert_eq!(first.binding.unwrap().len(), 64);
         for bad in [[0; 6], [255; 6]] {
             assert!(snapshot_of(route, |_| Some(("guest".to_owned(), bad)))

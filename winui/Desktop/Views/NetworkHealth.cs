@@ -25,7 +25,7 @@ internal static class NetworkHealth
     internal sealed record Finding(string Message, string Destination);
 
     // A missing readback is not evidence that an adapter is down or a port is free.
-    // Only compare a saved port with a running one when its local override applies.
+    // The service always owns the listener ports, even with optional core overrides off.
     internal static IEnumerable<Finding> Findings(JsonElement report)
     {
         var host = report.Get("host");
@@ -54,7 +54,7 @@ internal static class NetworkHealth
                 else if (row.Get("ownedByKernel").ValueKind != JsonValueKind.True)
                     yield return new(LF($"{title} {current} 的监听归属未确认。"), "logs");
             }
-            if (running && saved.Bool("enabled") && current >= 0 && expected >= 0 && expected != current)
+            if (running && current >= 0 && expected >= 0 && expected != current)
                 yield return new(LF($"{title} 设置与运行值不一致，请核对设置及重启状态。"), "kernel-settings");
         }
 
@@ -68,16 +68,20 @@ internal static class NetworkHealth
                 registry.Int("port", -1) != ports.Int("mixed")))
                 yield return new(L("Windows 系统代理未指向当前混合端口，请核对代理设置。"), "overview");
         }
-        else if (running && managed.Bool("desired") && managed.Str("phase") is "disabled" or "failed" or "conflict")
+        else if (managed.Str("phase") is "restore-failed" or "conflict")
+            yield return new(LF($"系统代理{RuntimePanel.Phase(managed.Str("phase"))}，请核对 Windows 代理设置。"), "network");
+        else if (running && managed.Bool("desired") && managed.Str("phase") is "disabled" or "failed" or "unsupported")
             yield return new(L("已请求开启系统代理，但尚未生效。"), "overview");
 
         var tun = runtime.Get("tun");
-        if (running && tun.Str("phase") is "active" or "enabled")
+        if (running && tun.Str("phase") == "active")
         {
             if (host.Get("tunAdapterPresent").ValueKind == JsonValueKind.False)
                 yield return new(L("TUN 已启用，但未找到对应网卡，请核对设备名称。"), "network");
         }
-        else if (running && tun.Bool("desired") && tun.Str("phase") is "failed" or "disabled")
+        else if (tun.Str("phase") is "restore-failed" or "conflict")
+            yield return new(LF($"TUN {RuntimePanel.Phase(tun.Str("phase"))}，请核对网卡和路由设置。"), "network");
+        else if (running && tun.Bool("desired") && tun.Str("phase") is "failed" or "configured" or "unsupported")
             yield return new(L("已请求开启 TUN，但尚未生效。"), "network");
     }
 
@@ -173,14 +177,14 @@ internal static class NetworkHealth
                 Show(L("内核与服务"), LF($"内核 {Phase(kernel)} · 服务 {serviceText} · TUN {Phase(runtime.Get("tun"))}"));
                 results.Children.Add(Label(saved.Bool("enabled")
                     ? L("本地内核参数覆盖已启用。端口修改需重启内核。")
-                    : L("本地参数覆盖已关闭。端口以运行中内核回读为准。"), true));
+                    : L("本地参数覆盖已关闭。监听端口仍由应用管理，修改后需重启内核。"), true));
                 foreach (var (kind, title) in PortNames())
                 {
                     var expected = saved.Int(kind + "Port", -1);
                     var current = ports.Int(kind, -1);
                     var value = LF($"本地设置 {Port(expected)} · 运行值 {Port(current)}");
                     if (current > 0) value += " · " + Owner(host, kind, current);
-                    if (expected > 0 && expected != current && saved.Bool("enabled"))
+                    if (expected > 0 && expected != current)
                         value += "\n" + LF($"设置端口 {expected} · {Owner(host, kind, expected)}");
                     Show(title, value);
                 }

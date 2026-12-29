@@ -37,7 +37,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException(L("本机快捷设置无效，请重新保存。"));
             actions = loaded;
             ScheduleScene();
-            RegisterShortcuts(loaded.Keys, () => { });
+            RegisterShortcuts(loaded.Keys);
         }
         catch (Exception error) { Report(error, L("无法加载本机快捷设置")); }
     }
@@ -140,7 +140,7 @@ public sealed partial class MainWindow
         return result;
     }
 
-    private void RegisterShortcuts(Dictionary<string, string> keys, Action persist)
+    private void RegisterShortcuts(Dictionary<string, string> keys, Action? persist = null)
     {
         var next = ShortcutMap(keys);
         if (next.Count > 0 && shortcutHandler == null)
@@ -151,19 +151,24 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException(L("无法监听全局快捷键。"));
             shortcutHandler = callback;
         }
-        // Keep the old registrations alive until every new chord and the disk write succeed.
+        // A startup conflict must not disable unrelated saved shortcuts.
+        // Edits still commit only when every new chord and the disk write succeed.
         List<int> added = [];
+        List<int> conflicts = [];
         try
         {
             foreach (int id in next.Keys.Except(registered.Keys))
             {
                 // MOD_NOREPEAT | CONTROL | (ALT or SHIFT)
                 uint modifiers = (id & 0xff00) == CtrlAlt ? 0x4003u : 0x4006u;
-                if (!RegisterHotKey(shortcutWindow, id, modifiers, (uint)(id & 0xff)))
+                if (RegisterHotKey(shortcutWindow, id, modifiers, (uint)(id & 0xff)))
+                    added.Add(id);
+                else if (persist == null)
+                    conflicts.Add(id);
+                else
                     throw new InvalidOperationException(LF($"无法注册 {Chord(id)}，请检查快捷键冲突。"));
-                added.Add(id);
             }
-            persist();
+            persist?.Invoke();
         }
         catch
         {
@@ -171,7 +176,10 @@ public sealed partial class MainWindow
             throw;
         }
         foreach (int id in registered.Keys.Except(next.Keys)) UnregisterHotKey(shortcutWindow, id);
+        foreach (int id in conflicts) next.Remove(id);
         registered = next;
+        if (conflicts.Count > 0)
+            throw new InvalidOperationException(LF($"无法注册 {string.Join(", ", conflicts.Select(Chord))}，请检查快捷键冲突。"));
     }
 
     private void StopShortcuts()
@@ -192,11 +200,12 @@ public sealed partial class MainWindow
 
     private async Task RunShortcut(string command)
     {
-        if (_closed || _closing || executingShortcut) return;
+        if (_closed || _closing) return;
+        if (command == "show") { Reveal(); return; }
+        if (executingShortcut) return;
         executingShortcut = true;
         try
         {
-            if (command == "show") { Reveal(); return; }
             if (HasEdits || ActiveDialog != null) throw new InvalidOperationException(L("请先完成当前编辑或关闭对话框。"));
             if (command is "diagnostics" or "connections" or "policies")
             {
@@ -221,6 +230,9 @@ public sealed partial class MainWindow
     {
         public string Id => Binding ?? Key;
         public bool Offline => Key.Length == 0;
+
+        // Retain the legacy network-wide prompt until automatic switching is explicitly enabled.
+        public string SaveId(string current, bool automatic) => automatic ? Id : current;
 
         // A router entry aging out of the local OS cache is not a disconnect.
         public bool AlreadyHandled(SceneNetwork? last) =>
@@ -319,7 +331,7 @@ public sealed partial class MainWindow
                 if (await CurrentSceneNetwork() != network || (automatic.IsOn && network.Binding == null))
                     return Fail(L("网络已改变，请重新打开场景设置。"));
                 scenes.Remove(current);
-                scenes[network.Id] = new Scene(name.Text.Trim(), profiles[profile.SelectedIndex].Str("id"), automatic.IsOn);
+                scenes[network.SaveId(current, automatic.IsOn)] = new Scene(name.Text.Trim(), profiles[profile.SelectedIndex].Str("id"), automatic.IsOn);
             }
             SaveActions(actions with { Scenes = scenes });
             ++sceneRequest;
@@ -390,8 +402,12 @@ public sealed partial class MainWindow
             {
                 var target = profile.Str("name");
                 if (!await Confirm(L("网络场景"), LF($"已连接到「{scene.Label}」。切换到配置「{target}」？现有连接可能中断。"))) return;
+                if (_closed || _closing) return;
                 if (!Current() || HasEdits || ActiveDialog != null || !IsPresenting)
-                    throw new InvalidOperationException(L("当前网络或配置已改变，已取消切换。"));
+                {
+                    Report(new InvalidOperationException(L("当前网络或配置已改变，已取消切换。")), L("无法应用网络场景"));
+                    return;
+                }
             }
             await Call("profiles:activate", scene.Profile, new
             {
@@ -413,7 +429,9 @@ public sealed partial class MainWindow
         var legacy = JsonSerializer.Deserialize<Scene>("""{"Label":"Home","Profile":"work"}""")!;
         var network = new SceneNetwork("same-name", "ap-one", 4);
         var entries = new Dictionary<string, Scene> { [network.Key] = legacy };
-        if (legacy.Automatic || network.Resolve(entries).Match != legacy)
+        var (current, match) = network.Resolve(entries);
+        if (legacy.Automatic || match != legacy || network.SaveId(current, false) != network.Key ||
+            network.SaveId(current, true) != network.Binding)
             throw new InvalidOperationException("Previous network scenes must require confirmation.");
         if (!(network with { Binding = null }).AlreadyHandled(network) ||
             !(network with { Revision = 5 }).AlreadyHandled(network) ||

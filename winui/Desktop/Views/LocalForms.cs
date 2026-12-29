@@ -158,7 +158,11 @@ internal static class LocalForms
             scroller.ChangeView(null, 0, null, true);
         };
         try { return await dialog.ShowAsync(); }
-        finally { ExitReminder = null; }
+        finally
+        {
+            ExitReminder = null;
+            Ui.Window.ResumePendingScene();
+        }
     }
 
     internal static async Task View(FrameworkElement owner, string title, string content)

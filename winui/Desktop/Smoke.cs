@@ -1088,7 +1088,8 @@ public sealed partial class MainWindow
 
     private async Task CheckDiagnosticsAsync(Overview overview, string suffix)
     {
-        static string[] Destinations(bool localOverride = false, bool owned = true, int? proxy = 7890, bool? adapter = true)
+        static string[] Destinations(bool localOverride = false, bool owned = true, int? proxy = 7890, bool? adapter = true,
+            string tunPhase = "active", string proxyPhase = "enabled", bool desired = true, int savedPort = 7890)
         {
             var report = JsonSerializer.SerializeToElement(new
             {
@@ -1096,8 +1097,8 @@ public sealed partial class MainWindow
                 {
                     kernel = new { phase = "running" },
                     ports = new { mixed = 7890 },
-                    saved = new { enabled = localOverride, mixedPort = 8888 },
-                    systemProxy = new { phase = "enabled" }, tun = new { phase = "enabled" }
+                    saved = new { enabled = localOverride, mixedPort = savedPort },
+                    systemProxy = new { phase = proxyPhase, desired }, tun = new { phase = tunPhase, desired }
                 },
                 host = new
                 {
@@ -1108,11 +1109,15 @@ public sealed partial class MainWindow
             });
             return Views.NetworkHealth.Findings(report).Select(f => f.Destination).ToArray();
         }
-        if (Destinations(adapter: null).Length != 0 || !Destinations(true).SequenceEqual(["kernel-settings"]) ||
+        if (Destinations(adapter: null).Length != 0 || !Destinations(true, savedPort: 8888).SequenceEqual(["kernel-settings"]) ||
+            !Destinations(savedPort: 8888).SequenceEqual(["kernel-settings"]) ||
             !Destinations(owned: false).SequenceEqual(["logs"]) ||
             !Destinations(proxy: 7891, adapter: false).SequenceEqual(["overview", "network"]) ||
-            !Destinations(proxy: null).SequenceEqual(["network"]))
-            throw new InvalidOperationException("Diagnostics confused missing evidence with a conflict or applied a disabled override.");
+            !Destinations(proxy: null).SequenceEqual(["network"]) ||
+            !Destinations(tunPhase: "configured").SequenceEqual(["network"]) ||
+            Destinations(tunPhase: "configured", desired: false).Length != 0 ||
+            !Destinations(tunPhase: "conflict", proxyPhase: "restore-failed", desired: false).SequenceEqual(["network", "network"]))
+            throw new InvalidOperationException("Diagnostics missed a listener or network state mismatch, or treated missing evidence as a conflict.");
         if (Views.NetworkHealth.Port(-1) == Views.NetworkHealth.Port(0) || overview.MixedPort <= 0)
             throw new InvalidOperationException("The live port must distinguish unavailable, disabled and active.");
         var open = Views.NetworkHealth.ShowAsync();

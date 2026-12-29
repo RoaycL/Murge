@@ -10,40 +10,57 @@ namespace Client.Views;
 internal sealed partial class AboutPage : NativePage
 {
     private readonly TextBlock status = Caption("");
-    private readonly TextBlock notes = Label("", true);
-    private readonly Button check, download, install;
+    private readonly TextBlock notes = Label("");
+    private readonly Expander release;
+    private readonly Button check, install;
     private readonly ToggleSwitch beta = new() { OnContent = "", OffContent = "" };
     private readonly Grid channel;
-    private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
-    private bool includeBeta, busy;
+    private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private bool includeBeta, settingsReady, saving, updating;
     private int generation;
-    private string phase = "";
-
-    public override bool AutoRefresh => !busy && phase is "checking" or "available" or "downloading";
+    private string availableVersion = "";
+    private string rawNotes = "";
 
     public AboutPage()
     {
-        check = ActionButton(L("检查更新"), () => Update("updates:check"), true);
-        download = ActionButton(L("下载更新"), () => Update("updates:download"), true);
-        install = ActionButton(L("重启并安装"), async () =>
+        check = ActionButton(L("检查更新"), () => Ui.Window.CheckUpdatesAsync(), true);
+        install = ActionButton(L("重启并安装"), () => Ui.Window.InstallUpdateAsync(availableVersion), true);
+        install.Visibility = Visibility.Collapsed;
+        actions.Content = ActionRow(check, install);
+        release = new Expander
         {
-            if (await Confirm(L("重启并安装"), L("应用将退出并安装已验证的更新，安装完成后重新启动。请先保存工作。")))
-                await Update("updates:install");
-        }, true);
-        actions.Content = ActionRow(check, download, install);
+            Header = L("更新内容"), Content = ScrollContent(notes, 180), Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
         AutomationProperties.SetName(beta, L("包括 Beta 版本"));
+        beta.IsEnabled = false;
         beta.Toggled += async (_, _) =>
         {
-            if (beta.IsOn == includeBeta || !beta.IsLoaded || busy) return;
-            try { await Update("app-settings:set"); }
+            if (!settingsReady || !beta.IsLoaded || saving || beta.IsOn == includeBeta) return;
+            var desired = beta.IsOn;
+            ++generation;
+            saving = true;
+            SetEnabled();
+            try
+            {
+                var applied = await Call("app-settings:set", new { updateIncludeBeta = desired });
+                if (applied.Bool("updateIncludeBeta", !desired) != desired)
+                    throw new InvalidOperationException(L("更新通道未保存，请刷新并重试。"));
+                includeBeta = desired;
+            }
             catch (Exception error) { Ui.Window.Report(error, L("更新通道未保存，请刷新并重试。")); }
-            finally { beta.IsOn = includeBeta; }
+            finally
+            {
+                beta.IsOn = includeBeta;
+                saving = false;
+                SetEnabled();
+                if (IsLoaded) Ui.Window.RefreshUpdateState();
+            }
         };
         channel = Dashboard.Line(Description(L("包括 Beta 版本"),
             L("Beta 版本会更早提供新功能，但可能不够稳定。关闭后会等待下一个更高的正式版。")), beta);
         channel.Visibility = Visibility.Collapsed;
         status.Text = L("正在读取更新状态…");
-        notes.Visibility = Visibility.Collapsed;
     }
 
     private static TextBlock Caption(string text) => new()
@@ -88,7 +105,7 @@ internal sealed partial class AboutPage : NativePage
 
     protected override async Task LoadAsync(CancellationToken token)
     {
-        if (busy) return;
+        if (saving) return;
         var version = ++generation;
         if (Body.Children.Count == 0)
         {
@@ -108,7 +125,7 @@ internal sealed partial class AboutPage : NativePage
 
             var updates = Description(L("检查并安装更新"),
                 L("发现新版本后将自动下载并校验签名。可立即重启安装，也可在退出应用时安装。"));
-            Body.Children.Add(Card(L("更新"), Dashboard.Line(updates, actions, stackBelow: 410), channel, status, notes));
+            Body.Children.Add(Card(L("更新"), Dashboard.Line(updates, actions, stackBelow: 410), channel, status, release));
 
             var links = new StackPanel { Spacing = 13 };
             void Link(string label, string url)
@@ -129,76 +146,40 @@ internal sealed partial class AboutPage : NativePage
             Body.Children.Add(Caption(brand.Str("copyright")));
         }
         var settings = await Call("app-settings:get");
-        var state = await Call("updates:get-state");
         token.ThrowIfCancellationRequested();
-        if (version != generation || busy) return;
+        if (version != generation || saving) return;
         includeBeta = settings.Bool("updateIncludeBeta");
-        Display(state);
-    }
-
-    private async Task Update(string channel)
-    {
-        if (busy) return;
-        generation++;
-        busy = true;
-        actions.IsEnabled = beta.IsEnabled = false;
-        status.Text = channel switch
-        {
-            "app-settings:set" => L("正在保存更新通道…"),
-            "updates:install" => L("正在启动安装程序…"),
-            "updates:download" => L("正在下载更新…"),
-            _ => L("正在检查更新…")
-        };
-        try
-        {
-            if (channel == "app-settings:set")
-            {
-                var applied = await Call(channel, new { updateIncludeBeta = !includeBeta });
-                if (applied.Bool("updateIncludeBeta") == includeBeta)
-                    throw new InvalidOperationException(L("更新通道未保存，请刷新并重试。"));
-                includeBeta = !includeBeta;
-                channel = "updates:get-state";
-            }
-            var state = await Call(channel);
-            if (channel != "updates:install" && IsLoaded) Display(state);
-        }
-        catch
-        {
-            status.Text = L("操作失败，请刷新确认更新状态。");
-            throw;
-        }
-        finally
-        {
-            busy = false;
-            actions.IsEnabled = beta.IsEnabled = phase is not ("checking" or "downloading");
-        }
-        if (IsLoaded && AutoRefresh) await Ui.Window.RefreshAsync();
-    }
-
-    private void Display(JsonElement state)
-    {
-        phase = state.Str("phase");
-        actions.Visibility = Visibility.Visible;
-        actions.IsEnabled = beta.IsEnabled = phase is not ("checking" or "downloading");
-        var version = state.Str("availableVersion");
-        status.Text = phase switch
-        {
-            "checking" => L("正在检查更新…"),
-            "available" => LF($"可更新到 {version}"),
-            "downloading" => state.Get("progress").Get("percent") is { ValueKind: JsonValueKind.Number } percent
-                ? LF($"正在下载 {version}   {percent.GetDouble():0.#}%") : LF($"正在下载 {version}…"),
-            "downloaded" => LF($"{version} 已下载"),
-            "not-available" => L("当前已是最新版本。"),
-            "error" => state.Str("error", L("检查更新失败。")),
-            _ => L("可手动检查新版本。")
-        };
-        notes.Text = state.Str("releaseNotes");
-        notes.Visibility = notes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        check.Visibility = phase is "checking" or "downloading" or "available" || state.Bool("canInstall")
-            ? Visibility.Collapsed : Visibility.Visible;
-        install.Visibility = state.Bool("canInstall") ? Visibility.Visible : Visibility.Collapsed;
-        download.Visibility = phase == "available" ? Visibility.Visible : Visibility.Collapsed;
-        channel.Visibility = state.Bool("channelsSupported") ? Visibility.Visible : Visibility.Collapsed;
         beta.IsOn = includeBeta;
+        settingsReady = true;
+        SetEnabled();
+        Ui.Window.RefreshUpdateState();
+    }
+
+    private void SetEnabled()
+    {
+        actions.IsEnabled = !saving && !updating;
+        beta.IsEnabled = settingsReady && !saving && !updating;
+    }
+
+    internal void Display(JsonElement state)
+    {
+        var phase = state.Str("phase");
+        updating = phase is "checking" or "available" or "downloading";
+        availableVersion = state.Str("availableVersion");
+        status.Text = UpdateDialog.Status(state);
+        var ready = phase == "downloaded" && state.Bool("canInstall") && availableVersion.Length > 0;
+        install.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        check.Style = StyleFor(ready ? "SecondaryAction" : "AccentButtonStyle");
+        channel.Visibility = state.Bool("channelsSupported") ? Visibility.Visible : Visibility.Collapsed;
+        SetEnabled();
+        var raw = state.Str("releaseNotes");
+        if (rawNotes != raw)
+        {
+            rawNotes = raw;
+            notes.Text = UpdateDialog.PlainNotes(raw);
+            release.IsExpanded = false;
+        }
+        release.Visibility = notes.Text.Length > 0 && phase is "available" or "downloading" or "downloaded"
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 }

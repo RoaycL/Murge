@@ -442,7 +442,19 @@ pub async fn dispatch(
             Ok(serde_json::to_value(updates.download().await?).expect("update state serializes"))
         }
         "updates:install" => {
-            updates.install();
+            let version = match payload.as_array().map(Vec::as_slice) {
+                Some([]) => None,
+                Some([Value::String(version)])
+                    if crate::updates::parse_release_version(version).is_some() =>
+                {
+                    Some(version.as_str())
+                }
+                _ => return Err(IpcError::invalid_argument("安装更新时请提供有效的版本号。")),
+            };
+            // Switching channel clears the staged installer. Admit installation
+            // and channel changes in the same order as preference writes.
+            let _ordered = settings.preference_queue.lock().await;
+            updates.install(version)?;
             Ok(Value::Null)
         }
         // OS login-item state (开机自启) — Phase 4 prep, invoke channels first.
@@ -511,6 +523,14 @@ pub async fn dispatch(
             // Keep asynchronous side effects in commit order without taking
             // the mode-transition gate or holding the store lock over await.
             let _ordered = settings.preference_queue.lock().await;
+            if crate::updates::install_requested()
+                && patch
+                    .get("updateIncludeBeta")
+                    .and_then(Value::as_bool)
+                    .is_some_and(|beta| beta != settings.get().update_include_beta)
+            {
+                return Err(IpcError::internal("应用正在退出，请稍后重试"));
+            }
             let (before, applied) =
                 settings
                     .try_set(&AppSettingsPatch(patch.clone()))
@@ -2135,6 +2155,28 @@ mod tests {
             info["platform"].as_str(),
             Some("win32") | Some("darwin") | Some("linux") | Some("other")
         ));
+    }
+
+    #[tokio::test]
+    async fn updates_install_checks_arguments_before_requesting_shutdown() {
+        let f = fixtures();
+        for args in [
+            serde_json::json!([null]),
+            serde_json::json!([""]),
+            serde_json::json!(["latest"]),
+            serde_json::json!(["1.2.3", true]),
+        ] {
+            let error = call_dispatch(&f, "updates:install", args)
+                .await
+                .unwrap_err();
+            assert_eq!(error.parts().0, "INVALID_ARGUMENT");
+        }
+        for args in [serde_json::json!([]), serde_json::json!(["1.2.2-beta.6"])] {
+            let error = call_dispatch(&f, "updates:install", args)
+                .await
+                .unwrap_err();
+            assert_eq!(error.parts().0, "UNSUPPORTED");
+        }
     }
 
     #[tokio::test]

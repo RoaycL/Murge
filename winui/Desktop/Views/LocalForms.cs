@@ -161,7 +161,7 @@ internal static class LocalForms
         finally
         {
             ExitReminder = null;
-            Ui.Window.ResumePendingScene();
+            Ui.Window.ResumePendingActions();
         }
     }
 

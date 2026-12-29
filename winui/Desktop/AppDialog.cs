@@ -24,6 +24,15 @@ internal sealed partial class AppDialog : Grid
     internal Func<bool>? CanCancel { get; set; }
     internal Func<Task<bool>>? Apply { get; set; }
     internal string CloseButtonText { set => cancel.Content = value; }
+    internal string TitleText
+    {
+        set
+        {
+            heading.Text = value;
+            AutomationProperties.SetName(Panel, value);
+            ToolTipService.SetToolTip(heading, heading.IsTextTrimmed ? value : null);
+        }
+    }
 
     internal AppDialog(string title, FrameworkElement content, string action, double width)
     {
@@ -39,7 +48,7 @@ internal sealed partial class AppDialog : Grid
         heading.MaxLines = 2;
         heading.TextTrimming = TextTrimming.CharacterEllipsis;
         heading.IsTextTrimmedChanged += (_, _) =>
-            ToolTipService.SetToolTip(heading, heading.IsTextTrimmed ? title : null);
+            ToolTipService.SetToolTip(heading, heading.IsTextTrimmed ? heading.Text : null);
         close = Views.Dashboard.Quiet(L("关闭"), Cancel, "\uE711");
         close.Width = close.Height = 28;
         close.MinWidth = close.MinHeight = 0;
@@ -162,7 +171,7 @@ internal sealed partial class AppDialog : Grid
         finally
         {
             owner.Children.Remove(this);
-            Ui.Window.ResumePendingScene();
+            Ui.Window.ResumePendingActions();
             if (origin is { IsLoaded: true, IsEnabled: true }) origin.Focus(FocusState.Programmatic);
         }
     }

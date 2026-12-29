@@ -196,6 +196,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             SyncPresentation();
             Navigate(_items.ContainsKey("activity") ? "activity" : _items.Keys.First());
             StartActions();
+            StartUpdateNotifications();
         }
         catch (Exception error)
         {
@@ -275,6 +276,12 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     {
         if (message == "restart") SingleInstance.Restart();
         if (_closed) return;
+        if (message is "updates-changed" or "tray-update-check")
+        {
+            // Do not fall through to Reveal for background downloads.
+            if (!Smoke.Enabled) UpdateNotification(message == "tray-update-check");
+            return;
+        }
         if (message.StartsWith("tray-open:", StringComparison.Ordinal))
         {
             _ = OpenTrayAsync(message["tray-open:".Length..]);
@@ -344,7 +351,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             }
         }
         PresentationChanged?.Invoke();
-        if (visible) ResumePendingScene();
+        if (visible) ResumePendingActions();
         if (_presenting && _refreshOnReturn && _request == null) _ = RefreshAsync();
     }
 
@@ -369,7 +376,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             if (!quit && !(await Ui.Call("winui:close", HasEdits)).Bool("confirmQuit")) return;
             if (HasEdits) Reveal();
             if (LocalForms.ExitReminder is { } remind) { remind(); return; }
-            if (ActiveDialog is { } dialog) { dialog.Hide(); return; }
+            // An informational update prompt must not consume Quit from the tray.
+            if (ActiveDialog is { } dialog)
+            {
+                if (dialog == updatePopup?.Dialog && !HasEdits) await Ui.Call("winui:quit");
+                else dialog.Hide();
+                return;
+            }
             if (await MayDiscardAsync(L("退出应用将丢失本页未保存的修改。")))
                 await Ui.Call("winui:quit");
         }
@@ -476,7 +489,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         try
         {
             _page = ShowPage(id);
-            ResumePendingScene();
+            ResumePendingActions();
             if (filter != null)
             {
                 if (_page is RulesPage rules) rules.SetFilter(filter);

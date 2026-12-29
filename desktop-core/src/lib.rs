@@ -991,6 +991,10 @@ fn initialize(app: &desktop::AppHandle) {
         updates::NativeUpdaterDriver::new(app.clone(), update_channel),
     ));
     updates_service.start();
+    // Keep release notes out of the native callback. WinUI reads the latest
+    // snapshot even if several progress notifications have been coalesced.
+    updates_service.subscribe(std::sync::Arc::new(|_| winui::notify("updates-changed")));
+    app.manage(std::sync::Arc::new(updates_service.clone()));
     // "自动检查更新": a launch check plus mid-session polling, both
     // only while the preference is on (toggled live from
     // app-settings:set); no-ops when the driver is unsupported.
@@ -1005,7 +1009,6 @@ fn initialize(app: &desktop::AppHandle) {
             let _ = launch_check.poll_tick().await;
         });
     }
-    app.manage(std::sync::Arc::new(updates_service));
     // The ordered-kernel-gateway crash hook: when the supervisor
     // reports `failed` while the system proxy is owned, restore it
     // immediately (the proxy must never outlive a dead listener).

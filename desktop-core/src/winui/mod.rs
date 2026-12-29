@@ -563,6 +563,15 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
                 .snapshot(crate::usage::epoch_millis_now());
             Ok(summary)
         }
+        "winui:yaml-outline" => {
+            let [Value::String(document)] = payload.as_slice() else {
+                return Err(IpcError::invalid_argument(
+                    "winui:yaml-outline 需要完整的 YAML 文本",
+                ));
+            };
+            let (result, sections) = crate::validate::analyze(document);
+            Ok(json!({ "ok": result.ok, "issues": result.issues, "sections": sections }))
+        }
         "winui:closed" => {
             let history = app.state::<Arc<Mutex<ConnectionHistory>>>();
             let guard = history

@@ -15,11 +15,84 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::error::{code, IpcError};
+use crate::profile_service::ValidationTarget;
 
 /// The core's own `-t` budget (the service runtime uses the same 30s).
 const VALIDATE_TIMEOUT_MS: u64 = 30_000;
 /// Keep the tail of a long rejection, like the service does.
 const MAX_MESSAGE_CHARS: usize = 3500;
+
+/// The service reports a redacted, zero-based "proxy rules[4] not found".
+/// Resolve the index in the exact submitted document. Reapplying overrides
+/// here could run scripts twice or report a different rule after a change.
+pub(crate) fn explain_rule_error(
+    error: IpcError,
+    effective: &str,
+    target: &ValidationTarget,
+) -> IpcError {
+    let (code, message) = error.parts();
+    if code != code::INVALID_ARGUMENT {
+        return error;
+    }
+    let Some(index) = message.lines().find_map(|line| {
+        if !line.contains("proxy") || !line.contains("not found") {
+            return None;
+        }
+        line.split_once("rules[")?
+            .1
+            .split_once(']')?
+            .0
+            .parse::<usize>()
+            .ok()
+    }) else {
+        return error;
+    };
+    let Some(config) = crate::override_apply::parse_yaml_to_object(effective) else {
+        return error;
+    };
+    let Some(policy) = config
+        .get("rules")
+        .and_then(|rules| rules.get(index))
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::local_edits::rule_target)
+    else {
+        return error;
+    };
+    if crate::local_edits::BUILTIN_TARGETS.contains(&policy.as_str())
+        || ["proxies", "proxy-groups"].iter().any(|key| {
+            config
+                .get(*key)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|entries| entries.iter().any(|row| row["name"] == policy))
+        })
+    {
+        return error;
+    }
+    // Do not include the rule payload, provider URL or arbitrary core output.
+    let label = if !policy.is_empty()
+        && policy.len() <= 120
+        && !policy.contains(['/', '?', '#', '@', '=', '\\'])
+        && !policy.contains(char::is_control)
+    {
+        format!("「{policy}」")
+    } else {
+        String::new()
+    };
+    let (scope, hint) = match target {
+        ValidationTarget::Source => (
+            "原始配置",
+            "请修正规则目标，或在配置中添加对应的节点或策略组。",
+        ),
+        ValidationTarget::Live(_) => (
+            "合并后的配置",
+            "请检查配置、本地规则和覆写。若来自全局覆写，请将其绑定到含该策略的配置。",
+        ),
+    };
+    IpcError::invalid_argument(format!(
+        "{scope}第 {} 条规则（rules[{index}]）引用了不存在的策略{label}。{hint}",
+        index + 1
+    ))
+}
 
 /// The OS variables a console mihomo needs; never PATH, never secrets
 /// (`safeWindowsEnvironment` in the service runtime keeps the same list).
@@ -147,6 +220,29 @@ fn unique_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_diagnostics_use_final_order_without_echoing_domains_or_urls() {
+        let effective = "proxy-groups: [{name: Present}]\nrules:
+  - DOMAIN,a.invalid,DIRECT
+  - DOMAIN,b.invalid,Present
+  - DOMAIN,c.invalid,https://private.invalid/secret
+  - DOMAIN,d.invalid,REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443)),CloudCone\n";
+        let check = |n| {
+            let error = IpcError::invalid_argument(format!("stdout: proxy rules[{n}] not found"));
+            explain_rule_error(error, effective, &ValidationTarget::Live(None)).extract_message()
+        };
+        assert!(check(4).contains("第 5 条规则（rules[4]）引用了不存在的策略「CloudCone」"));
+        assert!(!check(4).contains("DST-PORT"));
+        assert!(!check(2).contains("private"));
+        for index in [0, 1, 3, 9] {
+            assert_eq!(
+                check(index),
+                format!("stdout: proxy rules[{index}] not found")
+            );
+        }
+    }
 
     fn workspace(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("murge-profile-check-{name}"));

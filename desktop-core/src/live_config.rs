@@ -35,7 +35,7 @@ use crate::enhancements;
 use crate::error::IpcError;
 use crate::override_apply;
 use crate::override_service::OverrideService;
-use crate::profile_service::ProfilesService;
+use crate::profile_service::{ProfilesService, ValidationTarget};
 
 /// `LiveConfigSection` — the controlled sections that patch individually.
 pub const LIVE_SECTIONS: [&str; 3] = ["dns", "sniffer", "geodata"];
@@ -1020,21 +1020,25 @@ fn build_tun_profile(
     }
 }
 
-/// The document the profile semantic gate hands to `mihomo -t`: the full
-/// live composition (`compose_profile_document`: overrides, local nodes /
-/// rules / groups, DNS + sniffer, Tailscale, HTTPS 解密), then the
-/// privileged TUN composition with TUN on, so the check covers the strictest
-/// shape the core will ever load for this document.
+/// Both forms of `mihomo -t` keep the managed listener and provider-path
+/// safety transformations. Only a document about to run inherits runtime
+/// layers (including overrides and TUN DNS takeover).
 pub fn build_validation_profile(
     document: &str,
-    profile_id: Option<&str>,
+    target: &ValidationTarget,
     overrides: &OverrideService,
     models: &enhancements::ModelStores,
 ) -> Result<String, IpcError> {
-    let enhanced = compose_profile_document(document, profile_id, overrides, models)?;
+    let (enhanced, tun_enabled) = match target {
+        ValidationTarget::Source => (document.to_owned(), false),
+        ValidationTarget::Live(id) => (
+            compose_profile_document(document, id.as_deref(), overrides, models)?,
+            true,
+        ),
+    };
     let core = models.runtime_core();
     let runtime = LiveConfigRuntime::from_core(&core);
-    build_tun_profile(Some(enhanced), core, &runtime, models, true)
+    build_tun_profile(Some(enhanced), core, &runtime, models, tun_enabled)
 }
 
 pub async fn resolve_external_ip(
@@ -1287,7 +1291,13 @@ mod tests {
                 .build_payload(&json!({"mode":"global","tun":{"enable":false}}))
                 .unwrap();
             assert_eq!(reload, startup);
-            let validation = build_validation_profile(document, None, &overrides, &models).unwrap();
+            let validation = build_validation_profile(
+                document,
+                &ValidationTarget::Live(None),
+                &overrides,
+                &models,
+            )
+            .unwrap();
             let expected = if enabled {
                 json!({"mode":"rule","find-process-mode":"off"})
             } else {

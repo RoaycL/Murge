@@ -103,8 +103,17 @@ internal sealed partial class SubStorePage
                 !SameService(origin, view.CoreWebView2.Source))
                 throw new InvalidOperationException($"Embedded Sub-Store did not fill the page: {loadError.Message}");
             ShowService(true);
+            if (view.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Hidden Sub-Store continued displaying its browser.");
+            // Reveal before the queued suspension runs, then exercise a longer hide.
             ShowService(false);
-            if (frame.Visibility != Visibility.Visible || frame.Child != view || service.Visibility != Visibility.Collapsed)
+            await Task.Yield();
+            ShowService(true);
+            await Task.Delay(150, timeout.Token);
+            ShowService(false);
+            if (frame.Visibility != Visibility.Visible || frame.Child != view || service.Visibility != Visibility.Collapsed ||
+                view.Visibility != Visibility.Visible || view.CoreWebView2.IsSuspended ||
+                view.CoreWebView2.DocumentTitle != "Sub-Store fixture")
                 throw new InvalidOperationException("Service details replaced the local page.");
         }
         finally

@@ -46,8 +46,17 @@ internal sealed partial class SubStorePage : NativePage
         {
             if (frame.Child is WebView2 { CoreWebView2: { } core }) ApplyTheme(core);
         };
-        Loaded += (_, _) => Ui.Window.SetHeaderAccessory(toolbar);
-        Unloaded += (_, _) => CloseLocalPage();
+        Loaded += (_, _) =>
+        {
+            Ui.Window.SetHeaderAccessory(toolbar);
+            Ui.Window.PresentationChanged += UpdateBrowser;
+            UpdateBrowser();
+        };
+        Unloaded += (_, _) =>
+        {
+            Ui.Window.PresentationChanged -= UpdateBrowser;
+            CloseLocalPage();
+        };
         Body.Spacing = 22;
     }
 
@@ -56,6 +65,38 @@ internal sealed partial class SubStorePage : NativePage
         service.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         frame.Visibility = details ? Visibility.Collapsed : Visibility.Visible;
         switchView.Content = details ? L("订阅管理") : L("本地服务");
+        UpdateBrowser();
+    }
+
+    private bool BrowserVisible => Ui.Window.IsPresenting && frame.Visibility == Visibility.Visible;
+
+    // Keep the same document and draft when switching to service details or
+    // the tray. WebView2 accepts suspension only once its controller is hidden.
+    private async void UpdateBrowser()
+    {
+        if (frame.Child is not WebView2 view) return;
+        view.Visibility = BrowserVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (view.CoreWebView2 is not { } core) return;
+        try
+        {
+            if (!BrowserVisible)
+            {
+                await Task.Yield();
+                if (frame.Child != view || BrowserVisible || core.IsSuspended) return;
+                await core.TrySuspendAsync();
+            }
+            // A rapid hide/show can complete before TrySuspendAsync returns.
+            if (frame.Child == view && BrowserVisible && core.IsSuspended) core.Resume();
+        }
+        catch (Exception error)
+        {
+            if (frame.Child != view) return;
+            // Suspension is optional. A controller that cannot resume must
+            // give the user a way back without discarding the document.
+            System.Diagnostics.Trace.WriteLine($"Sub-Store presentation: 0x{error.HResult:X8}");
+            if (BrowserVisible)
+                PageFailed($"WebView2 0x{error.HResult:X8}");
+        }
     }
 
     private void CloseLocalPage()
@@ -80,16 +121,16 @@ internal sealed partial class SubStorePage : NativePage
         Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp &&
         uri.Host == "127.0.0.1" && uri.Port == origin.Port && uri.UserInfo.Length == 0;
 
+    private void PageFailed(string reason)
+    {
+        ShowService(true);
+        switchView.Visibility = Visibility.Collapsed;
+        loadError.Message = LF($"本地页面加载失败（{reason}）。请刷新重试，或在浏览器中打开。");
+        loadError.IsOpen = true;
+    }
+
     private async Task OpenLocalPageAsync(Uri url)
     {
-        void Failed(string reason)
-        {
-            ShowService(true);
-            switchView.Visibility = Visibility.Collapsed;
-            loadError.Message = LF($"本地页面加载失败（{reason}）。请刷新重试，或在浏览器中打开。");
-            loadError.IsOpen = true;
-        }
-
         WebView2? view = null;
         try
         {
@@ -114,8 +155,9 @@ internal sealed partial class SubStorePage : NativePage
             {
                 if (frame.Child != view) return;
                 if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    Failed(e.WebErrorStatus.ToString());
-                else if (e.HttpStatusCode >= 400) Failed($"HTTP {e.HttpStatusCode}");
+                    PageFailed(e.WebErrorStatus.ToString());
+                else if (e.HttpStatusCode >= 400) PageFailed($"HTTP {e.HttpStatusCode}");
+                else if (!BrowserVisible) UpdateBrowser();
             };
             // The same style hook is used by the bundled frontend in an iframe.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
@@ -126,7 +168,7 @@ internal sealed partial class SubStorePage : NativePage
         {
             if (frame.Child != view) return;
             CloseLocalPage();
-            Failed($"WebView2 0x{error.HResult:X8}");
+            PageFailed($"WebView2 0x{error.HResult:X8}");
         }
     }
 

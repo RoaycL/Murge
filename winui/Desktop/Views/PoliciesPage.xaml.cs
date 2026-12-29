@@ -44,6 +44,16 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _groupIcon = new(GroupIcon);
         EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
+        // Native Overlay enables full-window light dismissal before its opening
+        // clip has settled. Keep the final pane footprint reserved from the first tap.
+        Drawer.Tapped += (_, e) =>
+        {
+            if (Drawer.IsPaneOpen && OutsideMemberPane(e.GetPosition(Drawer).X))
+            {
+                e.Handled = true;
+                Drawer.IsPaneOpen = false;
+            }
+        };
         MemberHeading.FontSize = Ui.Scale(23);
         GroupType.FontSize = Ui.Scale(11);
         var memberMenu = new MenuFlyout();
@@ -83,6 +93,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void Manage(object sender, RoutedEventArgs args) => Ui.Navigate((string)((MenuFlyoutItem)sender).Tag);
 
+    internal bool OutsideMemberPane(double x) => x < Drawer.ActualWidth - Drawer.OpenPaneLength;
+
     internal void OpenMembers(string name)
     {
         if (_switch != null || !_byName.ContainsKey(name)) return;
@@ -110,6 +122,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private void ShowMembers(string name)
     {
+        ++_refresh; // A poll started before navigating cannot replace the newly opened group.
         MemberSearch.Text = "";
         MemberSearch.Visibility = Visibility.Collapsed;
         _preferredGroup = name;
@@ -425,6 +438,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         if (!Drawer.IsPaneOpen || !IsLoaded || _testingGroup || _active is not { Members.Length: > 0 } group) return;
         if (single == null ? _testing.Count != 0 : _testing.Contains(single) || !group.Members.Contains(single)) return;
 
+        ++_refresh;
         // Keep URLTest/Fallback pins intact by probing individual members, never the group endpoint.
         string[] targets = single == null ? group.Members.Distinct(StringComparer.Ordinal).ToArray() : [single];
         int revision = single == null ? ++_probe : _probe, next = 0, completed = 0;
@@ -505,7 +519,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     public async Task RefreshAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_switch is not null || _changingMode) return;
+        if (_switch is not null || _changingMode || _testingGroup || _testing.Count != 0) return;
         var request = ++_refresh;
         var groups = await Core.PoliciesAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -583,7 +597,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
-            if (!sameGroup && Drawer.IsPaneOpen && !navigate) Drawer.IsPaneOpen = false;
+            if (Drawer.IsPaneOpen && !navigate && group?.Name != _preferredGroup) Drawer.IsPaneOpen = false;
             GroupHeading.Text = query.Length == 0 ? L("策略组") : LF($"策略组  {groups.Length}");
             ShowGroups(groups);
             EmptyGroups.Text = _groups.Length == 0 ? L("暂无策略组") : L("无匹配的策略组");

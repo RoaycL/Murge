@@ -1,9 +1,10 @@
-//! Config validation — Rust port of `src/main/profiles/config-validator.ts`
-//! (the deterministic structural pass) and `profile-diagnostics.ts`
-//! (non-blocking compatibility warnings).
-//!
-//! This pass checks document structure and emits warnings without running
-//! the kernel. It preserves the original Electron diagnostic messages.
+//! Profile syntax and editor navigation use the same marked YAML events.
+//! Count immediate children without copying node bodies or expanding aliases.
+//! Only explicit validation and saving go on to the kernel semantic check.
+
+use std::collections::{HashMap, HashSet};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::TScalarStyle;
 
 use crate::error::IpcError;
 
@@ -22,99 +23,6 @@ pub struct ValidationResult {
     pub issues: Vec<ValidationIssue>,
 }
 
-impl ValidationResult {
-    fn from_issues(issues: Vec<ValidationIssue>) -> Self {
-        ValidationResult {
-            ok: issues.is_empty(),
-            issues,
-        }
-    }
-}
-
-/// The structural validator (`FakeConfigValidator` mirror). It intentionally
-/// does NOT fully parse YAML; it rejects the malformation classes that are
-/// cheap and unambiguous to detect and leaves full semantics to `mihomo -t`.
-pub struct StructuralValidator {
-    require_proxy_sections: bool,
-}
-
-impl StructuralValidator {
-    pub fn new() -> Self {
-        StructuralValidator {
-            require_proxy_sections: false,
-        }
-    }
-
-    pub fn validate(&self, document: &str) -> ValidationResult {
-        let mut issues: Vec<ValidationIssue> = Vec::new();
-
-        if document.trim().is_empty() {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: "配置文档为空".into(),
-                line: Some(1),
-            });
-            return ValidationResult::from_issues(issues);
-        }
-
-        // The runtime kernel config parses with `uniqueKeys: true`, so a
-        // document with a duplicated top-level key can pass import validation
-        // yet still fail to start. Gate the same duplicate-key failure here.
-        for (key, line) in find_duplicate_top_level_keys(document) {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: format!("重复的顶层键：{key}"),
-                line: Some(line),
-            });
-        }
-
-        if let Some(line) = find_tab_indent(document) {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: "YAML 不允许使用制表符缩进".into(),
-                line: Some(line + 1),
-            });
-        }
-
-        if let Some(flow) = find_unbalanced_flow(document) {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: "存在未闭合的方括号或花括号".into(),
-                line: Some(flow),
-            });
-        }
-
-        let top_level = find_top_level_keys(document);
-        if top_level.is_empty() {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: "文档缺少顶层键".into(),
-                line: None,
-            });
-        }
-
-        if self.require_proxy_sections
-            && !top_level
-                .iter()
-                .any(|key| key == "proxies" || key == "proxy-groups")
-        {
-            issues.push(ValidationIssue {
-                severity: "error",
-                message: "文档缺少 proxies 或 proxy-groups 段".into(),
-                line: None,
-            });
-        }
-
-        ValidationResult::from_issues(issues)
-    }
-}
-
-impl Default for StructuralValidator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 const OBSOLETE_TOP_LEVEL_KEYS: [(&str, &str); 2] = [
     (
         "global-client-fingerprint",
@@ -126,137 +34,177 @@ const OBSOLETE_TOP_LEVEL_KEYS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Non-blocking compatibility diagnostics. Warnings never mutate or reject a
-/// profile.
-pub fn profile_compatibility_diagnostics(document: &str) -> Vec<ValidationIssue> {
-    let Ok(parsed) = yaml_rust2::YamlLoader::load_from_str(document) else {
-        return Vec::new();
-    };
-    let Some(doc) = parsed.into_iter().next() else {
-        return Vec::new();
-    };
-    let yaml_rust2::Yaml::Hash(mapping) = doc else {
-        return Vec::new();
-    };
-    let mut issues: Vec<ValidationIssue> = Vec::new();
-    for (key, _) in mapping.iter() {
-        let yaml_rust2::Yaml::String(key) = key else {
-            continue;
+#[derive(serde::Serialize)]
+pub(crate) struct Section {
+    key: String,
+    line: usize,
+    count: Option<usize>,
+}
+
+#[derive(Default)]
+struct Collection {
+    anchor: usize,
+    children: usize,
+    keys: Option<HashSet<String>>,
+}
+
+fn error(line: usize, message: impl Into<String>) -> ValidationIssue {
+    ValidationIssue {
+        severity: "error",
+        message: message.into(),
+        line: Some(line),
+    }
+}
+
+/// The editor needs partial results when the user is halfway through a mapping.
+/// Do not send scalar values (possibly credentials) back as section captions.
+pub(crate) fn analyze(document: &str) -> (ValidationResult, Vec<Section>) {
+    let source = document.strip_prefix('\u{feff}').unwrap_or(document);
+    let mut sections: Vec<Section> = Vec::new();
+    let mut issues = Vec::new();
+    let mut stack: Vec<Collection> = Vec::new();
+    let mut counts = HashMap::new();
+    let mut parser = Parser::new_from_str(source);
+    let mut finished = false;
+    loop {
+        let (event, mark) = match parser.next_token() {
+            Ok(pair) => pair,
+            Err(e) => {
+                let message = if e.info().contains("tab") {
+                    "YAML 不允许使用制表符缩进".into()
+                } else if e.info().starts_with("while parsing a flow") {
+                    "存在未闭合的方括号或花括号".into()
+                } else {
+                    format!(
+                        "YAML 语法错误（第 {} 列）：{}",
+                        e.marker().col() + 1,
+                        e.info()
+                    )
+                };
+                issues.push(error(e.marker().line(), message));
+                break;
+            }
         };
-        // yaml-rust2 does not expose source ranges; the line is attributed when
-        // a scan finds the key at column 0 (same warning, line optional per the
-        // shared contract).
-        let line = find_top_level_key_line(document, key);
+        match event {
+            Event::StreamEnd => break,
+            Event::DocumentEnd => finished = true,
+            Event::DocumentStart if finished => {
+                // Mihomo and yaml_value only read the first document.
+                issues.push(ValidationIssue {
+                    severity: "warning",
+                    message: "配置包含多个 YAML 文档，内核只读取第一份。".into(),
+                    line: Some(mark.line()),
+                });
+                break;
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                let Some(collection) = stack.pop() else { break };
+                let count = if collection.keys.is_some() {
+                    collection.children / 2
+                } else {
+                    collection.children
+                };
+                if collection.anchor != 0 {
+                    counts.insert(collection.anchor, count);
+                }
+                if stack.len() == 1 {
+                    if let Some(section) = sections.last_mut() {
+                        section.count = Some(count);
+                    }
+                }
+            }
+            Event::Scalar(..)
+            | Event::Alias(..)
+            | Event::MappingStart(..)
+            | Event::SequenceStart(..) => {
+                let top = stack.len() == 1;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children += 1;
+                    if let Some(keys) = &mut parent.keys {
+                        if parent.children % 2 == 1 {
+                            let Event::Scalar(ref key, style, _, ref tag) = event else {
+                                issues.push(error(mark.line(), "配置中的键必须是标量"));
+                                break;
+                            };
+                            let merge =
+                                key == "<<" && style == TScalarStyle::Plain && tag.is_none();
+                            if !merge && !keys.insert(key.clone()) {
+                                let label = if top {
+                                    "重复的顶层键"
+                                } else {
+                                    "重复的键"
+                                };
+                                issues.push(error(mark.line(), format!("{label}：{key}")));
+                            }
+                            if top {
+                                sections.push(Section {
+                                    key: key.clone(),
+                                    line: mark.line(),
+                                    count: None,
+                                });
+                            }
+                        } else if top {
+                            if let (Some(section), Event::Alias(id)) = (sections.last_mut(), &event)
+                            {
+                                section.count = counts.get(id).copied();
+                            }
+                        }
+                    }
+                }
+                if let Event::MappingStart(anchor, _) | Event::SequenceStart(anchor, _) = event {
+                    stack.push(Collection {
+                        anchor,
+                        keys: matches!(event, Event::MappingStart(..)).then(HashSet::new),
+                        children: 0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(offset) = source.find('\0') {
+        issues.push(error(
+            1 + source[..offset].matches('\n').count(),
+            "YAML 文档含有空字符，请移除后重试。",
+        ));
+    }
+    if issues.is_empty() && sections.is_empty() {
+        issues.push(error(
+            1,
+            if source.trim().is_empty() {
+                "配置文档为空"
+            } else {
+                "文档缺少顶层键"
+            },
+        ));
+    }
+    for section in &sections {
         if let Some((_, message)) = OBSOLETE_TOP_LEVEL_KEYS
             .iter()
-            .find(|(obsolete, _)| obsolete == key)
+            .find(|(name, _)| *name == section.key)
         {
             issues.push(ValidationIssue {
                 severity: "warning",
                 message: message.to_string(),
-                line,
+                line: Some(section.line),
             });
         }
     }
-    issues
+    let ok = !issues.iter().any(|issue| issue.severity == "error");
+    (ValidationResult { ok, issues }, sections)
 }
 
-/// Combine structural validation with non-blocking diagnostics. Warnings
-/// never change the structural result.
+pub fn profile_compatibility_diagnostics(document: &str) -> Vec<ValidationIssue> {
+    analyze(document)
+        .0
+        .issues
+        .into_iter()
+        .filter(|issue| issue.severity == "warning")
+        .collect()
+}
+
 pub fn validate_document(document: &str) -> Result<ValidationResult, IpcError> {
-    let structural = StructuralValidator::new().validate(document);
-    if !structural.ok {
-        return Ok(structural);
-    }
-    let mut issues = structural.issues;
-    issues.extend(profile_compatibility_diagnostics(document));
-    Ok(ValidationResult { ok: true, issues })
-}
-
-fn find_top_level_key_line(document: &str, key: &str) -> Option<usize> {
-    document
-        .split('\n')
-        .position(|line| line.starts_with(key) && line[key.len()..].trim_start().starts_with(':'))
-        .map(|i| i + 1)
-}
-
-fn find_tab_indent(document: &str) -> Option<usize> {
-    document.split('\n').position(|line| {
-        line.starts_with('\t') || regex::Regex::new(r"^\s+\t").unwrap().is_match(line)
-    })
-}
-
-fn find_top_level_keys(document: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    let pattern =
-        regex::Regex::new(r"^([A-Za-z0-9_.-]+)\s*:(\s|$)").expect("top-level regex compiles");
-    for line in document.split('\n') {
-        if line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-        let trimmed = line;
-        if let Some(captures) = pattern.captures(trimmed) {
-            keys.push(
-                captures
-                    .get(1)
-                    .map(|m| m.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            );
-        }
-    }
-    keys
-}
-
-fn find_unbalanced_flow(document: &str) -> Option<usize> {
-    let mut square: i64 = 0;
-    let mut curly: i64 = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    for (i, line) in document.split('\n').enumerate() {
-        for ch in line.chars() {
-            match ch {
-                '\'' if !in_double => in_single = !in_single,
-                '"' if !in_single => in_double = !in_double,
-                '[' if !in_single && !in_double => square += 1,
-                ']' if !in_single && !in_double => square -= 1,
-                '{' if !in_single && !in_double => curly += 1,
-                '}' if !in_single && !in_double => curly -= 1,
-                _ => {}
-            }
-            if square < 0 || curly < 0 {
-                return Some(i + 1);
-            }
-        }
-    }
-    if square != 0 || curly != 0 {
-        return Some(document.split('\n').count());
-    }
-    None
-}
-
-/// Detect duplicated top-level mapping keys. yaml-rust2 rejects duplicate keys
-/// outright (load error), so the detection is a lexical scan of top-level
-/// mapping lines — the same shape the kernel config gate rejects.
-fn find_duplicate_top_level_keys(document: &str) -> Vec<(String, usize)> {
-    let mut duplicates: Vec<(String, usize)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let pattern = regex::Regex::new(r"^([A-Za-z0-9_.-]+)\s*:(\s|$)").expect("key regex compiles");
-    for (index, line) in document.split('\n').enumerate() {
-        if line.starts_with('#') || line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-        if let Some(captures) = pattern.captures(line) {
-            let key = captures.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !seen.insert(key.to_string()) {
-                duplicates.push((key.to_string(), index + 1));
-            }
-        }
-    }
-    duplicates
+    Ok(analyze(document).0)
 }
 
 /// Format a failed validation as the user-facing error the TS service throws
@@ -279,6 +227,52 @@ pub fn throw_if_invalid(result: &ValidationResult) -> Result<(), IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_follows_yaml_nodes_including_flow_alias_and_block_text() {
+        let doc = "\u{feff}# comment [\r\n\"节点\": &items [{name: a}, {name: b}]\r\nproxies: *items\r\n'proxy-groups':\r\n  - name: main\r\n    proxies: [a, b]\r\ndns: {enable: true, hosts: {a: b}}\r\nnotes: |\r\n  rules: [\r\nrules: []\r\n";
+        let (result, sections) = analyze(doc);
+        assert!(result.ok, "{:?}", result.issues);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|s| (s.key.as_str(), s.line, s.count))
+                .collect::<Vec<_>>(),
+            [
+                ("节点", 2, Some(2)),
+                ("proxies", 3, Some(2)),
+                ("proxy-groups", 4, Some(1)),
+                ("dns", 7, Some(2)),
+                ("notes", 8, None),
+                ("rules", 10, Some(0))
+            ]
+        );
+        let (result, sections) = analyze(r#"{"proxies": [], "rules": ["MATCH,DIRECT"]}"#);
+        assert!(result.ok);
+        assert_eq!(sections[1].count, Some(1));
+    }
+
+    #[test]
+    fn invalid_nested_key_points_at_the_second_occurrence() {
+        let (result, sections) = analyze("dns:\n  enable: true\n  'enable': false\nrules: []");
+        assert!(!result.ok);
+        assert_eq!(result.issues[0].line, Some(3));
+        assert_eq!(sections[1].line, 4);
+        assert!(!analyze("port: 1\0\nrules: []").0.ok);
+    }
+
+    #[test]
+    fn outline_counts_past_large_sections_and_warns_about_ignored_documents() {
+        let doc = format!(
+            "rules:\n{}dns: {{}}\n---\nport: 1",
+            "  - MATCH,DIRECT\n".repeat(12_000)
+        );
+        let (result, sections) = analyze(&doc);
+        assert_eq!(sections[0].count, Some(12_000));
+        assert_eq!(sections[1].line, 12_002);
+        assert_eq!(result.issues[0].line, Some(12_003));
+        assert_eq!(result.issues[0].severity, "warning");
+    }
 
     #[test]
     fn empty_document_is_rejected() {

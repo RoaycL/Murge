@@ -297,19 +297,16 @@ internal sealed partial class TrayPanel : Grid
         string id = item.Str("id"), kind = item.Str("kind"), label = item.Str("label");
         bool plain = path.Count > 0, enabled = item.Bool("enabled"), on = item.Bool("checked");
         bool module = id.StartsWith("module:", StringComparison.Ordinal);
-        bool toggle = kind == "checkbox" && (id is "tun" or "system-proxy" || module);
+        bool toggle = kind == "checkbox";
         bool warning = id == "force-quit";
         var button = Command(id, label, enabled);
         var layout = new Grid { ColumnSpacing = plain ? 6 : 9 };
-        button.Padding = new Thickness(plain ? 6 : 10, 0, 10, 0);
+        button.Padding = new Thickness(10, 0, 10, 0);
         button.Content = layout;
-        var mark = !toggle && on && kind is "radio" or "checkbox"
-            ? new FontIcon { Glyph = "\uE73E", FontSize = 14 } : null;
         var leading = plain ? null : Glyph(id);
         if (leading != null) Add(layout, leading);
-        if (plain && !toggle) Add(layout, new Border { Width = 16, Child = mark });
         var (text, detail) = Split(label);
-        var caption = Text(text, ink);
+        var caption = Text(text, ink, bold: on && kind == "radio");
         Add(layout, caption, true);
         var suffix = detail.Length > 0 ? Text(detail, muted, 12) : null;
         if (suffix != null)
@@ -317,7 +314,7 @@ internal sealed partial class TrayPanel : Grid
             suffix.MaxWidth = 125;
             Add(layout, suffix);
         }
-        IconElement? trailing = kind == "submenu" ? AppIcons.Create("ChevronRight", 14) : !plain ? mark : null;
+        var trailing = kind == "submenu" ? AppIcons.Create("ChevronRight", 14) : null;
         if (trailing != null) Add(layout, trailing);
         Border? rail = null;
         if (toggle)
@@ -344,7 +341,6 @@ internal sealed partial class TrayPanel : Grid
             if (suffix != null) suffix.Foreground = subdued;
             if (leading != null) leading.Foreground = warning ? caption.Foreground : subdued;
             if (trailing != null) trailing.Foreground = subdued;
-            if (plain && mark != null) mark.Foreground = !enabled ? faint : active ? selected : highlight;
             if (rail?.Child is not Border knob) return;
             knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             rail.Background = on ? plain || contrast ? highlight : Paint(id == "tun" ? 0x0A84FFu : 0x34C759u)

@@ -198,7 +198,7 @@ impl StreamShared {
                 Ok(sample)
             }
             StreamKind::Connections => parse_mihomo_connections(parsed),
-            StreamKind::Logs => parse_mihomo_log(&parsed),
+            StreamKind::Logs => parse_mihomo_log(parsed),
         }
     }
 
@@ -320,7 +320,10 @@ async fn next_sample(
         .map_err(|_| format!("no snapshot for {} ms", deadline.as_millis()))?
 }
 
-async fn run_stream(shared: Arc<StreamShared>) {
+async fn run_stream(
+    shared: Arc<StreamShared>,
+    writer: Option<Arc<crate::file_log::FileLogService>>,
+) {
     loop {
         if shared.closed.load(Ordering::SeqCst) {
             return;
@@ -340,7 +343,12 @@ async fn run_stream(shared: Arc<StreamShared>) {
                         return;
                     }
                     match next_sample(&mut source, &shared, Duration::from_secs(15)).await {
-                        Ok(sample) => shared.publish(sample),
+                        Ok(sample) => {
+                            if let Some(file) = &writer {
+                                file.write_stream(&sample).await;
+                            }
+                            shared.publish(sample);
+                        }
                         Err(message) => {
                             shared.report_connection_error(&message);
                             shared.finish_drop(opened_at);
@@ -392,15 +400,20 @@ pub struct MihomoStreams {
     hubs: [EventHub; 3],
     pub errors: EventHub,
     logs: Arc<MihomoLogBuffer>,
+    writer: Option<Arc<crate::file_log::FileLogService>>,
 }
 
 impl MihomoStreams {
-    pub fn new(logs: Arc<MihomoLogBuffer>) -> Self {
+    pub fn new(
+        logs: Arc<MihomoLogBuffer>,
+        writer: Option<Arc<crate::file_log::FileLogService>>,
+    ) -> Self {
         Self {
             active: Mutex::new(None),
             hubs: Default::default(),
             errors: EventHub::new(),
             logs,
+            writer,
         }
     }
 
@@ -430,7 +443,12 @@ impl MihomoStreams {
                 attempt: AtomicI64::new(0),
                 parse_failures: AtomicI64::new(0),
             });
-            let task = spawn_task(run_stream(shared.clone()));
+            let writer = if kind == StreamKind::Logs {
+                self.writer.clone()
+            } else {
+                None
+            };
+            let task = spawn_task(run_stream(shared.clone(), writer));
             (shared, task)
         });
         *current = Some(RunningStreams {
@@ -450,13 +468,6 @@ impl MihomoStreams {
 
 fn stream_url(port: i64, kind: StreamKind) -> String {
     format!("ws://127.0.0.1:{port}/{}", kind.source())
-}
-
-pub fn record_logs(streams: &MihomoStreams, file_logs: Arc<crate::file_log::FileLogService>) {
-    streams.subscribe(
-        StreamKind::Logs,
-        Arc::new(move |value| file_logs.write_core(value)),
-    );
 }
 
 #[cfg(test)]
@@ -628,7 +639,7 @@ mod tests {
         });
 
         let logs = Arc::new(MihomoLogBuffer::new());
-        let streams = MihomoStreams::new(logs.clone());
+        let streams = MihomoStreams::new(logs.clone(), None);
         let (traffic_events, traffic_listener) = collector();
         let (log_events, log_listener) = collector();
         let (errors, error_listener) = collector();
@@ -729,7 +740,7 @@ mod tests {
         });
 
         let logs = Arc::new(MihomoLogBuffer::new());
-        let streams = MihomoStreams::new(logs);
+        let streams = MihomoStreams::new(logs, None);
         let (errors, error_listener) = collector();
         streams.errors.subscribe(error_listener);
         streams.ensure(&ControllerEndpoint {
@@ -792,7 +803,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_rebind_and_close_leave_exactly_one_live_generation() {
-        let streams = MihomoStreams::new(Arc::new(MihomoLogBuffer::new()));
+        let streams = MihomoStreams::new(Arc::new(MihomoLogBuffer::new()), None);
         let endpoint = ControllerEndpoint {
             port: 1,
             secret: String::new(),
@@ -832,7 +843,7 @@ mod tests {
         drop(probe);
 
         let logs = Arc::new(MihomoLogBuffer::new());
-        let streams = MihomoStreams::new(logs);
+        let streams = MihomoStreams::new(logs, None);
         streams.ensure(&ControllerEndpoint {
             port: port as i64,
             secret: String::new(),

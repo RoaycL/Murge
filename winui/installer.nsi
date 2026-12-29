@@ -6,6 +6,10 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 !include "${PAYLOAD}"
+!ifdef SIGNING_THUMBPRINT
+  ; Sign the finished uninstaller before NSIS embeds it in the installer.
+  !uninstfinalize 'signtool.exe sign /fd SHA256 /sha1 ${SIGNING_THUMBPRINT} "%1"' = 0
+!endif
 !define MANUPRODUCTKEY "Software\${PUBLISHER}\${PRODUCTNAME}"
 !define UNINSTALLKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define NOTIFICATIONKEY "Software\Classes\AppUserModelId\${BUNDLEID}"

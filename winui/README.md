@@ -22,7 +22,7 @@
 目标系统为 Windows 10 版本 2004（19041）及以上或 Windows 11。请在 Windows 上安装以下工具。
 
 - PowerShell 7.4+、Node.js 22.12 或更高版本、Go 1.25、.NET 10 SDK。
-- Rust stable、对应的 Windows MSVC 目标、Visual Studio C++ 桌面构建工具和 Windows SDK。交叉构建 ARM64 还需要 ARM64 C++ 工具。
+- Rust stable、对应的 Windows MSVC 目标、Visual Studio C++ 桌面构建工具和 Windows SDK（含 x64 SignTool）。交叉构建 ARM64 还需要 ARM64 C++ 工具。
 - 独立安装 NSIS 3。打包脚本默认使用 `%ProgramFiles(x86)%\NSIS\makensis.exe`。若安装在其他位置，将 `$env:MAKENSIS` 设为 `makensis.exe` 的完整路径。
 
 ## 编译和打包
@@ -46,7 +46,9 @@ rustup target add aarch64-pc-windows-msvc
 node winui/package.mjs arm64
 ```
 
-`build.ps1` 默认执行 Release 构建，先编译 Rust 库，再将 WinUI 程序、运行库和资源索引发布到 `out/winui/<架构>`。重建会替换该目录。`package.mjs` 校验并补齐内核、服务、默认配置、地理数据库和托盘资源，调用 `winui/installer.nsi` 及 `desktop-core/nsis/hooks.nsh`，生成 `out/winui-setup/<架构>` 下的安装器和 `.sha256`。编译与打包都不会自行安装系统服务。
+`build.ps1` 默认执行 Release 构建，先编译 Rust 库，再将 WinUI 程序、运行库和资源索引发布到 `out/winui/<架构>`。重建会替换该目录。`package.mjs` 校验并补齐内核、服务、默认配置、地理数据库和托盘资源，调用 `winui/installer.nsi` 及 `desktop-core/nsis/hooks.nsh`，生成 `out/winui-setup/<架构>` 下的安装器、`.cer` 公共证书和 `.sha256`。编译与打包都不会自行安装系统服务。
+
+上述 Windows 命令使用临时开发证书进行 Authenticode 签名。签名期间证书只放在当前用户的个人证书库，结束后移除。只有[发布流程](../docs/RELEASES.md)使用 `--release` 和固定发布证书。非 Windows 环境的 NSIS 打包仅用于检查安装脚本，产物无 Windows 签名。
 
 导航图标使用 `Desktop/Assets/Icons` 中的单色 PNG 蒙版，原生 `BitmapIcon` 根据主题着色。更新 Lucide 图形或 Sub-Store 标志时请保留相应许可和来源说明。
 

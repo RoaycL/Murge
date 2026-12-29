@@ -6,7 +6,14 @@ import process from 'node:process'
 import { bundleResources, checkMachine, root, RUST_TARGETS } from '../scripts/windows-resources.mjs'
 
 const arch = process.argv[2]
-if (!Object.hasOwn(RUST_TARGETS, arch)) throw new Error('Usage: node winui/package.mjs x64|arm64')
+const release = process.argv[3] === '--release'
+if (!Object.hasOwn(RUST_TARGETS, arch) || process.argv.length !== (release ? 4 : 3)) {
+  throw new Error('Usage: node winui/package.mjs x64|arm64 [--release]')
+}
+if (release && process.platform !== 'win32') throw new Error('Release signing requires Windows and the Windows SDK')
+if (release && (!process.env.MURGE_WINDOWS_PFX || !process.env.MURGE_WINDOWS_PASSWORD)) {
+  throw new Error('Release signing requires MURGE_WINDOWS_PFX and MURGE_WINDOWS_PASSWORD')
+}
 const brand = JSON.parse(readFileSync(join(root, 'brand.config.json'), 'utf8'))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const cargoVersion = readFileSync(join(root, 'desktop-core/Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m)?.[1]
@@ -56,6 +63,7 @@ for (const relative of readdirSync(publish, { recursive: true }).sort()) {
     dirs.push(path)
     continue
   }
+  if (/\.(pfx|p12|key)$/i.test(path)) throw new Error('Private key file in installer payload: ' + path)
   const dir = path.slice(0, path.lastIndexOf('\\') + 1)
   if (dir !== lastDir) {
     header.push('SetOutPath "$INSTDIR' + (dir ? '\\' + escapePath(dir.slice(0, -1)) : '') + '"')
@@ -75,11 +83,21 @@ try {
   mkdirSync(output, { recursive: true })
   const compiler = process.env.MAKENSIS || (process.platform === 'win32'
     ? join(process.env['ProgramFiles(x86)'], 'NSIS/makensis.exe') : 'makensis')
-  const flag = process.platform === 'win32' ? '/' : '-'
-  execFileSync(compiler, [flag + 'V2', flag + 'DPAYLOAD=' + manifest, join(root, 'winui/installer.nsi')], { stdio: 'inherit' })
+  if (process.platform === 'win32') {
+    execFileSync('pwsh', [
+      '-NoProfile', '-NonInteractive', '-File', join(root, 'winui/sign-package.ps1'),
+      '-Payload', publish, '-Compiler', compiler, '-Manifest', manifest, '-Setup', file,
+      ...(release ? ['-Release'] : [])
+    ], { stdio: 'inherit' })
+  } else {
+    execFileSync(compiler, ['-V2', '-DPAYLOAD=' + manifest, join(root, 'winui/installer.nsi')], { stdio: 'inherit' })
+  }
   const digest = createHash('sha256').update(readFileSync(file)).digest('hex')
   writeFileSync(file + '.sha256', digest + '  ' + name + '\n')
   console.log('Built WinUI installer: ' + file + ' sha256=' + digest)
+} catch (error) {
+  rmSync(output, { recursive: true, force: true })
+  throw error
 } finally {
   rmSync(staging, { recursive: true, force: true })
 }

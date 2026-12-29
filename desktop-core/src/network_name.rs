@@ -57,6 +57,8 @@ pub struct AdapterInfo {
     /// the network identity: a new Wi-Fi on the same adapter usually brings a
     /// new gateway even when the SSID cannot be read.
     pub gateway: String,
+    /// The default router's address from the local neighbor table, wired only.
+    pub router: Option<[u8; 6]>,
 }
 
 fn is_virtual(adapter: &AdapterInfo) -> bool {
@@ -68,11 +70,15 @@ fn is_virtual(adapter: &AdapterInfo) -> bool {
         || adapter.description.to_lowercase().contains("wintun")
 }
 
+fn connected(adapter: &AdapterInfo) -> bool {
+    adapter.is_up && adapter.has_gateway && !is_virtual(adapter)
+}
+
 /// The adapter that carries the default route for real traffic.
 pub fn pick_primary(adapters: &[AdapterInfo]) -> Option<&AdapterInfo> {
     adapters
         .iter()
-        .filter(|adapter| adapter.is_up && adapter.has_gateway && !is_virtual(adapter))
+        .filter(|adapter| connected(adapter))
         .min_by_key(|adapter| adapter.metric)
 }
 
@@ -87,12 +93,14 @@ pub fn classify(adapter: &AdapterInfo) -> NetworkKind {
 
 /// Detect the primary network now.
 pub fn detect() -> NetworkKind {
-    let adapters = platform::adapters();
+    let adapters = platform::adapters(false);
     let Some(primary) = pick_primary(&adapters) else {
         return NetworkKind::Offline;
     };
     match classify(primary) {
-        NetworkKind::WiFi(_) => NetworkKind::WiFi(platform::wifi_ssid(&primary.adapter_id)),
+        NetworkKind::WiFi(_) => {
+            NetworkKind::WiFi(platform::wifi(&primary.adapter_id).map(|(name, _)| name))
+        }
         other => other,
     }
 }
@@ -109,24 +117,46 @@ pub struct NetworkSnapshot {
     pub identity: String,
     pub wifi: bool,
     pub ssid: Option<String>,
+    pub scene: Option<SceneIdentity>,
+}
+
+/// A legacy key can only prompt. An unattended switch also requires
+/// the same access point (wireless) or first-hop router (wired).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneIdentity {
+    pub key: String,
+    pub binding: Option<String>,
+}
+
+impl SceneIdentity {
+    fn new(
+        identity: &str,
+        wifi: bool,
+        ssid: Option<&str>,
+        address: Option<[u8; 6]>,
+    ) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(identity.as_bytes());
+        hash.update([0, u8::from(wifi)]);
+        if wifi {
+            hash.update(ssid.filter(|s| !s.trim().is_empty())?.as_bytes());
+        }
+        let key = format!("{:x}", hash.finalize());
+        let binding = address
+            .filter(|mac| mac[0] & 1 == 0 && *mac != [0; 6])
+            .map(|mac| {
+                let mut hash = Sha256::new();
+                hash.update(b"scene-v2");
+                hash.update(key.as_bytes());
+                hash.update(mac);
+                format!("{:x}", hash.finalize())
+            });
+        Some(Self { key, binding })
+    }
 }
 
 impl NetworkSnapshot {
-    /// Opaque local lookup key only. This is not proof of network identity.
-    pub fn scene_key(&self) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        let ssid = if self.wifi {
-            self.ssid.as_deref().filter(|s| !s.trim().is_empty())?
-        } else {
-            ""
-        };
-        let mut hash = Sha256::new();
-        hash.update(self.identity.as_bytes());
-        hash.update([0, u8::from(self.wifi)]);
-        hash.update(ssid.as_bytes());
-        Some(format!("{:x}", hash.finalize()))
-    }
-
     /// Same network? An SSID that could be read once and not the next time
     /// (WLAN query hiccup) is not a change.
     pub fn same_network(&self, other: &NetworkSnapshot) -> bool {
@@ -138,26 +168,52 @@ impl NetworkSnapshot {
     }
 }
 
-pub fn snapshot_of(
+fn snapshot_of(
     adapters: &[AdapterInfo],
-    ssid: impl FnOnce(&str) -> Option<String>,
+    read_wifi: impl FnOnce(&str) -> Option<(String, [u8; 6])>,
 ) -> Option<NetworkSnapshot> {
     let primary = pick_primary(adapters)?;
     let wifi = primary.if_type == IF_TYPE_IEEE80211;
+    let identity = format!("{}|{}", primary.adapter_id, primary.gateway);
+    let (ssid, address) = if wifi {
+        read_wifi(&primary.adapter_id).unzip()
+    } else {
+        (None, primary.router)
+    };
+    // A tied route, missing gateway or unknown adapter cannot identify a scene.
+    // Keep reporting the underlying connectivity to the independent watchdog.
+    let ambiguous = adapters
+        .iter()
+        .filter(|a| a.metric == primary.metric && connected(a))
+        .nth(1)
+        .is_some();
+    let scene = if ambiguous || primary.adapter_id.is_empty() || primary.gateway.is_empty() {
+        None
+    } else {
+        SceneIdentity::new(&identity, wifi, ssid.as_deref(), address)
+    };
     Some(NetworkSnapshot {
-        identity: format!("{}|{}", primary.adapter_id, primary.gateway),
+        identity,
         wifi,
-        ssid: if wifi {
-            ssid(&primary.adapter_id)
-        } else {
-            None
-        },
+        ssid,
+        scene,
     })
 }
 
 /// The primary network now; `None` when offline.
 pub fn snapshot() -> Option<NetworkSnapshot> {
-    snapshot_of(&platform::adapters(), platform::wifi_ssid)
+    snapshot_of(&platform::adapters(true), platform::wifi)
+}
+
+/// A missing network identifier can also mean an unreadable SSID or tied
+/// routes. Only a confirmed outage resets a scene's manual override.
+pub async fn current_scene() -> Result<(Option<SceneIdentity>, bool), crate::error::IpcError> {
+    tokio::task::spawn_blocking(|| match snapshot() {
+        Some(snapshot) => (snapshot.scene, false),
+        None => (None, !crate::network_detector::system_is_connected()),
+    })
+    .await
+    .map_err(|_| crate::error::IpcError::internal("无法读取当前网络"))
 }
 
 /// Whether an up adapter with this name exists (the TUN device check after a
@@ -167,7 +223,7 @@ pub fn adapter_present(name: &str) -> bool {
     if wanted.is_empty() {
         return true;
     }
-    platform::adapters().iter().any(|adapter| {
+    platform::adapters(false).iter().any(|adapter| {
         adapter.friendly_name.to_lowercase() == wanted
             || adapter.description.to_lowercase() == wanted
     })
@@ -178,9 +234,9 @@ mod platform {
     use super::AdapterInfo;
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{
-        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+        GetAdaptersAddresses, GetIpNetEntry2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
         GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
-        IP_ADAPTER_GATEWAY_ADDRESS_LH,
+        IP_ADAPTER_GATEWAY_ADDRESS_LH, MIB_IPNET_ROW2,
     };
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::NetworkManagement::WiFi::{
@@ -189,10 +245,11 @@ mod platform {
         WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
     };
     use windows::Win32::Networking::WinSock::{
-        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+        NlnsPermanent, NlnsReachable, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+        SOCKADDR_INET,
     };
 
-    pub fn adapters() -> Vec<AdapterInfo> {
+    pub fn adapters(read_router: bool) -> Vec<AdapterInfo> {
         let flags = GAA_FLAG_INCLUDE_GATEWAYS
             | GAA_FLAG_SKIP_ANYCAST
             | GAA_FLAG_SKIP_MULTICAST
@@ -230,6 +287,14 @@ mod platform {
             let adapter_id = unsafe { adapter.AdapterName.to_string() }.unwrap_or_default();
             let gateway = unsafe { gateway_text(adapter.FirstGatewayAddress) };
             out.push(AdapterInfo {
+                router: if read_router
+                    && adapter.IfType == super::IF_TYPE_ETHERNET_CSMACD
+                    && adapter.OperStatus == IfOperStatusUp
+                {
+                    unsafe { router_address(adapter) }
+                } else {
+                    None
+                },
                 if_type: adapter.IfType,
                 friendly_name,
                 description,
@@ -242,6 +307,37 @@ mod platform {
             cursor = adapter.Next;
         }
         out
+    }
+
+    /// Read the current wired router from the OS cache only. Never resolve or probe.
+    /// A stale entry after unplugging a cable must not select the previous network.
+    ///
+    /// # Safety
+    /// The adapter and its gateway pointers belong to a live adapter buffer.
+    unsafe fn router_address(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<[u8; 6]> {
+        let first = adapter.FirstGatewayAddress.as_ref()?;
+        let socket = first.Address.lpSockaddr;
+        let address = match socket.as_ref()?.sa_family {
+            AF_INET => SOCKADDR_INET {
+                Ipv4: *socket.cast::<SOCKADDR_IN>(),
+            },
+            AF_INET6 => SOCKADDR_INET {
+                Ipv6: *socket.cast::<SOCKADDR_IN6>(),
+            },
+            _ => return None,
+        };
+        let mut row = MIB_IPNET_ROW2 {
+            Address: address,
+            InterfaceLuid: adapter.Luid,
+            ..Default::default()
+        };
+        if GetIpNetEntry2(&mut row) != NO_ERROR
+            || row.PhysicalAddressLength != 6
+            || (row.State != NlnsReachable && row.State != NlnsPermanent)
+        {
+            return None;
+        }
+        row.PhysicalAddress[..6].try_into().ok()
     }
 
     /// The first gateway's address as text; empty when absent or unparsable.
@@ -275,7 +371,7 @@ mod platform {
             .to_ascii_lowercase()
     }
 
-    pub fn wifi_ssid(adapter_id: &str) -> Option<String> {
+    pub fn wifi(adapter_id: &str) -> Option<(String, [u8; 6])> {
         let wanted = adapter_id
             .trim_matches(|c| c == '{' || c == '}')
             .to_ascii_lowercase();
@@ -293,7 +389,7 @@ mod platform {
             let pick = items
                 .iter()
                 .filter(|item| item.isState == wlan_interface_state_connected)
-                .max_by_key(|item| guid_text(&item.InterfaceGuid) == wanted);
+                .find(|item| guid_text(&item.InterfaceGuid) == wanted);
             if let Some(item) = pick {
                 let mut size = 0u32;
                 let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -309,14 +405,20 @@ mod platform {
                     )
                 };
                 if rc == NO_ERROR.0 && !data.is_null() {
-                    let attributes = unsafe { &*(data as *const WLAN_CONNECTION_ATTRIBUTES) };
-                    let ssid = &attributes.wlanAssociationAttributes.dot11Ssid;
-                    let len = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
-                    let text = String::from_utf8_lossy(&ssid.ucSSID[..len])
-                        .trim()
-                        .to_string();
-                    if !text.is_empty() {
-                        result = Some(text);
+                    if size as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                        let attributes = unsafe { &*(data as *const WLAN_CONNECTION_ATTRIBUTES) };
+                        let ssid = &attributes.wlanAssociationAttributes.dot11Ssid;
+                        if let Some(text) = ssid
+                            .ucSSID
+                            .get(..ssid.uSSIDLength as usize)
+                            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                            .filter(|text| !text.trim().is_empty())
+                        {
+                            result = Some((
+                                text.to_owned(),
+                                attributes.wlanAssociationAttributes.dot11Bssid,
+                            ));
+                        }
                     }
                     unsafe { WlanFreeMemory(data) };
                 }
@@ -334,7 +436,7 @@ mod platform {
 
     /// Dev/CI hosts: a best-effort guess from interface names; the product
     /// only ships on Windows.
-    pub fn adapters() -> Vec<AdapterInfo> {
+    pub fn adapters(_: bool) -> Vec<AdapterInfo> {
         let Ok(interfaces) = if_addrs::get_if_addrs() else {
             return Vec::new();
         };
@@ -360,12 +462,13 @@ mod platform {
                     metric: 0,
                     adapter_id: name,
                     gateway: String::new(),
+                    router: None,
                 }
             })
             .collect()
     }
 
-    pub fn wifi_ssid(_adapter_id: &str) -> Option<String> {
+    pub fn wifi(_adapter_id: &str) -> Option<(String, [u8; 6])> {
         None
     }
 }
@@ -384,31 +487,76 @@ mod tests {
             metric,
             adapter_id: format!("{{{name}}}"),
             gateway: "192.168.1.1".to_string(),
+            router: None,
         }
     }
 
     #[test]
     fn snapshot_tracks_adapter_gateway_and_ssid() {
         let wifi = vec![adapter(IF_TYPE_IEEE80211, "WLAN", "Intel", 1)];
-        let home = snapshot_of(&wifi, |_| Some("Home".into())).unwrap();
+        let home = snapshot_of(&wifi, |_| Some(("Home".into(), [2; 6]))).unwrap();
         assert!(home.wifi);
         assert_eq!(home.ssid.as_deref(), Some("Home"));
-        let office = snapshot_of(&wifi, |_| Some("Office".into())).unwrap();
+        let office = snapshot_of(&wifi, |_| Some(("Office".into(), [2; 6]))).unwrap();
         assert!(!home.same_network(&office));
         // An SSID read that failed once is not a network change.
         let unreadable = snapshot_of(&wifi, |_| None).unwrap();
         assert!(home.same_network(&unreadable));
-        assert_eq!(unreadable.scene_key(), None);
-        assert_ne!(home.scene_key(), office.scene_key());
-        assert_eq!(home.scene_key().unwrap().len(), 64);
+        assert_eq!(unreadable.scene, None);
+        assert_ne!(home.scene, office.scene);
+        assert_eq!(home.scene.unwrap().key.len(), 64);
         let mut moved = wifi.clone();
         moved[0].gateway = "10.0.0.1".into();
         assert!(!unreadable.same_network(&snapshot_of(&moved, |_| None).unwrap()));
         let wired = vec![adapter(IF_TYPE_ETHERNET_CSMACD, "以太网", "Realtek", 1)];
-        let ethernet = snapshot_of(&wired, |_| Some("ignored".into())).unwrap();
+        let ethernet = snapshot_of(&wired, |_| Some(("ignored".into(), [2; 6]))).unwrap();
         assert!(!ethernet.wifi);
         assert_eq!(ethernet.ssid, None);
         assert!(snapshot_of(&[], |_| None).is_none());
+    }
+
+    #[test]
+    fn network_scene_identity_rejects_unreadable_and_ambiguous_routes() {
+        let wifi = adapter(IF_TYPE_IEEE80211, "wifi", "Intel", 5);
+        let ethernet = adapter(IF_TYPE_ETHERNET_CSMACD, "eth", "wired", 5);
+        let ap = |_: &str| Some(("guest".to_owned(), [2; 6]));
+        assert!(snapshot_of(&[wifi.clone(), ethernet.clone()], ap)
+            .unwrap()
+            .scene
+            .is_none());
+        let route = std::slice::from_ref(&wifi);
+        let first = snapshot_of(route, ap).unwrap().scene.unwrap();
+        let other = snapshot_of(route, |_| Some(("guest".to_owned(), [4; 6])))
+            .unwrap()
+            .scene
+            .unwrap();
+        assert_eq!(first.key, other.key);
+        assert_ne!(first.binding, other.binding);
+        assert_eq!(first.binding.unwrap().len(), 64);
+        for bad in [[0; 6], [255; 6]] {
+            assert!(snapshot_of(route, |_| Some(("guest".to_owned(), bad)))
+                .unwrap()
+                .scene
+                .unwrap()
+                .binding
+                .is_none());
+        }
+        let mut wired = [ethernet];
+        assert!(snapshot_of(&wired, ap)
+            .unwrap()
+            .scene
+            .unwrap()
+            .binding
+            .is_none());
+        wired[0].router = Some([6; 6]);
+        assert!(snapshot_of(&wired, ap)
+            .unwrap()
+            .scene
+            .unwrap()
+            .binding
+            .is_some());
+        wired[0].gateway.clear();
+        assert!(snapshot_of(&wired, ap).unwrap().scene.is_none());
     }
 
     #[test]

@@ -22,20 +22,24 @@ public sealed partial class MainWindow
                 bucketStart = 1_735_689_600_000L + 86_400_000L * i,
                 up = i == 0 ? 1024 : 0, down = i == 1 ? 8192 : 0, count = i == 2 ? 17 : 0,
                 profiles = i == 1 ? new Dictionary<string, int> { ["work"] = 4096 } : [],
+                policies = i == 1 ? new Dictionary<string, int> { ["Media"] = 4096 } : [],
+                devices = i == 1 ? new Dictionary<string, int> { ["E3F3184A20444189"] = 6144 } : [],
                 apps = new
                 {
-                    observedBytes = i == 1 ? 8192 : 0,
-                    entries = i == 1 ? new[] { new { name = "player.exe", up = 0, down = 8192, total = 8192 } } : []
+                    observedBytes = i == 1 ? 6144 : i == 0 ? 1024 : 0,
+                    entries = i == 1 ? new[] { new { name = "player.exe", up = 0, down = 6144, total = 6144 } } : []
                 }
             });
             return Task.FromResult(JsonSerializer.SerializeToElement(new
             {
                 buckets, totals = new { up = 1024, down = 8192, total = 9216, count = 17 },
                 profiles = new { work = 4096 }, profileNames = new { work = "Work" },
+                policies = new { Media = 4096 },
+                devices = new Dictionary<string, int> { ["E3F3184A20444189"] = 6144 },
                 apps = new
                 {
-                    observedBytes = 9216,
-                    entries = new[] { new { name = "browser.exe", up = 1024, down = 8192, total = 9216 } }
+                    observedBytes = 7168,
+                    entries = new[] { new { name = "browser.exe", up = 1024, down = 6144, total = 7168 } }
                 }
             }));
         }
@@ -46,6 +50,8 @@ public sealed partial class MainWindow
             AutomationProperties.GetAutomationId(g) == "HistoryChart" && g.ActualWidth > 0);
         string? FirstRank() => Descendants<Grid>(drawer.Pane).FirstOrDefault(g => g.Tag is "history-rank")?.Children
             .OfType<TextBlock>().Last().Text;
+        ComboBox? Picker() => Descendants<ComboBox>(drawer.Pane).FirstOrDefault(p =>
+            AutomationProperties.GetAutomationId(p) == "HistoryGroupFilter" && p.IsLoaded);
         var opening = page.OpenHistoryAsync(Read);
         try
         {
@@ -61,12 +67,37 @@ public sealed partial class MainWindow
             CheckButtonRows(drawer, "usage-history");
             if (!calls.SequenceEqual(new[] { "24h", "7d" }) || FirstRank() != "8 KB" || Chart()?.Children.Count != 7)
                 throw new InvalidOperationException("A late response replaced the selected history period or its ranking.");
+            InvokeSmokeButton(ButtonById("HistoryGroup1"));
+            await WaitForViewAsync(() => Picker()?.Items.Count == 3 && Picker()?.Items[1].ToString()!.Contains("Media") == true,
+                "Missing policy filter.");
+            Picker()!.SelectedIndex = 2; // Unknown connections, not the difference from controller totals.
+            await WaitForViewAsync(() => FirstRank() == "2 KB", "Unassigned policies included unsampled traffic.");
+            Picker()!.SelectedIndex = 1;
+            await WaitForViewAsync(() => FirstRank() == "4 KB" && Chart()?.Children[0] is Button { Content: Border { Height: 2 } },
+                "Policy filter left unrelated traffic in the chart or ranking.");
+            InvokeSmokeButton(ButtonById("HistorySlot1"));
+            await WaitForViewAsync(() => Descendants<TextBlock>(drawer.Pane).Any(t =>
+                AutomationProperties.GetAutomationId(t) == "HistoryPeriodHint" && t.Text.EndsWith("4 KB")) &&
+                !Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe"),
+                "Filtered drill-down showed a full-period value or unrelated applications.");
             await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-drawer"));
+            InvokeSmokeButton(ButtonById("HistoryGroup2"));
+            await WaitForViewAsync(() => FirstRank() == "8 KB" && Picker()?.Items.Count == 3,
+                "Switching dimensions did not reset the previous filter.");
+            Picker()!.SelectedIndex = 1;
+            await WaitForViewAsync(() => FirstRank() == "6 KB", "Device totals included unsampled traffic.");
+            Picker()!.SelectedIndex = 0;
+            await WaitForViewAsync(() => FirstRank() == "8 KB", "Clear filter lost the full-period chart.");
             InvokeSmokeButton(ButtonById("HistorySlot1"));
             await WaitForViewAsync(() => Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe") &&
                 Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "Work") &&
                 Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == L("未归因")),
                 "Period drill-down did not show its own applications and mixed profile attribution.");
+            InvokeSmokeButton(ButtonById("HistorySlotGroup2"));
+            var device = Views.GroupDetails.HistoryId("::ffff:192.168.0.1");
+            await WaitForViewAsync(() => device == "E3F3184A20444189" &&
+                Descendants<TextBlock>(drawer.Pane).Any(t => t.Text.Contains(device) && t.ActualWidth > 0),
+                "The period did not show the same history identifier as device details.");
             await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-slot-drawer"));
             InvokeSmokeButton(ButtonById("HistoryReturn"));
             await WaitForViewAsync(() => !Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe"),

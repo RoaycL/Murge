@@ -11,7 +11,7 @@ internal sealed class GroupDetails
     private readonly bool byProcess;
     private readonly TextBlock up = Metric(), down = Metric(), active = Metric(), total = Metric();
     private readonly TextBlock identity = Value(), description = Value(), inbound = Value(), peers = Value();
-    private readonly TextBlock? network;
+    private readonly TextBlock? network, historyId;
     private readonly TextBlock top = Value(), first = Value();
     private readonly StackPanel windows = new() { Spacing = 6 };
     private readonly List<TextBlock> byteValues = [];
@@ -28,6 +28,7 @@ internal sealed class GroupDetails
             Field(byProcess ? L("进程名称") : L("IP 地址"), identity),
             Field(byProcess ? L("路径") : L("类型"), description));
         if (byProcess) fields.Children.Add(Field(L("网络"), network = Value()));
+        else fields.Children.Add(Field(L("流量历史标识"), historyId = Value()));
         fields.Children.Add(Field(L("入站"), inbound));
         fields.Children.Add(Field(byProcess ? L("来源地址") : L("进程"), peers));
         fields.Children.Add(Field(L("最高流量主机名"), top));
@@ -86,12 +87,25 @@ internal sealed class GroupDetails
         .Where(n => n.Length > 0).GroupBy(n => n).OrderByDescending(g => g.Count())
         .Select(g => $"{g.Key} {g.Count()}").DefaultIfEmpty("—"));
 
+    // Matches usage::device_key. Only a short digest, never the source IP,
+    // is persisted with connection totals.
+    internal static string HistoryId(string address)
+    {
+        if (!System.Net.IPAddress.TryParse(address, out var ip)) return "—";
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(ip)) return L("本机 · 回环地址");
+        var bytes = ip.GetAddressBytes();
+        if (ip.IsIPv6Multicast || bytes is [>= 224 and <= 239, _, _, _] || bytes.All(b => b == 0)) return "—";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes), 0, 8);
+    }
+
     internal void Update(ActiveConnections.Group group, TrafficHistory.GroupStats? stats)
     {
         up.Text = stats?.Up ?? "—";
         down.Text = stats?.Down ?? "—";
         active.Text = group.Items.Length.ToString("N0");
         total.Text = stats == null ? "—" : Math.Max(group.Items.Length, stats.Connections).ToString("N0");
+        if (historyId != null && identity.Text != group.Name) historyId.Text = HistoryId(group.Name);
         identity.Text = group.Name.Length > 0 ? group.Name : "—";
         description.Text = byProcess ? (group.Path.Length > 0 ? group.Path : "—")
             : group.Items.Length > 0 ? group.Subtitle : "—";

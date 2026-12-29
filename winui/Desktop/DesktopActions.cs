@@ -8,20 +8,20 @@ namespace Client;
 
 public sealed partial class MainWindow
 {
-    // Machine-local only. A network key is a hint for a confirmation, never a trust decision.
-    private sealed record Scene(string Label, string Profile);
+    private sealed record Scene(string Label, string Profile, bool Automatic = false);
     private sealed record DesktopActions(Dictionary<string, string> Keys, Dictionary<string, Scene> Scenes);
     private DesktopActions actions = new([], []);
     private string ActionsPath => Path.Combine(Ui.DataDirectory, "desktop-actions.json");
     private bool executingShortcut;
     private int sceneRequest;
-    private bool pendingScene;
-    private string? lastNetwork;
+    private SceneNetwork? pendingScene;
+    private SceneNetwork? lastNetwork;
 
     private static Dictionary<string, string> Shortcuts() => new()
     {
         ["show"] = L("显示主窗口"), ["system-proxy"] = L("系统代理"), ["tun"] = L("TUN 模式"),
-        ["rule"] = L("规则判定"), ["global"] = L("全局代理"), ["direct"] = L("直接连接")
+        ["rule"] = L("规则判定"), ["global"] = L("全局代理"), ["direct"] = L("直接连接"),
+        ["diagnostics"] = L("网络诊断"), ["connections"] = L("连接"), ["policies"] = L("策略")
     };
 
     private void StartActions()
@@ -58,28 +58,45 @@ public sealed partial class MainWindow
 
     internal Task EditShortcuts()
     {
-        var inputs = new Dictionary<string, TextBox>();
+        var inputs = new Dictionary<string, (ComboBox Modifiers, TextBox Key)>();
         var error = Label("");
-        var body = Stack(Label(L("输入一个英文字母或数字，留空停用。快捷键仅在应用运行时有效。"), true));
+        error.Foreground = LogsPage.Ink("SystemFillColorCriticalBrush");
+        error.Visibility = Visibility.Collapsed;
+        var body = Stack(Label(L("输入一个英文字母或数字，留空停用。快捷键仅在应用运行时有效。"), true), error);
         foreach (var (id, title) in Shortcuts())
         {
-            var input = new TextBox { MaxLength = 1, Width = 64, Text = actions.Keys.GetValueOrDefault(id, "") };
-            AutomationProperties.SetName(input, title + " Ctrl + Shift");
-            inputs.Add(id, input);
-            body.Children.Add(Dashboard.Line(Label(title), Row(Label("Ctrl + Shift +", true), input), 320));
+            var saved = actions.Keys.GetValueOrDefault(id) ?? "";
+            bool alt = saved.StartsWith("Ctrl+Alt+", StringComparison.Ordinal);
+            var modifiers = new ComboBox
+            {
+                ItemsSource = new[] { "Ctrl + Shift", "Ctrl + Alt" }, SelectedIndex = alt ? 1 : 0,
+                Width = Ui.Scale(134)
+            };
+            var input = new TextBox { MaxLength = 1, Width = 58, Text = alt ? saved["Ctrl+Alt+".Length..] : saved };
+            AutomationProperties.SetAutomationId(input, "ShortcutKey-" + id);
+            AutomationProperties.SetName(modifiers, title + " · " + L("组合键"));
+            AutomationProperties.SetName(input, title);
+            inputs.Add(id, (modifiers, input));
+            body.Children.Add(Dashboard.Line(Label(title), Row(modifiers, Label("+", true), input), 340));
         }
-        body.Children.Add(error);
-        var dialog = Dialog(L("全局快捷键"), ScrollContent(body, 450), L("保存"), 460);
+        var dialog = Dialog(L("全局快捷键"), ScrollContent(body, 500), L("保存"), 490);
         dialog.Apply = () =>
         {
             try
             {
-                var keys = inputs.Where(i => i.Value.Text.Trim().Length != 0)
-                    .ToDictionary(i => i.Key, i => i.Value.Text.Trim().ToUpperInvariant());
+                var keys = inputs.Where(i => i.Value.Key.Text.Trim().Length != 0)
+                    .ToDictionary(i => i.Key, i => (i.Value.Modifiers.SelectedIndex == 1 ? "Ctrl+Alt+" : "") +
+                        i.Value.Key.Text.Trim().ToUpperInvariant());
                 RegisterShortcuts(keys, () => SaveActions(actions with { Keys = keys }));
                 return Task.FromResult(true);
             }
-            catch (Exception e) { error.Text = e.Message; return Task.FromResult(false); }
+            catch (Exception e)
+            {
+                error.Text = e.Message;
+                error.Visibility = Visibility.Visible;
+                error.StartBringIntoView();
+                return Task.FromResult(false);
+            }
         };
         return dialog.ShowAsync();
     }
@@ -99,16 +116,26 @@ public sealed partial class MainWindow
     private nint shortcutWindow;
     private Dictionary<int, string> registered = [];
 
+    // The low byte is the virtual key. One-letter preferences from earlier
+    // builds keep their Ctrl+Shift binding and original registration ID.
+    private const int CtrlShift = 0x5300;
+    private const int CtrlAlt = 0x5400;
+    private static string Chord(int id) =>
+        ((id & 0xff00) == CtrlAlt ? "Ctrl + Alt + " : "Ctrl + Shift + ") + (char)(id & 0xff);
+
     internal static Dictionary<int, string> ShortcutMap(Dictionary<string, string> keys)
     {
         var result = new Dictionary<int, string>();
         var valid = Shortcuts();
-        foreach (var (command, key) in keys)
+        foreach (var (command, saved) in keys)
         {
+            bool alt = saved?.StartsWith("Ctrl+Alt+", StringComparison.Ordinal) == true;
+            var key = alt ? saved!["Ctrl+Alt+".Length..] : saved;
             if (!valid.ContainsKey(command) || key is not { Length: 1 } || !char.IsAsciiLetterOrDigit(key[0]))
                 throw new InvalidOperationException(L("快捷键只能使用英文字母或数字。"));
-            if (!result.TryAdd(0x5300 + char.ToUpperInvariant(key[0]), command))
-                throw new InvalidOperationException(LF($"快捷键 Ctrl + Shift + {key} 重复。"));
+            var id = (alt ? CtrlAlt : CtrlShift) + char.ToUpperInvariant(key[0]);
+            if (!result.TryAdd(id, command))
+                throw new InvalidOperationException(LF($"快捷键 {Chord(id)} 重复。"));
         }
         return result;
     }
@@ -130,9 +157,10 @@ public sealed partial class MainWindow
         {
             foreach (int id in next.Keys.Except(registered.Keys))
             {
-                var key = (char)(id - 0x5300);
-                if (!RegisterHotKey(shortcutWindow, id, 0x4006, key)) // MOD_NOREPEAT | CONTROL | SHIFT
-                    throw new InvalidOperationException(LF($"无法注册 Ctrl + Shift + {key}，请检查快捷键冲突。"));
+                // MOD_NOREPEAT | CONTROL | (ALT or SHIFT)
+                uint modifiers = (id & 0xff00) == CtrlAlt ? 0x4003u : 0x4006u;
+                if (!RegisterHotKey(shortcutWindow, id, modifiers, (uint)(id & 0xff)))
+                    throw new InvalidOperationException(LF($"无法注册 {Chord(id)}，请检查快捷键冲突。"));
                 added.Add(id);
             }
             persist();
@@ -170,6 +198,13 @@ public sealed partial class MainWindow
         {
             if (command == "show") { Reveal(); return; }
             if (HasEdits || ActiveDialog != null) throw new InvalidOperationException(L("请先完成当前编辑或关闭对话框。"));
+            if (command is "diagnostics" or "connections" or "policies")
+            {
+                Reveal();
+                if (command == "diagnostics") await NetworkHealth.ShowAsync();
+                else Navigate(command);
+                return;
+            }
             if (command is "system-proxy" or "tun") await Call("winui:tray-activate", command);
             else if ((await Call("mihomo:get-config")).Str("mode") != command)
                 await Call("mihomo:patch-config", new { mode = command });
@@ -180,112 +215,240 @@ public sealed partial class MainWindow
         finally { executingShortcut = false; }
     }
 
-    private static async Task<string?> NetworkKey() =>
-        (await Call("network:identity")) is { ValueKind: JsonValueKind.String } key ? key.GetString() : null;
+    // A remembered network name can only suggest a profile. Background activation
+    // requires a separate, explicitly saved access point or router binding.
+    private sealed record SceneNetwork(string Key, string? Binding, long Revision)
+    {
+        public string Id => Binding ?? Key;
+        public bool Offline => Key.Length == 0;
+
+        // A router entry aging out of the local OS cache is not a disconnect.
+        public bool AlreadyHandled(SceneNetwork? last) =>
+            last != null && last.Key == Key && (Binding == null || Binding == last.Binding);
+
+        public (string Id, Scene? Match) Resolve(Dictionary<string, Scene> entries)
+        {
+            if (Binding != null && entries.TryGetValue(Binding, out var known)) return (Binding, known);
+            // Before automatic switching, entries used only the adapter/gateway/SSID hash.
+            return entries.GetValueOrDefault(Key) is { Automatic: false } legacy
+                ? (Key, legacy) : (Id, null);
+        }
+    }
+
+    private static async Task<SceneNetwork?> CurrentSceneNetwork(bool includeOffline = false)
+    {
+        var network = await Call("network:identity", "scene");
+        var key = network.Str("key");
+        var binding = network.Str("binding");
+        var revision = network.Int("revision", -1);
+        if (includeOffline && network.Bool("offline")) return new("", null, revision);
+        return key.Length == 64 && revision >= 0
+            ? new(key, binding.Length == 64 ? binding : null, revision) : null;
+    }
 
     internal async Task EditScenes()
     {
-        var key = await NetworkKey();
+        var network = await CurrentSceneNetwork();
         var profiles = (await Call("profiles:list")).Rows().ToArray();
-        var scenes = new Dictionary<string, Scene>(actions.Scenes);
+        await SceneEditor(network, profiles, new(actions.Scenes)).ShowAsync();
+    }
+
+    private AppDialog SceneEditor(SceneNetwork? network, JsonElement[] profiles, Dictionary<string, Scene> scenes)
+    {
+        var (current, saved) = network?.Resolve(scenes) ?? ("", null);
         var rows = Stack();
         var error = Label("");
-        var name = new TextBox { Header = L("场景名称"), MaxLength = 40, Text = key == null ? "" : scenes.GetValueOrDefault(key)?.Label ?? "" };
+        error.Foreground = LogsPage.Ink("SystemFillColorCriticalBrush");
+        error.Visibility = Visibility.Collapsed;
+        var name = new TextBox { Header = L("场景名称"), MaxLength = 40, Text = saved?.Label ?? "" };
         var profile = new ComboBox { Header = L("配置"), HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var p in profiles)
         {
             profile.Items.Add(p.Str("name"));
-            if (key != null && scenes.GetValueOrDefault(key)?.Profile == p.Str("id"))
-                profile.SelectedIndex = profile.Items.Count - 1;
+            if (saved?.Profile == p.Str("id")) profile.SelectedIndex = profile.Items.Count - 1;
         }
+        var automatic = GeneralPage.Switch(saved?.Automatic == true);
+        automatic.IsEnabled = network?.Binding != null;
+
         void Display()
         {
             rows.Children.Clear();
+            rows.Visibility = scenes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (scenes.Count == 0) return;
+            var items = new List<Border>();
             foreach (var (id, scene) in scenes)
             {
                 var target = profiles.FirstOrDefault(p => p.Str("id") == scene.Profile);
-                var title = scene.Label + (id == key ? L("（当前网络）") : "");
-                rows.Children.Add(Dashboard.Line(Stack(Label(title), Label(target.Str("name", L("配置已移除")), true)),
-                    ActionButton(L("移除"), () =>
-                    {
-                        scenes.Remove(id);
-                        if (id == key) { name.Text = ""; profile.SelectedIndex = -1; }
-                        Display();
-                        return Task.CompletedTask;
-                    })));
+                var title = scene.Label + (id == current ? L("（当前网络）") : "");
+                var mode = scene.Automatic ? L("自动切换") : L("切换前确认");
+                var remove = ActionButton(L("移除"), () =>
+                {
+                    scenes.Remove(id);
+                    if (id == current) { name.Text = ""; profile.SelectedIndex = -1; automatic.IsOn = false; }
+                    Display();
+                    return Task.CompletedTask;
+                });
+                var row = GeneralPage.Setting(title, remove, target.Str("name", L("配置已移除")) + " · " + mode);
+                AutomationProperties.SetName(remove, L("移除") + " " + title);
+                items.Add(row);
             }
+            rows.Children.Add(GeneralPage.PreferencesList(L("已绑定的网络"), items.ToArray()));
         }
         Display();
-        UIElement editor = key == null ? Label(L("无法识别当前网络，请检查连接或 Wi-Fi 名称读取权限。"), true)
-            : Stack(Label(L("绑定当前网络"), true), name, profile);
+        UIElement editor = network == null ? Label(L("无法识别当前网络，请检查连接或 Wi-Fi 名称读取权限。"), true)
+            : Stack(Dashboard.Heading(L("绑定当前网络"), true), name, profile,
+                GeneralPage.Setting(L("自动切换"), automatic, automatic.IsEnabled
+                    ? L("连接此网络或启动应用时自动切换配置，托盘运行时也会生效。现有连接可能中断。")
+                    : L("无法确认接入点或网关，切换前需要确认。")));
         var dialog = Dialog(L("网络场景"), ScrollContent(Stack(
-            Label(L("连接到已绑定的网络时提示切换配置，经确认后生效。场景仅保存在本机。"), true),
-            rows, editor, error), 480), L("保存"), 480);
+            Label(L("默认在切换前询问。场景仅保存在本机。"), true), editor, error, rows), 480), L("保存"), 480);
+
+        bool Fail(string message)
+        {
+            error.Text = message;
+            error.Visibility = Visibility.Visible;
+            error.StartBringIntoView();
+            return false;
+        }
         dialog.Apply = async () =>
         {
-            if (key != null && (name.Text.Trim().Length != 0 || profile.SelectedIndex >= 0))
+            if (network != null && (name.Text.Trim().Length != 0 || profile.SelectedIndex >= 0 || automatic.IsOn))
             {
                 if (name.Text.Trim().Length == 0 || profile.SelectedIndex < 0)
-                { error.Text = L("请填写场景名称并选择配置。"); return false; }
-                if (await NetworkKey() != key) { error.Text = L("网络已改变，请重新打开场景设置。"); return false; }
-                scenes[key] = new Scene(name.Text.Trim(), profiles[profile.SelectedIndex].Str("id"));
+                    return Fail(L("请填写场景名称并选择配置。"));
+                if (await CurrentSceneNetwork() != network || (automatic.IsOn && network.Binding == null))
+                    return Fail(L("网络已改变，请重新打开场景设置。"));
+                scenes.Remove(current);
+                scenes[network.Id] = new Scene(name.Text.Trim(), profiles[profile.SelectedIndex].Str("id"), automatic.IsOn);
             }
             SaveActions(actions with { Scenes = scenes });
             ++sceneRequest;
-            pendingScene = false;
-            lastNetwork = key;
+            pendingScene = null;
+            lastNetwork = network;
             return true;
         };
-        await dialog.ShowAsync();
+        return dialog;
     }
 
     internal void ResumePendingScene()
     {
-        if (pendingScene && IsPresenting && !HasEdits && ActiveDialog == null) ScheduleScene();
+        if (pendingScene is not { } prior || HasEdits || ActiveDialog != null || _closed || _closing) return;
+        pendingScene = null;
+        _ = SuggestScene(sceneRequest, prior);
     }
 
     private void ScheduleScene()
     {
         if (actions.Scenes.Count == 0 || _closed || _closing) return;
-        pendingScene = true;
-        if (IsPresenting) _ = SuggestScene(++sceneRequest);
+        pendingScene = null;
+        _ = SuggestScene(++sceneRequest);
     }
 
-    private async Task SuggestScene(int request)
+    private async Task SuggestScene(int request, SceneNetwork? pending = null)
     {
+        bool Current() => request == sceneRequest && !_closed && !_closing;
         try
         {
-            await Task.Delay(1500);
-            if (!Ready()) return;
-            var key = await NetworkKey();
-            if (!Ready()) return;
-            if (key == null || lastNetwork == key) { pendingScene = false; return; }
-            if (!actions.Scenes.TryGetValue(key, out var scene))
+            // Capture the original profile revision before settling, including at
+            // startup. A manual choice during the wait or while hidden wins.
+            var initial = pending ?? await CurrentSceneNetwork(includeOffline: true);
+            if (!Current() || initial == null) return;
+            if (pending == null) await Task.Delay(1500);
+            if (!Current()) return;
+            var network = await CurrentSceneNetwork(includeOffline: true);
+            if (!Current() || network == null || initial.Id != network.Id) return;
+            if (network.Offline)
             {
-                pendingScene = false;
-                lastNetwork = key;
+                lastNetwork = null;
                 return;
             }
+            if (network.AlreadyHandled(lastNetwork)) return;
+            var (entry, scene) = network.Resolve(actions.Scenes);
+            // Legacy confirmation-only entries still represent the whole named
+            // network and should not prompt again when a router ID reappears.
+            if (scene != null && entry == network.Key && lastNetwork?.Key == network.Key) return;
+            if (scene == null || initial.Revision != network.Revision)
+            {
+                lastNetwork = network;
+                return;
+            }
+            bool Defer()
+            {
+                if (!Current()) return true;
+                if (!HasEdits && ActiveDialog == null && (scene.Automatic || IsPresenting)) return false;
+                pendingScene = network;
+                return true;
+            }
+            if (Defer()) return;
             var profiles = (await Call("profiles:list")).Rows().ToArray();
+            if (Defer()) return;
             var profile = profiles.FirstOrDefault(p => p.Str("id") == scene.Profile);
-            if (!Ready()) return;
-            pendingScene = false;
-            lastNetwork = key;
-            if (profile.Bool("active") || profile.ValueKind != JsonValueKind.Object) return;
-            var active = profiles.FirstOrDefault(p => p.Bool("active")).Str("id");
-            var target = profile.Str("name");
-            if (!await Confirm(L("网络场景"), LF($"已连接到「{scene.Label}」。切换到配置「{target}」？现有连接可能中断。"))) return;
-            if (!Ready() || await NetworkKey() != key || !Ready())
-                throw new InvalidOperationException(L("当前网络或配置已改变，已取消切换。"));
-            var current = (await Call("profiles:list")).Rows().FirstOrDefault(p => p.Bool("active")).Str("id");
-            if (!Ready() || current != active)
-                throw new InvalidOperationException(L("当前网络或配置已改变，已取消切换。"));
-            await Call("profiles:activate", scene.Profile);
+            lastNetwork = network;
+            if (profile.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(L("配置已移除"));
+            if (profile.Bool("active")) return;
+            if (!scene.Automatic)
+            {
+                var target = profile.Str("name");
+                if (!await Confirm(L("网络场景"), LF($"已连接到「{scene.Label}」。切换到配置「{target}」？现有连接可能中断。"))) return;
+                if (!Current() || HasEdits || ActiveDialog != null || !IsPresenting)
+                    throw new InvalidOperationException(L("当前网络或配置已改变，已取消切换。"));
+            }
+            await Call("profiles:activate", scene.Profile, new
+            {
+                key = network.Key, binding = network.Binding, revision = network.Revision, automatic = scene.Automatic
+            });
             Activity.Reset();
-            if (!HasEdits && ActiveDialog == null) await RefreshAsync();
+            if (IsPresenting && !HasEdits && ActiveDialog == null) await RefreshAsync();
         }
-        catch (Exception error) { if (!_closed) Report(error, L("无法应用网络场景")); }
+        catch (Exception error)
+        {
+            if (!Current()) return;
+            pendingScene = null;
+            Report(error, L("无法应用网络场景"));
+        }
+    }
 
-        bool Ready() => request == sceneRequest && IsPresenting && !_closing && !HasEdits && ActiveDialog == null;
+    private static void CheckSceneBindings()
+    {
+        var legacy = JsonSerializer.Deserialize<Scene>("""{"Label":"Home","Profile":"work"}""")!;
+        var network = new SceneNetwork("same-name", "ap-one", 4);
+        var entries = new Dictionary<string, Scene> { [network.Key] = legacy };
+        if (legacy.Automatic || network.Resolve(entries).Match != legacy)
+            throw new InvalidOperationException("Previous network scenes must require confirmation.");
+        if (!(network with { Binding = null }).AlreadyHandled(network) ||
+            !(network with { Revision = 5 }).AlreadyHandled(network) ||
+            (network with { Binding = "ap-two" }).AlreadyHandled(network) || network.AlreadyHandled(null))
+            throw new InvalidOperationException("A temporary router miss or manual choice must not repeat a network scene.");
+        entries.Clear();
+        var automatic = legacy with { Automatic = true };
+        entries[network.Id] = automatic;
+        entries[network.Key] = automatic;
+        if (network.Resolve(entries).Match != automatic ||
+            (network with { Binding = "ap-two" }).Resolve(entries).Match != null ||
+            (network with { Binding = null }).Resolve(entries).Match != null)
+            throw new InvalidOperationException("A different access point matched an automatic scene.");
+    }
+
+    private async Task CheckSceneDialogAsync(Func<Task> capture)
+    {
+        if (!Smoke.Enabled) throw new InvalidOperationException();
+        var network = new SceneNetwork("network", "ap", 1);
+        var profiles = new[] { JsonSerializer.SerializeToElement(new { id = "work", name = "Work" }) };
+        var editor = SceneEditor(network, profiles, new() { ["ap"] = new Scene("Office", "work", true) });
+        var open = editor.ShowAsync();
+        try
+        {
+            await WaitForViewAsync(() => editor.Accept is { IsLoaded: true, ActualWidth: > 0 }, "Scene editor did not open.");
+            var toggle = Descendants<ToggleSwitch>(editor).Single();
+            if (!toggle.IsOn || !toggle.IsEnabled || Descendants<ComboBox>(editor).Single().SelectedIndex != 0)
+                throw new InvalidOperationException("Unexpected initial scene settings.");
+            toggle.IsOn = false;
+            toggle.IsOn = true;
+            editor.UpdateLayout();
+            CheckButtonRows(editor, "scene editor");
+            await capture();
+        }
+        finally { editor.Hide(); }
+        await open;
     }
 }

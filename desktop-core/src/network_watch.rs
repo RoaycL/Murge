@@ -83,11 +83,15 @@ async fn reset_connections(client: &crate::mihomo::MihomoClient) {
 pub fn start(app: crate::desktop::AppHandle) {
     crate::desktop::spawn(async move {
         let mut tracker = ChangeTracker::default();
+        let mut scene = None;
         loop {
             if crate::lifecycle::is_quitting() {
                 return;
             }
             let snapshot = read_snapshot().await;
+            let next = snapshot.as_ref().map(|s| s.scene.clone());
+            let scene_changed = next != scene;
+            scene = next;
             if tracker.observe(snapshot.as_ref()) {
                 // Two gateways can have the same display name. Invalidate
                 // latency without exposing the adapter or gateway identity.
@@ -101,6 +105,11 @@ pub fn start(app: crate::desktop::AppHandle) {
                         reset_connections(&client).await;
                     }
                 }
+            } else if scene_changed {
+                // Roaming between same-name APs, a first connection after
+                // offline startup, or a recovered router lookup can change a
+                // scene without justifying a DNS flush or closing connections.
+                crate::winui::notify("scene-changed");
             }
             tokio::time::sleep(POLL).await;
         }
@@ -207,6 +216,7 @@ mod tests {
             identity: "{wlan}|192.168.1.1".into(),
             wifi: true,
             ssid: ssid.map(str::to_string),
+            scene: None,
         }
     }
 
@@ -221,6 +231,7 @@ mod tests {
             identity: "{eth}|10.0.0.1".into(),
             wifi: false,
             ssid: None,
+            scene: None,
         };
         assert!(tracker.observe(Some(&wired)));
         assert!(!tracker.observe(Some(&wired)));

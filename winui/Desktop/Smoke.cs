@@ -396,8 +396,10 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
-                        if (page is Views.GeneralPage && theme == "light") await CheckShortcutsAsync(suffixName);
-                        if (page is Views.OverviewPage && suffixName.Length == 0) await CheckDiagnosticsAsync(overview);
+                        if (page is Views.GeneralPage) await CheckShortcutsAsync(suffixName);
+                        if (page is Views.OverridesPage overrides)
+                            await overrides.CheckPreviewAsync(() => CaptureAsync(Smoke.ScreenshotPath($"overrides{suffixName}-comparison-modal")));
+                        if (page is Views.OverviewPage) await CheckDiagnosticsAsync(overview, suffixName);
                         if (page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, suffixName);
                         if (page is Views.DevicesPage or Views.ProcessesPage)
                             await CheckGroupDrawerAsync((Page)page, suffixName);
@@ -1040,12 +1042,19 @@ public sealed partial class MainWindow
 
     private async Task CheckShortcutsAsync(string suffix)
     {
+        CheckSceneBindings();
+        await CheckSceneDialogAsync(() => CaptureAsync(Smoke.ScreenshotPath($"scenes{suffix}-modal")));
+        var bindings = ShortcutMap(new() { ["show"] = "a", ["diagnostics"] = "Ctrl+Alt+A" });
+        if (bindings.Count != 2 || !bindings.TryGetValue(0x5300 + 'A', out var old) || old != "show" ||
+            Chord(bindings.Single(p => p.Value == "diagnostics").Key) != "Ctrl + Alt + A")
+            throw new InvalidOperationException("Shortcut modifiers collided or a legacy binding moved.");
         var open = EditShortcuts();
         var dialog = ActiveDialog ?? throw new InvalidOperationException("No shortcut dialog.");
         try
         {
             await WaitForViewAsync(() => dialog.Accept is { IsLoaded: true, ActualWidth: > 0 }, "Shortcut editor did not open.");
-            var fields = Descendants<TextBox>(dialog).ToList();
+            var fields = Descendants<TextBox>(dialog).Where(t =>
+                AutomationProperties.GetAutomationId(t)?.StartsWith("ShortcutKey-", StringComparison.Ordinal) == true).ToList();
             if (fields.Count != Shortcuts().Count) throw new InvalidOperationException("Missing shortcut field.");
             fields[0].Text = "a";
             fields[1].Text = "A";
@@ -1060,7 +1069,7 @@ public sealed partial class MainWindow
         await open;
         if (suffix.Length != 0) return;
         // Real Windows registration, without writing preferences or generating keyboard input.
-        var binding = new Dictionary<string, string> { ["show"] = "9" };
+        var binding = new Dictionary<string, string> { ["show"] = "9", ["diagnostics"] = "Ctrl+Alt+9" };
         RegisterShortcuts(binding, () => { });
         try
         {
@@ -1077,8 +1086,33 @@ public sealed partial class MainWindow
         finally { StopShortcuts(); }
     }
 
-    private async Task CheckDiagnosticsAsync(Overview overview)
+    private async Task CheckDiagnosticsAsync(Overview overview, string suffix)
     {
+        static string[] Destinations(bool localOverride = false, bool owned = true, int? proxy = 7890, bool? adapter = true)
+        {
+            var report = JsonSerializer.SerializeToElement(new
+            {
+                runtime = new
+                {
+                    kernel = new { phase = "running" },
+                    ports = new { mixed = 7890 },
+                    saved = new { enabled = localOverride, mixedPort = 8888 },
+                    systemProxy = new { phase = "enabled" }, tun = new { phase = "enabled" }
+                },
+                host = new
+                {
+                    ports = new[] { new { label = "mixed", port = 7890, ownedByKernel = owned, ownerPids = new[] { 123 } } },
+                    systemProxyRegistry = new { target = proxy.HasValue ? "loopback" : "unavailable", port = proxy },
+                    tunAdapterPresent = adapter
+                }
+            });
+            return Views.NetworkHealth.Findings(report).Select(f => f.Destination).ToArray();
+        }
+        if (Destinations(adapter: null).Length != 0 || !Destinations(true).SequenceEqual(["kernel-settings"]) ||
+            !Destinations(owned: false).SequenceEqual(["logs"]) ||
+            !Destinations(proxy: 7891, adapter: false).SequenceEqual(["overview", "network"]) ||
+            !Destinations(proxy: null).SequenceEqual(["network"]))
+            throw new InvalidOperationException("Diagnostics confused missing evidence with a conflict or applied a disabled override.");
         if (Views.NetworkHealth.Port(-1) == Views.NetworkHealth.Port(0) || overview.MixedPort <= 0)
             throw new InvalidOperationException("The live port must distinguish unavailable, disabled and active.");
         var open = Views.NetworkHealth.ShowAsync();
@@ -1094,7 +1128,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException($"Missing running mixed port or Windows listener: {mixed?.Text}");
             dialog.UpdateLayout();
             CheckButtonRows(dialog, "network diagnostics");
-            await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics-modal"));
+            await CaptureAsync(Smoke.ScreenshotPath($"network-diagnostics{suffix}-modal"));
         }
         finally { dialog.Hide(); }
         await open;

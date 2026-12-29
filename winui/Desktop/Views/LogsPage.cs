@@ -293,9 +293,10 @@ internal sealed partial class LogsPage : NativePage
         if (previous != null) list.SelectedIndex = Array.IndexOf(visible, previous);
     }
 
-    internal static async Task ExportDiagnostics()
+    internal static async Task ExportDiagnostics() => await ExportDiagnostics(await Call("diagnostics:collect"));
+
+    internal static async Task ExportDiagnostics(JsonElement report)
     {
-        var report = await Call("diagnostics:collect");
         var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
         await Save(await Call("logs:save-text", $"diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.json", json));
     }

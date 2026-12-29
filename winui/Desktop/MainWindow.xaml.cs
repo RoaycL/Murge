@@ -292,6 +292,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
                 message == "cleanup-warning:node" ? L("节点已切换，连接清理未完成") : L("配置已切换，连接清理未完成"));
             return;
         }
+        if (message == "scene-changed") { ScheduleScene(); return; }
         if (message is "tray-mode-changed" or "network-changed" or "route-changed")
         {
             Activity.Reset();
@@ -343,7 +344,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             }
         }
         PresentationChanged?.Invoke();
-        if (visible && pendingScene) ScheduleScene();
+        if (visible) ResumePendingScene();
         if (_presenting && _refreshOnReturn && _request == null) _ = RefreshAsync();
     }
 

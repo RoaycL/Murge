@@ -124,6 +124,7 @@ internal sealed partial class AboutPage : NativePage
             if (links.Children.Count > 0) Body.Children.Add(Card(L("支持"), links));
             Body.Children.Add(Card(L("诊断"), Caption(L("收集运行环境、服务和内核状态。分享报告前请检查其中的信息。")),
                 ActionRow(Dashboard.Quiet(L("打开日志目录"), () => Call("logs:open-folder")),
+                    ActionButton(L("网络诊断"), NetworkHealth.ShowAsync),
                     ActionButton(L("导出诊断报告"), LogsPage.ExportDiagnostics, true))));
             Body.Children.Add(Caption(brand.Str("copyright")));
         }

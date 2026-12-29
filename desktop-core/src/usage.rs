@@ -2,7 +2,7 @@
 //! samples describe the current second, never the whole gap after a disconnect.
 //! Persist only aggregates, never raw connections or destination addresses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -18,6 +18,9 @@ pub const USAGE_MAX_BUCKETS: usize = 24 * 63;
 /// Per-process rows stay at 30 days: each bucket can hold up to 64 names.
 pub const PROCESS_USAGE_MAX_BUCKETS: usize = 24 * 30;
 const PROFILE_LIMIT: usize = 8;
+/// Bound each new breakdown independently per hour. Unknowns and any excess
+/// keys stay in the observed total, never charged to an arbitrary entry.
+const BREAKDOWN_LIMIT: usize = 16;
 
 fn valid_profile(id: &str) -> bool {
     id.len() <= 64 && crate::profiles::sanitize_id(id).is_ok()
@@ -349,6 +352,67 @@ pub struct ProcessUsageRow {
 pub struct ProcessUsageBucket {
     pub bucket_start: i64,
     pub rows: Vec<ProcessUsageRow>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    policies: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    devices: BTreeMap<String, u64>,
+}
+
+// Only the outermost policy is used, matching the activity dashboard. Never
+// fall back to a rule payload, endpoint or provider URL for missing labels.
+fn valid_policy(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && name.trim() == name
+        && !name.contains(['/', '\\', ':', '@', '?', '#', '.', '。'])
+        && !name.chars().any(char::is_control)
+}
+
+fn device_key(source: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::net::IpAddr;
+    let address = source.parse::<IpAddr>().ok()?.to_canonical();
+    if address.is_unspecified() || address.is_multicast() {
+        return None;
+    }
+    if address.is_loopback() {
+        return Some("loopback".into());
+    }
+    // Match DevicesPage's history ID. This identifies a source address,
+    // not a physical device. Never write an address to usage history.
+    let hash = match address {
+        IpAddr::V4(ip) => Sha256::digest(ip.octets()),
+        IpAddr::V6(ip) => Sha256::digest(ip.octets()),
+    };
+    Some(format!("{hash:X}")[..16].to_owned())
+}
+
+fn coerce_breakdown(
+    source: &Value,
+    mut remaining: u64,
+    valid: fn(&str) -> bool,
+) -> BTreeMap<String, u64> {
+    let mut clean = BTreeMap::new();
+    if let Some(entries) = source.as_object() {
+        for (name, value) in entries.iter().take(BREAKDOWN_LIMIT) {
+            if let Some(bytes) = value
+                .as_u64()
+                .filter(|n| *n > 0 && *n <= remaining && valid(name))
+            {
+                clean.insert(name.clone(), bytes);
+                remaining -= bytes;
+            }
+        }
+    }
+    clean
+}
+
+fn add_observation(map: &mut BTreeMap<String, u64>, name: &str, bytes: u64) {
+    if let Some(total) = map.get_mut(name) {
+        *total = total.saturating_add(bytes);
+    } else if map.len() < BREAKDOWN_LIMIT {
+        map.insert(name.to_owned(), bytes);
+    }
 }
 
 /// The executable's base name, or the unknown label for anything that is not a
@@ -397,7 +461,26 @@ pub fn coerce_process_usage_buckets(input: &Value, max_buckets: usize) -> Vec<Pr
                 down,
             });
         }
-        unique.insert(bucket_start, ProcessUsageBucket { bucket_start, rows });
+        let observed = rows.iter().fold(0u64, |total, row| {
+            total.saturating_add(row.up).saturating_add(row.down)
+        });
+        let policies = coerce_breakdown(&item["policies"], observed, valid_policy);
+        let devices = coerce_breakdown(&item["devices"], observed, |id| {
+            id == "loopback"
+                || (id.len() == 16
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()))
+        });
+        unique.insert(
+            bucket_start,
+            ProcessUsageBucket {
+                bucket_start,
+                rows,
+                policies,
+                devices,
+            },
+        );
     }
     unique.into_values().collect()
 }
@@ -775,11 +858,7 @@ impl UsageHistoryService {
                 .is_some_and(|chain| chain.iter().any(|hop| hop == "DIRECT"));
             let bytes = &mut split[usize::from(direct)];
             *bytes = bytes.saturating_add(up).saturating_add(down);
-            deltas.push((
-                process_usage_name(row["metadata"]["process"].as_str()),
-                up,
-                down,
-            ));
+            deltas.push((row, up, down));
         }
         // A single incomplete poll is not enough to retire a lifetime. Keep
         // its high-water mark pending until the next poll confirms departure.
@@ -801,8 +880,32 @@ impl UsageHistoryService {
                 add_bytes(current, "proxy", split[0]);
                 add_bytes(current, "direct", split[1]);
             }
-            for (name, up, down) in deltas {
-                self.add_process_bytes(&mut state, name, up, down, at);
+            if !deltas.is_empty() {
+                let hour = Self::process_hour(&mut state, at);
+                for (row, up, down) in deltas {
+                    let bytes = up.saturating_add(down);
+                    if let Some(policy) = row["chains"]
+                        .as_array()
+                        .and_then(|hops| hops.last())
+                        .and_then(Value::as_str)
+                        .filter(|name| valid_policy(name))
+                    {
+                        add_observation(&mut hour.policies, policy, bytes);
+                    }
+                    if let Some(device) = row["metadata"]["sourceIP"].as_str().and_then(device_key)
+                    {
+                        add_observation(&mut hour.devices, &device, bytes);
+                    }
+                    Self::add_process_bytes(
+                        hour,
+                        process_usage_name(row["metadata"]["process"].as_str()),
+                        up,
+                        down,
+                    );
+                }
+                if state.process_buckets.len() > PROCESS_USAGE_MAX_BUCKETS {
+                    state.process_buckets.remove(0);
+                }
             }
             self.trim_to_bound(&mut state);
         }
@@ -815,14 +918,8 @@ impl UsageHistoryService {
         process_usage_window(&state.process_buckets, window, (self.clock)())
     }
 
-    fn add_process_bytes(
-        &self,
-        state: &mut UsageState,
-        mut name: String,
-        up: u64,
-        down: u64,
-        time: i64,
-    ) {
+    fn process_hour(state: &mut UsageState, time: i64) -> &mut ProcessUsageBucket {
+        state.process_dirty = true;
         let start = usage_hour_start(time);
         let buckets = &mut state.process_buckets;
         let slot = buckets
@@ -833,11 +930,16 @@ impl UsageHistoryService {
                     ProcessUsageBucket {
                         bucket_start: start,
                         rows: Vec::new(),
+                        policies: BTreeMap::new(),
+                        devices: BTreeMap::new(),
                     },
                 );
                 index
             });
-        let bucket = &mut buckets[slot];
+        &mut buckets[slot]
+    }
+
+    fn add_process_bytes(bucket: &mut ProcessUsageBucket, mut name: String, up: u64, down: u64) {
         let mut index = bucket.rows.iter().position(|row| row.name == name);
         if index.is_none() && bucket.rows.len() >= PROCESS_USAGE_MAX_NAMES - 1 {
             name = PROCESS_USAGE_OTHER.to_string();
@@ -854,10 +956,6 @@ impl UsageHistoryService {
         let row = &mut bucket.rows[index];
         row.up = row.up.saturating_add(up);
         row.down = row.down.saturating_add(down);
-        if buckets.len() > PROCESS_USAGE_MAX_BUCKETS {
-            buckets.remove(0);
-        }
-        state.process_dirty = true;
     }
 
     /// Aggregate the bounded database into a window slice (read-back).
@@ -874,6 +972,8 @@ impl UsageHistoryService {
         let mut report = aggregate_usage_window(&state.buckets, window, now, self.max_buckets)?;
         let grid = report["bucketMs"].as_i64().expect("window grid");
         let mut profiles = json!({});
+        let mut policies = json!({});
+        let mut devices = json!({});
         for slot in report["buckets"].as_array_mut().expect("window buckets") {
             let start = slot["bucketStart"].as_i64().expect("window start");
             let end = start.saturating_add(grid).min(now.saturating_add(1));
@@ -886,6 +986,17 @@ impl UsageHistoryService {
                 .expect("process entries")
                 .truncate(5);
             slot["apps"] = apps;
+            for record in &records[from..to] {
+                for (key, entries, total) in [
+                    ("policies", &record.policies, &mut policies),
+                    ("devices", &record.devices, &mut devices),
+                ] {
+                    for (name, &bytes) in entries {
+                        add_bytes(&mut slot[key], name, bytes);
+                        add_bytes(total, name, bytes);
+                    }
+                }
+            }
 
             let index = |at| {
                 state
@@ -905,6 +1016,8 @@ impl UsageHistoryService {
             slot["profiles"] = detail;
         }
         report["profiles"] = profiles;
+        report["policies"] = policies;
+        report["devices"] = devices;
         report["apps"] = process_usage_window(&state.process_buckets, window, now)?;
         Ok(report)
     }
@@ -1247,6 +1360,111 @@ mod tests {
         let report = service.analysis("24h").unwrap();
         assert_eq!(report["profiles"].as_object().unwrap().len(), PROFILE_LIMIT);
         assert_eq!(report["totals"]["up"], 39);
+    }
+
+    #[test]
+    fn sampled_dimensions_survive_reload_without_private_destinations_or_device_addresses() {
+        let temp = TempDir::new().unwrap();
+        let hour = USAGE_BUCKET_MS;
+        let open = || {
+            UsageHistoryService::with_stores(
+                UsageHistoryStore::in_memory(),
+                ProcessUsageStore::for_app_data_base(Some(temp.path().to_owned())),
+            )
+            .with_clock(Box::new(move || hour + 50))
+        };
+        let service = open();
+        let row = |name, policy, ip, total| {
+            json!({
+                "id":name, "start":"first", "chains":["private.node", policy], "download":total, "upload":0,
+                "metadata":{"process":"C:/path/browser.exe", "sourceIP":ip, "host":"secret.host"}
+            })
+        };
+        let snapshot =
+            |time, value| service.record_connection_snapshot(&json!({"connections":value}), time);
+        snapshot(1, json!([row("one", "Media", "192.168.0.1", 100)])).unwrap();
+        let a = row("one", "Media", "::ffff:192.168.0.1", 120);
+        assert!(snapshot(2, json!([a, a])).is_err());
+        snapshot(3, json!([a])).unwrap();
+        snapshot(4, json!([])).unwrap();
+        snapshot(
+            hour,
+            json!([
+                row("one", "Media", "192.168.0.1", 122),
+                row("two", "DIRECT", "127.0.0.1", 7),
+                row("three", "https://secret.host", "invalid", 3)
+            ]),
+        )
+        .unwrap();
+        service.flush().unwrap();
+        let file =
+            fs::read_to_string(temp.path().join("usage-history").join(PROCESS_USAGE_FILE)).unwrap();
+        for private in ["192.168", "127.0", "secret.host", "private.node", "C:/path"] {
+            assert!(!file.contains(private));
+        }
+        let history = open().analysis("24h").unwrap();
+        assert_eq!(history["totals"]["total"], 0); // no controller frames
+        assert_eq!(history["apps"]["observedBytes"], 32);
+        assert_eq!(history["policies"], json!({"Media":22,"DIRECT":7}));
+        assert_eq!(
+            history["devices"],
+            json!({"E3F3184A20444189":22,"loopback":7})
+        );
+        assert_eq!(history["buckets"][22]["policies"], json!({"Media":20}));
+        assert_eq!(
+            history["buckets"][23]["devices"],
+            json!({"E3F3184A20444189":2,"loopback":7})
+        );
+        assert_eq!(
+            open().analysis("7d").unwrap()["buckets"][6]["devices"],
+            history["devices"]
+        );
+        service.clear().unwrap();
+        assert_eq!(open().analysis("24h").unwrap()["devices"], json!({}));
+    }
+
+    #[test]
+    fn dimension_bounds_and_missing_labels_never_redistribute_unattributed_bytes() {
+        let service =
+            UsageHistoryService::new(UsageHistoryStore::in_memory()).with_clock(Box::new(|| 100));
+        connections(&service, 1, &[]);
+        let rows: Vec<_> = (1..=32)
+            .map(|index| {
+                json!({
+                    "id":index.to_string(), "chains":[format!("group{index}")],
+                    "metadata":{"sourceIP": format!("10.0.0.{index}")},
+                    "upload":10, "download":0
+                })
+            })
+            .collect();
+        service
+            .record_connection_snapshot(&json!({"connections":rows}), 10)
+            .unwrap();
+        let history = service.analysis("1h").unwrap();
+        assert_eq!(history["apps"]["observedBytes"], 320);
+        for key in ["devices", "policies"] {
+            let breakdown = history[key].as_object().unwrap();
+            assert_eq!(breakdown.len(), BREAKDOWN_LIMIT);
+            assert!(breakdown.values().all(|bytes| bytes == 10));
+        }
+
+        let raw = json!([
+            {"bucketStart":0, "rows":[{"name":"app","up":1,"down":9}]},
+            {"bucketStart":1, "rows":[{"name":"app","up":1,"down":9}],
+            "policies":{"ok":7,"over":11,"private.test":1,"name\n":1},
+            "devices":{"192.168.0.1":1,"loopback":9,"domain":1}}
+        ]);
+        let clean = coerce_process_usage_buckets(&raw, 24);
+        assert!(clean[0].devices.is_empty() && clean[0].policies.is_empty());
+        assert_eq!(clean[1].policies, BTreeMap::from([("ok".to_owned(), 7)]));
+        assert_eq!(
+            clean[1].devices,
+            BTreeMap::from([("loopback".to_owned(), 9)])
+        );
+        assert_eq!(
+            device_key("2001:db8::1").as_deref(),
+            Some("1E03D7E1CA9DB508")
+        );
     }
 
     #[test]

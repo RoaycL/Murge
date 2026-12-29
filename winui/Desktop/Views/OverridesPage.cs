@@ -274,19 +274,21 @@ internal sealed partial class OverridesPage : NativePage
         await LoadAsync(default);
     }
 
+    private static string ValueLabel(string key, JsonElement value, string missing) => value.ValueKind switch
+    {
+        JsonValueKind.True => L("已启用"),
+        JsonValueKind.False => L("已停用"),
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.Number when key == "rules" => LF($"{value} 条规则"),
+        JsonValueKind.Number => value.ToString(),
+        JsonValueKind.Object when value.Bool("masked") => L("已隐藏"),
+        _ => missing
+    };
+
     private static string StepChange(JsonElement field)
     {
         string key = field.Str("key");
-        string Display(JsonElement value) => value.ValueKind switch
-        {
-            JsonValueKind.True => L("已启用"),
-            JsonValueKind.False => L("已停用"),
-            JsonValueKind.String => value.GetString()!,
-            JsonValueKind.Number when key == "rules" => LF($"{value} 条规则"),
-            JsonValueKind.Number => value.ToString(),
-            _ => "—"
-        };
-        string before = Display(field.Get("before")), after = Display(field.Get("after"));
+        string before = ValueLabel(key, field.Get("before"), "—"), after = ValueLabel(key, field.Get("after"), "—");
         return field.Str("action") switch
         {
             "add" => after == "—" ? L("新增") : LF($"新增 {after}"),
@@ -315,6 +317,15 @@ internal sealed partial class OverridesPage : NativePage
                     "external-controller" => L("控制器端口"), var other => other
                 };
                 item.Children.Add(Dashboard.Line(Label(key, true), Label(StepChange(field)), 360));
+                var delta = field.Get("delta");
+                if (delta.Int("first") is > 0 and var first)
+                {
+                    var added = delta.Int("added");
+                    var removed = delta.Int("removed");
+                    item.Children.Add(Label(added == 0 && removed == 0
+                        ? LF($"从第 {first} 条开始调整顺序")
+                        : LF($"首处差异在第 {first} 条 · 新增 {added} 条 · 移除 {removed} 条"), true));
+                }
             }
             if (step.Int("otherChanges") is > 0 and var count)
                 item.Children.Add(Label(LF($"另有 {count} 个字段变更，详情见脱敏文档。"), true));
@@ -331,32 +342,113 @@ internal sealed partial class OverridesPage : NativePage
         return list;
     }
 
+    private static StackPanel CompareRuntime(JsonElement result)
+    {
+        var summary = result.Get("summary");
+        var live = result.Get("live");
+        var lastWrite = new Dictionary<string, int>();
+        int index = 0;
+        foreach (var step in result.Get("steps").Rows())
+        {
+            ++index;
+            if (step.Bool("skipped")) continue;
+            foreach (var field in step.Get("fields").Rows()) lastWrite[field.Str("key")] = index;
+        }
+        var rows = Stack(Dashboard.Columns(Label(L("设置项"), true), Label(L("覆写结果"), true), Label(L("内核运行值"), true)));
+        foreach (var (key, title) in new[] { ("mode", L("出站模式")), ("find-process-mode", L("进程识别")),
+            ("tun.enable", L("TUN 模式")), ("tun.device", L("TUN 网卡")), ("rules", L("规则数量")) })
+        {
+            var value = summary.Get(key);
+            var running = live.Get(key);
+            var source = lastWrite.TryGetValue(key, out int step)
+                ? LF($"第 {step} 步") : value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? "" : L("原配置");
+            var field = Stack(Dashboard.Heading(title));
+            field.Spacing = 2;
+            if (source.Length > 0) field.Children.Add(Label(source, true));
+            var actual = Stack(Label(ValueLabel(key, running, L("未确认"))));
+            actual.Spacing = 2;
+            if (value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.Object)
+                && running.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.Object)
+                && !JsonElement.DeepEquals(value, running))
+                actual.Children.Add(Dashboard.Heading(L("与预演不同"), true));
+            rows.Children.Add(Dashboard.Columns(field, Label(ValueLabel(key, value, L("未指定"))), actual));
+        }
+        return Stack(Card("", rows), Label(L("运行值取自打开预演时的内核。本地规则和内核设置也会影响结果，规则条数相同不代表内容或顺序相同。"), true));
+    }
+
     private async Task Preview()
     {
         var result = await Call("overrides:preview");
-        string warnings = string.Join("\n", Strings(result.Get("warnings")));
-        if (result.Bool("unavailable")) { await Notice(L("无法预演"), warnings); return; }
         if (XamlRoot == null) return;
+        if (result.Bool("unavailable"))
+        {
+            await Notice(L("无法预演"), string.Join("\n", Strings(result.Get("warnings"))));
+            return;
+        }
+        await PreviewDialog(result).ShowAsync();
+    }
 
-        var mode = Choice(L("查看文档"), [L("逐步对比"), L("应用覆写后"), L("应用覆写前")]);
+    private static AppDialog PreviewDialog(JsonElement result)
+    {
+        var mode = Choice(L("查看文档"), [L("逐步对比"), L("运行对照"), L("应用覆写后"), L("应用覆写前")]);
         var steps = PreviewSteps(result.Get("steps"));
+        var runtime = CompareRuntime(result);
         var content = Field("YAML", "", 13);
         content.IsReadOnly = true;
+        var warnings = string.Join("\n", Strings(result.Get("warnings")));
         var view = new Border { Child = steps };
-        var scroll = ScrollContent(view);
+        var scroll = ScrollContent(warnings.Length == 0 ? view : Stack(Label(warnings), view), 440);
         mode.SelectionChanged += (_, _) =>
         {
-            if (mode.SelectedIndex == 0) view.Child = steps;
-            else
+            switch (mode.SelectedIndex)
             {
-                content.Text = result.Str(mode.SelectedIndex == 1 ? "appliedText" : "baseText");
-                view.Child = content;
+                case 0: view.Child = steps; break;
+                case 1: view.Child = runtime; break;
+                default:
+                    content.Text = result.Str(mode.SelectedIndex == 2 ? "appliedText" : "baseText");
+                    view.Child = content;
+                    break;
             }
             scroll.ChangeView(null, 0, null, true);
         };
-        var panel = Stack(mode);
-        if (warnings.Length > 0) panel.Children.Add(Label(warnings));
-        panel.Children.Add(scroll);
-        await Dialog(L("覆写预演（已脱敏）"), panel).ShowAsync();
+        var panel = new Grid
+        {
+            RowSpacing = 10,
+            RowDefinitions = { new() { Height = GridLength.Auto }, new() },
+            Children = { mode, scroll }
+        };
+        Grid.SetRow(scroll, 1);
+        return Dialog(L("覆写预演（已脱敏）"), panel);
+    }
+
+    internal async Task CheckPreviewAsync(Func<Task> capture)
+    {
+        if (!Smoke.Enabled || !IsLoaded) throw new InvalidOperationException();
+        var result = JsonSerializer.Deserialize<JsonElement>("""
+            {
+              "steps":[{"name":"Home","kind":"yaml","scope":"profile","fields":[
+                {"key":"mode","before":"global","after":"rule"},
+                {"key":"rules","before":17,"after":17,"delta":{"first":2,"added":0,"removed":0}}
+              ]}],
+              "summary":{"mode":"rule","find-process-mode":"strict","tun.enable":true,"tun.device":"Mihomo","rules":17},
+              "live":{"mode":"global","tun.enable":true,"tun.device":"Mihomo","rules":19}
+            }
+            """);
+        var dialog = PreviewDialog(result);
+        var pending = dialog.ShowAsync();
+        bool Has(string text) => MainWindow.Descendants<TextBlock>(dialog).Any(t => t.Text == text && t.IsLoaded && t.ActualWidth > 0);
+        try
+        {
+            await Ui.Window.WaitForViewAsync(() => Has(LF($"从第 {2} 条开始调整顺序")), "A rule reorder lost its first changed position.");
+            var mode = MainWindow.Descendants<ComboBox>(dialog).Single();
+            mode.SelectedIndex = 1;
+            await Ui.Window.WaitForViewAsync(() => Has(L("未确认")) && Has(L("与预演不同")) && Has(LF($"第 {1} 步")),
+                "The comparison lost the source, unconfirmed readback or mismatch.");
+            await capture();
+            mode.SelectedIndex = 0;
+            await Ui.Window.WaitForViewAsync(() => Has("global → rule"), "Cannot return to override steps.");
+        }
+        finally { dialog.Hide(); }
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
     }
 }

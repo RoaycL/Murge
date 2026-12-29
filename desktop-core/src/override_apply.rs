@@ -14,7 +14,7 @@
 //! rules; output may still differ byte-wise (no 80-column folding), which is
 //! semantically neutral for mihomo.
 
-mod preview;
+pub(crate) mod preview;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -265,23 +265,14 @@ pub(crate) fn apply_with_rule_owners(
     apply(base, items, owners, None)
 }
 
-pub(crate) fn preview_overrides(
-    base: &str,
-    items: &[OverrideItem],
-) -> (ApplyOverridesResult, Vec<Value>) {
-    let mut steps = Vec::new();
-    let result = apply(base, items, None, Some(&mut steps));
-    (result, steps)
-}
-
 fn apply(
     base: &str,
     items: &[OverrideItem],
     mut owners: Option<&mut RuleOwners>,
-    mut steps: Option<&mut Vec<Value>>,
+    mut trace: Option<&mut preview::Trace>,
 ) -> ApplyOverridesResult {
     let runnable: Vec<&OverrideItem> = items.iter().filter(|item| is_runnable(item)).collect();
-    if runnable.is_empty() {
+    if runnable.is_empty() && trace.is_none() {
         return ApplyOverridesResult {
             text: base.to_string(),
             warnings: Vec::new(),
@@ -301,12 +292,11 @@ fn apply(
     let mut ordered: Vec<&OverrideItem> = runnable;
     ordered.sort_by_key(|item| item.order);
     for item in ordered {
-        let mut changes = preview::Changes::default();
         let prior_warnings = warnings.len();
         if item.kind == KIND_YAML {
             let Some(r#override) = parse_yaml_to_object(&item.content) else {
-                if let Some(steps) = steps.as_deref_mut() {
-                    steps.push(changes.finish(item, 1, true));
+                if let Some(changes) = trace.as_deref_mut() {
+                    changes.finish(item, 1, true);
                 }
                 warnings.push(format!(
                     "覆写「{}」YAML 解析失败，已跳过",
@@ -314,7 +304,7 @@ fn apply(
                 ));
                 continue;
             };
-            let before = steps.as_ref().map(|_| {
+            let before = trace.as_ref().map(|_| {
                 r#override
                     .keys()
                     .map(|raw| merge_key(raw).0)
@@ -326,14 +316,14 @@ fn apply(
                 &r#override,
                 owners.as_deref_mut().map(|v| (v, item)),
             );
-            if let Some(previous) = before {
+            if let (Some(changes), Some(previous)) = (trace.as_deref_mut(), before) {
                 changes.yaml(previous, &config);
             }
         } else {
             // JS kind: the sealed sandbox (see module doc).
             let result =
                 crate::js_sandbox::run_js_override(&item.content, &Value::Object(config.clone()));
-            if let Some(steps) = steps.as_deref_mut() {
+            if let Some(changes) = trace.as_deref_mut() {
                 // Both exception text and console messages can contain the
                 // entire configuration. Only fixed diagnostics cross IPC.
                 if result.failed {
@@ -341,7 +331,7 @@ fn apply(
                         "覆写「{}」脚本执行失败，已跳过",
                         preview::name(item)
                     ));
-                    steps.push(changes.finish(item, 1, true));
+                    changes.finish(item, 1, true);
                     continue;
                 }
                 if !result.warnings.is_empty() {
@@ -364,7 +354,7 @@ fn apply(
             }
             config = match result.next {
                 Value::Object(map) => {
-                    if steps.is_some() {
+                    if let Some(changes) = trace.as_deref_mut() {
                         changes.script(&config, &map);
                     }
                     if let Some(owners) = owners.as_deref_mut() {
@@ -377,13 +367,23 @@ fn apply(
                 _ => continue,
             };
         }
-        if let Some(steps) = steps.as_deref_mut() {
-            steps.push(changes.finish(item, warnings.len() - prior_warnings, false));
+        if let Some(changes) = trace.as_deref_mut() {
+            changes.finish(item, warnings.len() - prior_warnings, false);
         }
     }
 
+    let config = Value::Object(config);
+    if let Some(trace) = trace {
+        trace.capture(&config);
+        if trace.steps.is_empty() {
+            return ApplyOverridesResult {
+                text: base.to_owned(),
+                warnings,
+            };
+        }
+    }
     ApplyOverridesResult {
-        text: stringify_yaml(Value::Object(config)),
+        text: stringify_yaml(config),
         warnings,
     }
 }

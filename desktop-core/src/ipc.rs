@@ -679,6 +679,14 @@ pub async fn dispatch(
         "profiles:activate" => {
             let _gate = runtime_update_guard().await?;
             let id = required_string(payload, 0, "profiles:activate id")?;
+            let scene = arg(payload, 1).filter(|v| !v.is_null());
+            if let Some(expected) = scene {
+                if expected["revision"].as_u64() != Some(profiles.repository.activation()) {
+                    return Err(IpcError::invalid_argument(
+                        "当前网络或配置已改变，已取消切换。",
+                    ));
+                }
+            }
             if let Some(document) = profiles.get(&id)?["document"].as_str() {
                 profiles
                     .check_semantics(document, ValidationTarget::Live(Some(id.clone())))
@@ -697,6 +705,23 @@ pub async fn dispatch(
             } else {
                 None
             };
+            // Semantic validation and connection enumeration can both block.
+            // Check again inside the gate, immediately before changing the pointer.
+            if let Some(expected) = scene {
+                let (current, _) = crate::network_name::current_scene().await?;
+                if !current.is_some_and(|identity| {
+                    Some(identity.key.as_str()) == expected["key"].as_str()
+                        && identity.binding.as_deref() == expected["binding"].as_str()
+                        && expected["automatic"]
+                            .as_bool()
+                            .is_some_and(|automatic| !automatic || identity.binding.is_some())
+                }) || expected["revision"].as_u64() != Some(profiles.repository.activation())
+                {
+                    return Err(IpcError::invalid_argument(
+                        "当前网络或配置已改变，已取消切换。",
+                    ));
+                }
+            }
             let meta = profiles.activate(&id)?;
             let result = profile_reload_step(
                 profiles,
@@ -714,6 +739,18 @@ pub async fn dispatch(
                 restore_active(profiles, &previous_active);
             }
             result?;
+            if let Some(expected) = scene {
+                let mode = if expected["automatic"] == true {
+                    "automatic"
+                } else {
+                    "confirmed"
+                };
+                crate::file_log::app_log(
+                    crate::file_log::FileLogLevel::Info,
+                    "profiles",
+                    &format!("action=network-scene mode={mode} result=applied"),
+                );
+            }
             // A failed hot reload can fall back to a successful restart.
             // Every connection on that replacement core is new.
             if let Some(previous) =
@@ -1059,7 +1096,33 @@ pub async fn dispatch(
             })
             .await
         }
-        "overrides:preview" => overrides.preview(),
+        "overrides:preview" => {
+            let revision = profiles.repository.activation();
+            let status = kernel.get_status_value();
+            let tun_config = enhancements::coerce_tun_config(&models.tun_config.get());
+            let device = tun_config["device"].as_str().unwrap_or_default();
+            let mut result = overrides.preview(device)?;
+            if result["unavailable"] == true {
+                return Ok(result);
+            }
+            if status["phase"] == "running" {
+                if let Ok(client) = controller_client(models) {
+                    result["live"] =
+                        crate::override_service::preview_readback(&client, device).await;
+                }
+                let current = kernel.get_status_value();
+                if current["phase"] != "running"
+                    || status["pid"] != current["pid"]
+                    || status["startedAt"] != current["startedAt"]
+                {
+                    result["live"] = Value::Null;
+                }
+            }
+            if profiles.repository.activation() != revision {
+                return Err(IpcError::invalid_argument("当前配置已切换，请刷新后重试。"));
+            }
+            Ok(result)
+        }
         "overrides:validate" => overrides.validate(),
         "overrides:last-known-good" => overrides.last_known_good(),
         "overrides:reset-to-last-good" => {
@@ -1357,13 +1420,18 @@ pub async fn dispatch(
             let data = controller_client(models)?.get_proxies().await?;
             Ok(crate::diagnostics::global_route(&data["proxies"]))
         }
-        "network:identity" => tokio::task::spawn_blocking(|| {
-            Ok(crate::network_name::snapshot()
-                .and_then(|s| s.scene_key())
-                .map_or(Value::Null, Value::String))
-        })
-        .await
-        .map_err(|_| IpcError::internal("无法读取当前网络"))?,
+        "network:identity" => {
+            let revision = profiles.repository.activation();
+            let (scene, offline) = crate::network_name::current_scene().await?;
+            if arg(payload, 0).and_then(Value::as_str) == Some("scene") {
+                return Ok(serde_json::json!({
+                    "key": scene.as_ref().map(|s| &s.key),
+                    "binding": scene.as_ref().and_then(|s| s.binding.as_deref()),
+                    "revision": revision, "offline": offline
+                }));
+            }
+            Ok(scene.map_or(Value::Null, |s| Value::String(s.key)))
+        }
         "mihomo:get-proxies" => Ok(controller_client(models)?.get_proxies().await?),
         "mihomo:select-proxy" => {
             // ProxySelectionGateway parity: the attribution -> PUT -> durable
@@ -3871,6 +3939,32 @@ mod tests {
             error.0
         );
         assert_eq!(f.profiles.get_active().unwrap()["meta"]["id"], active["id"]);
+    }
+
+    #[tokio::test]
+    async fn stale_network_scene_cannot_replace_a_manual_profile_switch() {
+        use serde_json::json;
+        let f = fixtures();
+        let source = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let first = f
+            .profiles
+            .import(&json!({"name":"a","document":source,"activate":true}))
+            .unwrap();
+        let revision = f.profiles.repository.activation();
+        let second = f
+            .profiles
+            .import(&json!({"name":"b","document":source,"activate":true}))
+            .unwrap();
+        for expected in [
+            json!({"revision":revision,"key":"unknown","automatic":true}),
+            json!({"revision":f.profiles.repository.activation(),"key":"unknown","automatic":true}),
+        ] {
+            let error = call_dispatch(&f, "profiles:activate", json!([first["id"], expected]))
+                .await
+                .unwrap_err();
+            assert!(error.0.contains("已取消切换"));
+            assert_eq!(f.profiles.get_active().unwrap()["meta"]["id"], second["id"]);
+        }
     }
 
     #[tokio::test]

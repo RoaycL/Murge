@@ -64,6 +64,21 @@ pub struct OverrideService {
     state: Mutex<State>,
 }
 
+/// A failed endpoint does not invalidate the preview or the other reading.
+/// This only reads the controller. Rebuilding the live config would run the
+/// user's scripts a second time and would not tell us what is actually loaded.
+pub(crate) async fn preview_readback(client: &crate::mihomo::MihomoClient, device: &str) -> Value {
+    use tokio::time::{timeout, Duration};
+    let budget = Duration::from_secs(2);
+    let (config, rules) = tokio::join!(
+        timeout(budget, client.get_config()),
+        timeout(budget, client.get_rules())
+    );
+    let config = config.ok().and_then(Result::ok).unwrap_or_default();
+    let rules = rules.ok().and_then(Result::ok).unwrap_or_default();
+    crate::override_apply::preview::summary(&config, &rules["rules"], device)
+}
+
 impl OverrideService {
     pub fn new(app_data_base: Option<PathBuf>) -> Self {
         OverrideService {
@@ -367,7 +382,7 @@ impl OverrideService {
 
     /// Redacted preview of what the effective override set does to the active
     /// profile document.
-    pub fn preview(&self) -> Result<Value, IpcError> {
+    pub fn preview(&self, local_device: &str) -> Result<Value, IpcError> {
         let mut state = self.guard();
         self.ensure_loaded(&mut state);
         let base = self
@@ -384,9 +399,11 @@ impl OverrideService {
         };
         let effective = self.effective_overrides(&state, profile_id.as_deref());
         drop(state);
-        let (result, steps) = crate::override_apply::preview_overrides(&document, &effective);
+        let (result, steps, summary) =
+            crate::override_apply::preview::run(&document, &effective, local_device);
         Ok(json!({
             "steps": steps,
+            "summary": summary,
             "baseText": redact_override_content(&crate::redact::redact_credentials(&document)),
             "appliedText": redact_override_content(&crate::redact::redact_credentials(&result.text)),
             "warnings": result.warnings,
@@ -636,7 +653,7 @@ mod tests {
     fn preview_without_active_profile_is_unavailable() {
         let (_temp, service) = service();
         service.create(&input("A", "yaml", "port: 1\n")).unwrap();
-        let preview = service.preview().unwrap();
+        let preview = service.preview("").unwrap();
         assert_eq!(preview["unavailable"], true);
         assert_eq!(preview["warnings"][0], "当前没有活动的订阅，无法预演覆写");
     }
@@ -653,7 +670,7 @@ mod tests {
             let document = fs::read_to_string(temp.path().join("base.yaml")).ok()?;
             Some((document, Some("profile-1".to_string())))
         }));
-        let preview = service.preview().unwrap();
+        let preview = service.preview("").unwrap();
         assert_eq!(preview["unavailable"], false);
         assert!(
             !preview["baseText"].as_str().unwrap().contains("hunter2"),
@@ -699,7 +716,7 @@ mod tests {
         let service = service.with_base_resolver(Box::new(|| {
             Some(("mode: rule\nsecret: never-print-this\nurl: https://example.com/sub?token=never-print-this\nrules: [b, c]\n".to_owned(), Some("p1".to_owned())))
         }));
-        let preview = service.preview().unwrap();
+        let preview = service.preview("").unwrap();
         assert!(!preview.to_string().contains("never-print-this"));
         let steps = preview["steps"].as_array().unwrap();
         assert_eq!(steps.len(), 3);
@@ -732,7 +749,7 @@ mod tests {
         let service = service.with_base_resolver(Box::new(|| {
             Some(("dns: {enable: true, nameserver: [old]}\ntun: {enable: true, stack: system}\nsniffer: {force-domain: [old]}\n".into(), None))
         }));
-        let preview = service.preview().unwrap();
+        let preview = service.preview("").unwrap();
         let keys = |step: usize| {
             let mut keys: Vec<_> = preview["steps"][step]["fields"]
                 .as_array()
@@ -745,6 +762,119 @@ mod tests {
         };
         assert_eq!(keys(0), ["dns", "sniffer", "tun.stack"]);
         assert_eq!(keys(1), ["dns.enable", "sniffer.enable", "tun.enable"]);
+    }
+
+    #[test]
+    fn preview_distinguishes_same_count_replacements_reorders_and_device_changes() {
+        let (_temp, service) = service();
+        service
+            .create(&input(
+                "moved",
+                "yaml",
+                "tun: {device: Murge TUN}\nrules: [first, hidden, second, hidden]\n",
+            ))
+            .unwrap();
+        service
+            .create(&input(
+                "changed",
+                "js",
+                "function main(c) { c.rules[3]='new'; c.tun.device='Local TUN'; c.mode='direct'; }",
+            ))
+            .unwrap();
+        let service = service.with_base_resolver(Box::new(|| Some((
+            "tun: {device: Mihomo, enable: true}\nrules: [first, second, hidden, hidden]\nmode: global\nfind-process-mode: strict\n".into(),
+            None
+        ))));
+        let preview = service.preview("Local TUN").unwrap();
+        let steps = &preview["steps"];
+        let field = |i: usize, name: &str| {
+            steps[i]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["key"] == name)
+                .unwrap()
+        };
+        assert_eq!(
+            field(0, "rules")["delta"],
+            json!({"first":2,"added":0,"removed":0})
+        );
+        assert_eq!(
+            field(1, "rules")["delta"],
+            json!({"first":4,"added":1,"removed":1})
+        );
+        assert!(!steps.to_string().contains("hidden"));
+        assert_eq!(field(0, "tun.device")["before"], "Mihomo");
+        assert_eq!(field(0, "tun.device")["after"], "Murge TUN");
+        assert_eq!(field(1, "tun.device")["after"], "Local TUN");
+        assert_eq!(
+            preview["summary"],
+            json!({
+                "mode":"direct","tun.device":"Local TUN","tun.enable":true,"rules":4,"find-process-mode":"strict"
+            })
+        );
+    }
+
+    #[test]
+    fn preview_preserves_unmodified_text_and_hides_intermediate_script_data() {
+        let (_temp, service) = service();
+        let base = "# comment\nmode: global\nrules: []\n";
+        let service = service.with_base_resolver(Box::new(move || Some((base.into(), None))));
+        let preview = service.preview("").unwrap();
+        assert_eq!(preview["appliedText"], base);
+        assert_eq!(preview["summary"]["mode"], "global");
+        assert_eq!(preview["summary"]["rules"], 0);
+        service
+            .create(&input(
+                "script",
+                "js",
+                "function main(c) { c.tun={device:'private-name'}; c.rules=['private-rule']; }",
+            ))
+            .unwrap();
+        service
+            .create(&input(
+                "reset",
+                "js",
+                "function main(c) { delete c.tun; delete c.rules; }",
+            ))
+            .unwrap();
+        let preview = service.preview("").unwrap();
+        assert!(!preview.to_string().contains("private-"));
+        assert!(preview["summary"]["rules"].is_null());
+        let rules = preview["steps"][1]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "rules")
+            .unwrap();
+        assert_eq!(rules["delta"], json!({"first":1,"removed":1,"added":0}));
+    }
+
+    #[tokio::test]
+    async fn preview_partial_readback_never_substitutes_preview_defaults_or_exports_controller_data(
+    ) {
+        use crate::mihomo::{mock_controller::MockServer, MihomoClient};
+        for error in ["/rules", "/configs"] {
+            let server = MockServer::start("s3cret", move |_, path, _| {
+                match path {
+                p if p==error => (500, "private-error".into()),
+                "/configs" => (200, r#"{"mode":"global","secret":"private-key","tun":{"device":"private-device"}}"#.into()),
+                "/rules" => (200, r#"{"rules":[{"index":0,"type":"Domain","payload":"private-domain","proxy":"private-node","size":1}]}"#.into()),
+                _ => (404, String::new()),
+            }
+            });
+            let client = MihomoClient::new(server.port, "s3cret").unwrap();
+            let actual = preview_readback(&client, "").await;
+            assert!(!actual.to_string().contains("private-"));
+            if error == "/rules" {
+                assert_eq!(actual["mode"], "global");
+                assert_eq!(actual["tun.device"]["masked"], true);
+                assert!(actual["rules"].is_null());
+            } else {
+                assert!(actual["mode"].is_null());
+                assert_eq!(actual["rules"], 1);
+            }
+        }
     }
 
     #[test]
@@ -771,7 +901,7 @@ mod tests {
         let service = service.with_base_resolver(Box::new(|| {
             Some(("mode: rule\nsecret: never-print-this\n".into(), None))
         }));
-        let preview = service.preview().unwrap();
+        let preview = service.preview("").unwrap();
         assert!(!preview.to_string().contains("never-print-this"));
         let steps = &preview["steps"];
         assert_eq!(steps[0]["skipped"], true);
@@ -876,7 +1006,7 @@ mod tests {
                 Some("p1".to_string()),
             ))
         }));
-        let mut preview = service.preview().unwrap();
+        let mut preview = service.preview("").unwrap();
         assert_eq!(preview["steps"].as_array().unwrap().len(), 2);
         assert_eq!(preview["steps"][0]["name"], "G");
         assert_eq!(preview["steps"][1]["name"], "P");

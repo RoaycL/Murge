@@ -112,7 +112,7 @@ internal sealed partial class ActivityPage : NativePage
         context.Visibility = Visibility.Collapsed;
         context.SizeChanged += (_, e) => WrapContext(e.NewSize.Width);
         offline = Stack(network, Row(Link(L("前往概览"), "/overview"), Link(L("管理配置"), "/profiles"),
-            Dashboard.Quiet(L("网络信息"), ShowNetwork)));
+            Dashboard.Quiet(L("网络信息"), ShowNetwork), Dashboard.Quiet(L("网络诊断"), OpenDiagnostics)));
         Body.Spacing = 6;
         Body.Children.Add(offline);
         Body.Children.Add(context);
@@ -452,11 +452,7 @@ internal sealed partial class ActivityPage : NativePage
         if (IsLoaded) await Ui.Window.RefreshAsync();
     }
 
-    private async Task OpenDiagnostics()
-    {
-        _ = RefreshLatency();
-        await ShowNetwork();
-    }
+    private Task OpenDiagnostics() => NetworkHealth.ShowAsync(ShowNetwork);
 
     private async Task RefreshLatency()
     {

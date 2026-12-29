@@ -431,6 +431,7 @@ internal sealed partial class ActivityPage
         live.Visibility = context.Visibility = offline.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         Body.ContextFlyout = ActivityMenu();
         ApplyCards(next);
+        Ui.Window.ResumePendingScene();
         if (live.Visibility == Visibility.Visible) await Ui.Window.RefreshAsync();
     }
 

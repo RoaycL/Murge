@@ -697,6 +697,7 @@ public sealed partial class MainWindow
         }
 
         await CheckCardLayoutAsync(page, suffix);
+        await CheckTrafficHistoryAsync(page, suffix);
         int sources = (await Ui.Call("network-metadata:get-providers")).Rows().Count();
         await page.ShowNetwork();
         var drawer = page.ReportDrawer;
@@ -705,7 +706,7 @@ public sealed partial class MainWindow
         var grids = Descendants<Grid>(drawer.Pane).ToArray();
         var providers = grids.Where(row => row.Tag is "network-provider").ToArray();
         var services = grids.Where(row => row.Tag is "network-service").ToArray();
-        if (sources == 0 || providers.Length != sources || providers.Any(row => row.Children[1] is not TextBlock { Text: "—" }) ||
+        if (sources == 0 || providers.Length != sources || providers.Any(row => ((TextBlock)row.Children[1]).Text != L("待查询")) ||
             services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
             (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")
             throw new InvalidOperationException("Opening network details should list all sources and services without starting external checks.");
@@ -713,11 +714,26 @@ public sealed partial class MainWindow
         await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-drawer"));
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The network information drawer did not detach.");
-        if (suffix.Length == 0) await CheckActivityResumeAsync(page);
+        if (suffix.Length == 0)
+        {
+            await CheckNetworkActionsAsync(page);
+            await CheckActivityResumeAsync(page);
+        }
     }
 
     private void CheckDrawerBrush(SplitView drawer)
     {
+        var boundary = drawer.ActualWidth - drawer.OpenPaneLength;
+        if (drawer.DisplayMode != SplitViewDisplayMode.Inline || drawer.Background == null ||
+            drawer.Content is not DrawerShade { IsHitTestVisible: false } ||
+            boundary <= 0 || !OutsideDrawer(drawer, boundary - 1) || OutsideDrawer(drawer, boundary) ||
+            OutsideDrawer(drawer, drawer.ActualWidth - 1))
+            throw new InvalidOperationException("A detail drawer can dismiss taps in the pane or pass taps through the shade.");
+        var header = Descendants<Button>(drawer.Pane)
+            .Where(b => b.IsLoaded && b.IsEnabled && b.ActualWidth > 0 && b.ActualHeight > 0)
+            .OrderBy(b => b.TransformToVisual(drawer).TransformPoint(new(0, 0)).Y)
+            .First(b => b.TransformToVisual(drawer).TransformPoint(new(0, 0)).Y >= 0);
+        CheckButtonHit(header);
         if (drawer.Pane is not Border { Background: DrawerBrush brush } ||
             brush.FallbackColor != PopoverColor || brush.FilterActive != BlurBehindDrawers)
             throw new InvalidOperationException($"Drawer failed to apply the current theme and effects (blur={BlurBehindDrawers}).");
@@ -802,6 +818,7 @@ public sealed partial class MainWindow
             !dialog.Accept.IsEnabled || dialog.Accept.Content as string != L("保存") ||
             AutomationProperties.GetName(dialog.Panel) != L("重命名配置"))
             throw new InvalidOperationException($"Unexpected rename panel {dialog.Panel.ActualWidth} × {dialog.Panel.ActualHeight}.");
+        CheckButtonHit(dialog.Accept);
         await CaptureAsync(Smoke.ScreenshotPath($"profiles{suffix}-modal"));
         box.Text = " ";
         await WaitForViewAsync(() => !dialog.Accept.IsEnabled, "Rename prompt accepted a blank name.");

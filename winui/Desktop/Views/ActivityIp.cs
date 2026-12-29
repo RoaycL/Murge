@@ -28,36 +28,63 @@ internal sealed partial class ActivitySession
 
 internal sealed class ExitLookup
 {
-    internal Dictionary<string, JsonElement> Results { get; } = new();
+    private readonly Dictionary<string, (JsonElement State, JsonElement LastGood, long Next)> rows = new();
     internal JsonElement Current { get; private set; }
     internal string? Error { get; private set; }
     private Task? pending;
     private long next;
     internal bool Busy => pending is { IsCompleted: false };
+    internal Task Pending => pending ?? Task.CompletedTask;
     internal bool Due => !Busy && Environment.TickCount64 >= next;
+    internal bool NeedsLookup(string id) => Environment.TickCount64 >= rows.GetValueOrDefault(id).Next;
+    internal JsonElement State(string id) => rows.GetValueOrDefault(id).State;
+    internal JsonElement Metadata(string id) => rows.GetValueOrDefault(id).LastGood.Get("metadata");
 
     internal Task Resolve(Func<Task<JsonElement>> read) => Busy ? pending! : pending = Load(read);
 
+    private void Record(JsonElement result, bool selected)
+    {
+        var id = result.Str("provider");
+        if (id.Length == 0) throw new InvalidOperationException(L("数据源返回了无法解析的响应"));
+        bool ready = result.Str("phase") == "ready" && result.Get("metadata").Str("ip").Length != 0;
+        var lastGood = ready ? result : rows.GetValueOrDefault(id).LastGood;
+        long retry = Environment.TickCount64 + (ready ? 30 * 60_000 : 120_000);
+        rows[id] = (result, lastGood, result.Str("phase") == "idle" ? 0 : retry);
+        if (!selected) return;
+        Current = lastGood;
+        Error = ready || result.Str("phase") == "idle" ? null : L(result.Str("error", "查询失败，请重试"));
+        next = retry;
+    }
+
     private async Task Load(Func<Task<JsonElement>> read)
     {
-        try
+        try { Record(await read(), true); }
+        catch (Exception error)
         {
-            var result = await read();
-            var provider = result.Str("provider");
-            if (provider.Length != 0) Results[provider] = result;
-            if (result.Str("phase") == "ready" && result.Get("metadata").Str("ip").Length != 0)
-            {
-                Current = result;
-                Error = null;
-                next = Environment.TickCount64 + 30 * 60_000;
-                return;
-            }
-            if (Current.Str("provider") != provider) Current = default;
-            Error = result.Str("phase") == "idle" ? null : L(result.Str("error", "查询失败，请重试"));
+            Error = error.Message;
+            next = Environment.TickCount64 + 120_000;
         }
-        catch (Exception error) { Error = error.Message; }
-        // A failed refresh must neither erase a good reading nor poll every second.
-        next = Environment.TickCount64 + 120_000;
+    }
+
+    internal Task ResolveRows(string[] ids, string selected, Func<Task<JsonElement>> read)
+    {
+        async Task LoadRows()
+        {
+            JsonElement snapshot = default;
+            string? failure = null;
+            try { snapshot = await read(); }
+            catch (Exception error) { failure = error.Message; }
+            foreach (var id in ids)
+            {
+                var state = snapshot.Get("results").Rows().FirstOrDefault(r => r.Str("providerId") == id).Get("state");
+                if (state.Str("provider") != id || state.Str("phase") != "error" &&
+                    (state.Str("phase") != "ready" || state.Get("metadata").Str("ip").Length == 0))
+                    state = JsonSerializer.SerializeToElement(new { provider = id, phase = "error",
+                        error = failure ?? L("数据源返回了无法解析的响应") });
+                Record(state, id == selected);
+            }
+        }
+        return Busy ? pending! : pending = LoadRows();
     }
 }
 

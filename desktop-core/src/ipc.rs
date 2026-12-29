@@ -473,7 +473,10 @@ pub async fn dispatch(
         }
         "network-metadata:resolve-all" => {
             let force = crate::subscription::parse_optional_boolean(arg(payload, 0), "force")?;
-            Ok(metadata.resolve_all(force).await)
+            let ids = arg(payload, 1)
+                .map(crate::network_metadata::parse_provider_ids)
+                .transpose()?;
+            Ok(metadata.resolve_all(force, ids.as_deref()).await)
         }
         "app:get-info" => Ok(app_info::app_info(env!("CARGO_PKG_VERSION"))),
         // 自定义界面样式 (ui-style.json, part of the configuration backup).

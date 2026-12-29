@@ -22,11 +22,7 @@ internal sealed partial class ActivityPage
         return (long)decimal.Round(bytes, MidpointRounding.AwayFromZero);
     }
 
-    private readonly SplitView drawer = new()
-    {
-        DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
-        OpenPaneLength = 384, PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-    };
+    private readonly SplitView drawer = new();
     private readonly ScrollViewer details = new() { HorizontalScrollMode = ScrollMode.Disabled,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
@@ -104,98 +100,6 @@ internal sealed partial class ActivityPage
             OpenReport(L("网络检测"), tools);
         }
         return Task.CompletedTask;
-    }
-
-    private async Task ShowUsage()
-    {
-        var current = ++reportId;
-        string[] periods = ["1h", "24h", "7d", "30d"];
-        string[] metrics = ["total", "down", "up", "count"];
-        var window = LocalForms.Choice(L("统计周期"), new[] { L("当前小时"), L("24 小时"), L("7 天"), L("30 天") }, L("24 小时"));
-        var metric = LocalForms.Choice(L("时段排行依据"), new[] { L("总流量"), L("下载"), L("上传"), L("连接数") });
-        var output = Stack();
-        var busy = false;
-
-        async Task Load(bool clear)
-        {
-            if (busy) throw new InvalidOperationException(L("正在处理流量记录，请稍候。"));
-            if (clear && !await Confirm(L("清空全部流量历史"), L("将永久清除所有时段的流量、连接数和进程统计，不影响当前连接。确定继续吗？"))) return;
-            busy = true;
-            window.IsEnabled = metric.IsEnabled = false;
-            output.Children.Clear();
-            output.Children.Add(Label(L("正在读取本机记录…"), true));
-            try
-            {
-                if (clear)
-                {
-                    await Call("usage-history:clear");
-                    ++generation; // Ignore a pre-clear poll still waiting for the controller.
-                    Ui.Window.Activity.Traffic.Reset();
-                }
-                var today = DateTime.Today;
-                var month = today.AddDays(1 - today.Day);
-                var since = new DateTimeOffset(month.AddMonths(-1)).ToUnixTimeMilliseconds() - 3_600_000;
-                var hourly = await Call("usage-history:hourly", since);
-                var range = periods[window.SelectedIndex];
-                var by = metrics[metric.SelectedIndex];
-                var snapshot = await Call("usage-history:get-window", range);
-                var ranking = await Call("usage-history:rank", range, by, 8);
-                var processes = await Call("usage-history:process-ranking", range);
-                var capacity = await Call("usage-history:get-capacity");
-                if (!IsLoaded || current != reportId) return;
-                output.Children.Clear();
-                if (clear) output.Children.Add(Label(L("历史记录已清空。新流量将继续计入统计。")));
-                var totals = snapshot.Get("totals");
-                StackPanel Stat(string title, string value) => Stack(Label(title, true),
-                    new TextBlock { Text = value, Style = StyleFor("SubtitleTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
-                output.Children.Add(Dashboard.Pair(
-                    Dashboard.Columns(Stat(LF($"{window.SelectedItem}流量"), Format.Bytes(RecordedBytes(totals, "total"))),
-                        Stat(L("上传"), Format.Bytes(RecordedBytes(totals, "up")))),
-                    Dashboard.Columns(Stat(L("下载"), Format.Bytes(RecordedBytes(totals, "down"))),
-                        Stat(L("连接数"), totals.Int("count").ToString("N0"))), 580));
-                if (range is "7d" or "30d")
-                    output.Children.Add(Label(L("总量、时段排行和进程排行均按 UTC 自然日统计。"), true));
-                output.Children.Add(CalendarUsage(hourly, today, month));
-                var rows = ranking.Rows().Select(row =>
-                {
-                    var value = by == "count" ? LF($"{row.Int("value")} 条") : Format.Bytes(RecordedBytes(row, "value"));
-                    return Dashboard.Line(Label($"{row.Int("rank")}.    {LocalForms.Time(row.Int("bucketStart"))}"), Dashboard.Heading(value));
-                }).ToArray();
-                var periodsPanel = Stack(Dashboard.Heading(L("时段排行"), true),
-                    Label(LF($"按{metric.SelectedItem}排序，显示当地起始时间"), true));
-                foreach (var row in rows) periodsPanel.Children.Add(row);
-                if (rows.Length == 0) periodsPanel.Children.Add(Label(L("暂无记录"), true));
-                var entries = processes.Get("entries").Rows().Select((row, index) =>
-                    $"{index + 1}.   {row.Str("name")}    {Format.Bytes(RecordedBytes(row, "total"))}\n" +
-                    $"↑ {Format.Bytes(RecordedBytes(row, "up"))}    ↓ {Format.Bytes(RecordedBytes(row, "down"))}").ToArray();
-                var processesPanel = Stack(Dashboard.Heading(L("进程排行"), true),
-                    Label(LF($"已采集 {Format.Bytes(RecordedBytes(processes, "observedBytes"))}"), true));
-                if (entries.Length == 0) processesPanel.Children.Add(Label(L("尚未采集到进程用量。"), true));
-                else
-                {
-                    var list = new ListView { ItemsSource = entries, MaxHeight = 240, SelectionMode = ListViewSelectionMode.None };
-                    AutomationProperties.SetName(list, L("进程流量排行"));
-                    list.ContainerContentChanging += (_, args) =>
-                    {
-                        if (!args.InRecycleQueue) ToolTipService.SetToolTip(args.ItemContainer, args.Item);
-                    };
-                    processesPanel.Children.Add(list);
-                }
-                output.Children.Add(Dashboard.Pair(periodsPanel, processesPanel));
-                output.Children.Add(Label(LF($"本机最多保留 {capacity.Int("maxBuckets")} 条记录，覆盖 {capacity.Int("retentionHours")} 小时。"), true));
-            }
-            catch
-            {
-                output.Children.Clear();
-                output.Children.Add(Label(clear ? L("请重新读取历史记录，确认清理结果。") : L("读取失败，请重试。")));
-                throw;
-            }
-            finally { busy = false; window.IsEnabled = metric.IsEnabled = true; }
-        }
-
-        OpenReport(L("流量历史"), Row(window, metric, ActionButton(L("查询"), () => Load(false), true)),
-            output, Dashboard.Quiet(L("清空全部历史"), () => Load(true)));
-        await Load(false);
     }
 
     private static StackPanel CalendarUsage(JsonElement hourly, DateTime today, DateTime month, int selected = 0, Action<int>? changed = null)

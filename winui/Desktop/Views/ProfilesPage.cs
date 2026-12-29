@@ -11,12 +11,7 @@ internal sealed partial class ProfilesPage : NativePage
 {
     private readonly TextBox search = new() { PlaceholderText = L("搜索配置"), Width = 150, CornerRadius = new CornerRadius(15) };
     private Action? _render;
-    internal SplitView Details { get; } = new()
-    {
-        DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
-        OpenPaneLength = 384, Visibility = Visibility.Collapsed,
-        PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-    };
+    internal SplitView Details { get; } = new() { Visibility = Visibility.Collapsed };
     private Button? _origin;
     private readonly StackPanel contents = new() { Spacing = 0 };
     private readonly StackPanel actionsPanel = new() { Spacing = 8 };

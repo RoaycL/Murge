@@ -29,8 +29,7 @@
         </Style>
     </Page.Resources>
     <Grid x:Name="PageRoot">
-        <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
-                   LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
+        <SplitView x:Name="Drawer" Visibility="Collapsed">
             <SplitView.Pane>
                 <Border x:Name="Details" Style="{StaticResource PanelCard}"
                         Padding="20,28,10,20" Margin="0,12,12,12" CornerRadius="19"

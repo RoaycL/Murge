@@ -30,7 +30,6 @@ internal sealed partial class AppDialog : Grid
         Language = Locale.LanguageTag;
         TabFocusNavigation = KeyboardNavigationMode.Cycle;
         var shade = new Border { Background = (Brush)Application.Current.Resources["DialogShade"] };
-        shade.Tapped += (_, e) => { e.Handled = true; Hide(); };
         Children.Add(shade);
 
         heading = Views.Dashboard.Heading(title);
@@ -74,6 +73,13 @@ internal sealed partial class AppDialog : Grid
         AutomationProperties.SetIsDialog(Panel, true);
         Ui.Elevate(Panel);
         Children.Add(Panel);
+        shade.Tapped += (_, e) =>
+        {
+            e.Handled = true;
+            var point = e.GetPosition(Panel);
+            if (point.X < 0 || point.Y < 0 || point.X >= Panel.ActualWidth || point.Y >= Panel.ActualHeight)
+                Hide();
+        };
         Loaded += (_, _) => (InitialFocus ?? cancel).Focus(FocusState.Programmatic);
         KeyDown += (_, e) =>
         {

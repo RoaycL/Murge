@@ -54,8 +54,8 @@ public sealed partial class MainWindow
         var test = Descendants<Button>(drawer.Pane).Single(b => b.Name == "MemberTools");
         var left = test.TransformToVisual(drawer).TransformPoint(new(0, 0)).X;
         if (drawer.DisplayMode != SplitViewDisplayMode.Inline || test.ActualWidth <= 0 ||
-            policy.OutsideMemberPane(left - 4) || policy.OutsideMemberPane(left + test.ActualWidth + 4) ||
-            !policy.OutsideMemberPane(drawer.ActualWidth - drawer.OpenPaneLength - 1))
+            OutsideDrawer(drawer, left - 4) || OutsideDrawer(drawer, left + test.ActualWidth + 4) ||
+            !OutsideDrawer(drawer, drawer.ActualWidth - drawer.OpenPaneLength - 1))
             throw new InvalidOperationException("The test button and its gutters must be outside the group dismissal zone.");
 
         var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -46,16 +46,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         _groupIcon = new(GroupIcon);
         EnableSearch(this, GroupSearch, L("搜索策略组"), Management.Flyout as MenuFlyout);
         PrepareDrawer(this, PageRoot, Drawer, Dismiss);
-        // Native Overlay enables full-window light dismissal before its opening
-        // clip has settled. Keep the final pane footprint reserved from the first tap.
-        Drawer.Tapped += (_, e) =>
-        {
-            if (Drawer.IsPaneOpen && OutsideMemberPane(e.GetPosition(Drawer).X))
-            {
-                e.Handled = true;
-                Drawer.IsPaneOpen = false;
-            }
-        };
         MemberHeading.FontSize = Ui.Scale(23);
         GroupType.FontSize = Ui.Scale(11);
         var memberMenu = new MenuFlyout();
@@ -94,8 +84,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     }
 
     private void Manage(object sender, RoutedEventArgs args) => Ui.Navigate((string)((MenuFlyoutItem)sender).Tag);
-
-    internal bool OutsideMemberPane(double x) => x < Drawer.ActualWidth - Drawer.OpenPaneLength;
 
     internal void OpenMembers(string name)
     {
@@ -318,6 +306,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             tile.Button.Opacity = item.Bool("enabled", true) ? 1 : 0.55;
             return tile.Button;
         }
+        // The minute poll must not detach the owner of an open context menu.
+        if (NodeTiles.Content is Grid grid && grid.Children.OfType<Button>().Any(b => b.ContextFlyout?.IsOpen == true))
+            return;
         NodeTiles.Content = Cards(state.Get("settings").Get("nodes").Rows().Select(Node).Append(AddCard(false)));
         LocalPanel.Visibility = Visibility.Visible;
     }

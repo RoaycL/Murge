@@ -245,12 +245,27 @@ internal static class Ui
         };
     }
 
+    // Reserve the full final pane width, including gutters, from the first tap.
+    internal static bool OutsideDrawer(SplitView drawer, double x) =>
+        x < drawer.ActualWidth - drawer.OpenPaneLength;
+
     internal static void ConfigureDrawer(SplitView drawer)
     {
         var panel = (Border)drawer.Pane;
         panel.Background = new DrawerBrush();
         panel.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
-        drawer.LightDismissOverlayMode = LightDismissOverlayMode.Off;
+        // The window already hosts a full-size overlay. A second native
+        // light-dismiss layer can intercept the first press inside the pane.
+        drawer.DisplayMode = SplitViewDisplayMode.Inline;
+        drawer.PanePlacement = SplitViewPanePlacement.Right;
+        drawer.OpenPaneLength = 384;
+        drawer.Background = drawer.PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        drawer.Tapped += (_, e) =>
+        {
+            if (!drawer.IsPaneOpen || !OutsideDrawer(drawer, e.GetPosition(drawer).X)) return;
+            e.Handled = true;
+            drawer.IsPaneOpen = false;
+        };
         var shade = new DrawerShade();
         drawer.Content = shade;
         if (!Window.MotionEnabled || Smoke.Enabled)
@@ -262,10 +277,8 @@ internal static class Ui
         drawer.SizeChanged += (_, e) =>
         {
             drawer.OpenPaneLength = Math.Clamp(e.NewSize.Width - 28, 0, 384);
-            // Inline reserves the right column. Extend only the non-interactive
-            // backdrop underneath the floating panel to match the other drawers.
-            if (drawer.DisplayMode == SplitViewDisplayMode.Inline)
-                shade.Margin = new Thickness(0, 0, -drawer.OpenPaneLength, 0);
+            // Only the non-interactive backdrop extends underneath the pane.
+            shade.Margin = new Thickness(0, 0, -drawer.OpenPaneLength, 0);
         };
         drawer.KeyDown += (_, e) =>
         {

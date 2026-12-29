@@ -67,7 +67,7 @@ public sealed partial class MainWindow
                 Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "Work") &&
                 Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == L("未归因")),
                 "Period drill-down did not show its own applications and mixed profile attribution.");
-            await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-slot"));
+            await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-slot-drawer"));
             InvokeSmokeButton(ButtonById("HistoryReturn"));
             await WaitForViewAsync(() => !Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe"),
                 "The period drill-down did not return to the full view.");

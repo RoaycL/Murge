@@ -845,7 +845,7 @@ public sealed partial class MainWindow
 
     private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)
     {
-        await CheckPolicyDrawerAsync(policy);
+        await CheckPolicyDrawerAsync(policy, suffix);
         var card = Descendants<Button>(policy).Single(b => AutomationProperties.GetName(b) == "Smoke");
         var overlay = Descendants<Border>(card).Single(border => border.Name == "HoverFill");
         var background = card.Background;
@@ -1054,7 +1054,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("A duplicate shortcut was committed.");
             dialog.UpdateLayout();
             CheckButtonRows(dialog, "shortcut editor");
-            await CaptureAsync(Smoke.ScreenshotPath("shortcuts" + suffix));
+            await CaptureAsync(Smoke.ScreenshotPath($"shortcuts{suffix}-modal"));
         }
         finally { dialog.Hide(); }
         await open;
@@ -1092,7 +1092,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("No confirmed running mixed port was shown.");
             dialog.UpdateLayout();
             CheckButtonRows(dialog, "network diagnostics");
-            await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics"));
+            await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics-modal"));
         }
         finally { dialog.Hide(); }
         await open;

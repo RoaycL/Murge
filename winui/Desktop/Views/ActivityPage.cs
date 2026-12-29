@@ -315,7 +315,8 @@ internal sealed partial class ActivityPage : NativePage
         if (token.IsCancellationRequested || version != generation || routeVersion != session.Version) return;
         if (Unavailable(kernel) is { } message)
         {
-            live.Visibility = context.Visibility = Visibility.Collapsed;
+            if (!EditingCards) live.Visibility = Visibility.Collapsed;
+            context.Visibility = Visibility.Collapsed;
             UpdatePulse();
             offline.Visibility = Visibility.Visible;
             network.Text = message;
@@ -347,7 +348,7 @@ internal sealed partial class ActivityPage : NativePage
         UpdatePulse();
         mode = config.Str("mode");
         offline.Visibility = Visibility.Collapsed;
-        context.Visibility = Visibility.Visible;
+        context.Visibility = EditingCards ? Visibility.Collapsed : Visibility.Visible;
         networkName.Text = summary.Str("networkName", L("未识别网络"));
         profile.Text = summary.Str("profileName", L("管理配置"));
         modeName.Text = ModeLabel(mode);

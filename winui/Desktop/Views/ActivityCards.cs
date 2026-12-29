@@ -1,8 +1,10 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.ApplicationModel.DataTransfer;
@@ -232,7 +234,7 @@ internal sealed partial class ActivityPage
         live.SizeChanged += (_, args) =>
         {
             if (args.NewSize.Width <= 0) return;
-            var compact = args.NewSize.Width < 575;
+            var compact = args.NewSize.Width + live.Margin.Left + live.Margin.Right < 575;
             if (compact != singleColumn)
             {
                 singleColumn = compact;
@@ -245,7 +247,7 @@ internal sealed partial class ActivityPage
         warnings.Unchecked += (_, _) => ShowEvents();
         AddCard("events", L("应用事件"), Link(L("全部日志"), "/logs"), warnings, events);
         foreach (var card in cards.Values) Elevate(card.View);
-        EnableDrag();
+        SetupCardEditor();
         var saved = new List<string>();
         try
         {
@@ -293,33 +295,45 @@ internal sealed partial class ActivityPage
     private void ApplyCards(string[] layout)
     {
         order = layout;
+        foreach (var preview in previews) preview.Children.Clear();
+        previews.Clear();
         live.Children.Clear();
         live.ColumnDefinitions.Clear();
         live.RowDefinitions.Clear();
         int columns = singleColumn ? 2 : 4;
         for (int c = 0; c < columns; c++) live.ColumnDefinitions.Add(new ColumnDefinition());
         var occupied = new HashSet<int>();
-        foreach (var id in order.Where(id => !id.StartsWith('-')))
+        var visible = order.Where(id => !id.StartsWith('-')).ToArray();
+        if (EditingCards)
+        {
+            addCard.IsEnabled = visible.Length < order.Length;
+            resetCards.IsEnabled = !SameCards(order, InitialLayout());
+            cardHint.Text = LF($"已显示 {visible.Length} 张卡片。拖动排序，点击减号隐藏，右键可前移或后移。");
+        }
+        // A later half-width card must not fill a gap before an earlier
+        // full-width card. Otherwise moving Download after Connections is a no-op.
+        int slot = 0;
+        foreach (var id in visible)
         {
             int span = DoubleHeight(id) ? 2 : 1;
             int width = HalfWidth(id) ? 1 : 2;
-            int slot = 0;
             while (occupied.Contains(slot) || width == 2 && (slot % 2 != 0 || occupied.Contains(slot + 1))) slot++;
             int row = slot / columns;
             for (int i = 0; i < span; i++)
                 for (int j = 0; j < width; j++) occupied.Add(slot + i * columns + j);
             while (live.RowDefinitions.Count < row + span)
                 live.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var view = cards[id].View;
+            FrameworkElement view = EditingCards ? EditTile(id, visible) : cards[id].View;
             Grid.SetRow(view, row);
             Grid.SetRowSpan(view, span);
             Grid.SetColumn(view, slot % columns);
             Grid.SetColumnSpan(view, width);
-            if (previewId != id) live.Children.Add(view);
+            live.Children.Add(view);
+            slot += width;
         }
         SizeCards(live.ActualWidth);
         DrawDns();
-        refreshed = 0;
+        if (!EditingCards) refreshed = 0;
     }
 
     private static void SaveLayout(IEnumerable<string> items)
@@ -335,105 +349,233 @@ internal sealed partial class ActivityPage
         finally { File.Delete(temp); }
     }
 
-    private void EnableDrag()
-    {
-        string? source = null;
-        foreach (var (id, entry) in cards)
-        {
-            var view = entry.View;
-            view.CanDrag = view.AllowDrop = true;
-            view.DragStarting += (_, e) =>
-            {
-                if (drawer.IsPaneOpen) { e.Cancel = true; return; }
-                source = id;
-                e.Data.RequestedOperation = DataPackageOperation.Move;
-                e.Data.Properties.Title = entry.Title;
-                e.Data.SetData("application/x-murge-activity-card", id);
-            };
-            view.DragOver += (_, e) =>
-            {
-                if (source == null || source == id) return;
-                e.AcceptedOperation = DataPackageOperation.Move;
-                e.Handled = true;
-            };
-            view.Drop += (_, e) =>
-            {
-                if (source == null || source == id) return;
-                var items = order.ToList();
-                var target = items.IndexOf(id);
-                if (target < 0 || !items.Remove(source)) return;
-                items.Insert(target, source);
-                source = null;
-                e.Handled = true;
-                try
-                {
-                    SaveLayout(items);
-                    ApplyCards(items.ToArray());
-                }
-                catch (Exception error) { Ui.Window.Report(error, L("排列卡片")); }
-            };
-            view.DropCompleted += (_, _) => source = null;
-        }
-    }
+    private string[]? savedCards;
+    private string? draggedCard;
+    private readonly Grid cardCommands = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 12, 0),
+        Padding = new Thickness(0, 12, 0, 0), BorderThickness = new Thickness(0, 1, 0, 0),
+        BorderBrush = Color("DividerStrokeColorDefaultBrush") };
+    private readonly TextBlock cardHint = Caption("");
+    private readonly Button addCard = new() { Style = StyleFor("SecondaryAction"), MinHeight = 30 };
+    private Button resetCards = null!;
+    private readonly List<Grid> previews = [];
+    private bool EditingCards => savedCards != null;
+    internal bool HasCardEdits => savedCards != null && !SameCards(order, savedCards);
 
-    private async Task EditCards()
+    private static bool SameCards(string[] a, string[] b) =>
+        a.Where(id => !id.StartsWith('-')).SequenceEqual(b.Where(id => !id.StartsWith('-')));
+
+    private void SetupCardEditor()
     {
-        var items = order.ToList();
-        var list = new ListView { MaxHeight = 240 };
-        var add = new Button { Content = L("添加卡片") };
-        AutomationProperties.SetName(list, L("活动卡片顺序与显示状态"));
-        void Display(int selected)
+        // Keep the toolbar outside the scrolling document, even for tall or narrow dashboards.
+        var document = (ScrollViewer)Content;
+        Content = null;
+        Grid.SetRow(cardCommands, 1);
+        Content = new Grid
         {
-            add.IsEnabled = items.Any(key => key.StartsWith('-'));
-            list.ItemsSource = items.Select(id => $"{(id.StartsWith('-') ? L("隐藏") : L("显示"))}    {cards[id.TrimStart('-')].Title}").ToArray();
-            list.SelectedIndex = selected;
-        }
-        Button Edit(string title, int move)
+            RowDefinitions = { new(), new() { Height = GridLength.Auto } },
+            Children = { document, cardCommands }
+        };
+        cardHint.Visibility = Visibility.Collapsed;
+        cardHint.Margin = new Thickness(0, 0, 0, 5);
+        AutomationProperties.SetLiveSetting(cardHint, AutomationLiveSetting.Polite);
+        Body.Children.Insert(Body.Children.IndexOf(live), cardHint);
+        addCard.Content = new StackPanel
         {
-            var button = new Button { Content = title };
-            list.SelectionChanged += (_, _) =>
-            {
-                var index = list.SelectedIndex;
-                button.IsEnabled = index >= 0 && index + move >= 0 && index + move < items.Count;
-                if (move == 0 && index >= 0) button.Content = items[index].StartsWith('-') ? L("显示") : L("隐藏");
-            };
-            button.Click += (_, _) =>
-            {
-                var index = list.SelectedIndex;
-                var to = index + move;
-                if (index < 0 || to < 0 || to >= items.Count) return;
-                if (move == 0) items[index] = items[index].StartsWith('-') ? items[index][1..] : "-" + items[index];
-                else (items[index], items[to]) = (items[to], items[index]);
-                Display(to);
-            };
-            return button;
-        }
-        add.Click += (_, _) => ShowAddMenu(add, items, id =>
+            Orientation = Orientation.Horizontal, Spacing = 6,
+            Children = { new FontIcon { Glyph = "\uE710", FontSize = 12 }, new TextBlock { Text = L("添加卡片") } }
+        };
+        AutomationProperties.SetName(addCard, L("添加卡片"));
+        addCard.Click += (_, _) => ShowAddMenu();
+        resetCards = Dashboard.Quiet(L("恢复默认"), () =>
         {
-            items.Remove("-" + id);
-            items.Add(id);
-            Display(items.Count - 1);
-            list.ScrollIntoView(list.SelectedItem);
+            ApplyCards(InitialLayout());
+            document.ChangeView(null, 0, null, true);
+            return Task.CompletedTask;
         });
-        var controls = ActionRow(add, Edit(L("上移"), -1), Edit(L("下移"), 1), Edit(L("显示或隐藏"), 0), ActionButton(L("重置"), () =>
+        var cancel = ActionButton(L("取消"), () => FinishCards(false));
+        var save = ActionButton(L("保存"), () => FinishCards(true), true);
+        cardCommands.Children.Add(Dashboard.Line(Row(addCard, resetCards), ActionRow(cancel, save), 420));
+        KeyDown += async (_, e) =>
         {
-            items = InitialLayout().ToList();
-            Display(0);
-            return Task.CompletedTask;
-        }));
-        Display(0);
-        if (!await LocalForms.Edit(this, L("排列活动卡片"), L("保存"), () =>
-        {
-            SaveLayout(items);
-            return Task.CompletedTask;
-        }, list, controls)) return;
-        ApplyCards(items.ToArray());
-        await Ui.Window.RefreshAsync();
+            if (!EditingCards || e.Key != Windows.System.VirtualKey.Escape || previewId != null || Ui.Window.ActiveDialog != null) return;
+            e.Handled = true;
+            await FinishCards(false);
+        };
+        foreach (var (id, entry) in cards) EnableDrag(entry.View, id);
     }
 
-    private void ShowAddMenu(Button anchor, IEnumerable<string> items, Action<string> add)
+    private Task EditCards()
     {
-        if (anchor.XamlRoot is not { } root || !IsLoaded) return;
+        if (EditingCards || drawer.IsPaneOpen || live.Visibility != Visibility.Visible) return Task.CompletedTask;
+        savedCards = order;
+        context.Visibility = Visibility.Collapsed;
+        cardCommands.Visibility = cardHint.Visibility = Visibility.Visible;
+        Body.ContextFlyout = null;
+        live.Margin = new Thickness(9, 9, 4, 0);
+        ApplyCards(order);
+        FocusCard(order.First(id => !id.StartsWith('-')));
+        return Task.CompletedTask;
+    }
+
+    private async Task FinishCards(bool save)
+    {
+        if (savedCards == null || previewId != null) return;
+        // A failed write must leave both the draft and the cancel action intact.
+        if (save && HasCardEdits) SaveLayout(order);
+        var next = save ? order : savedCards;
+        savedCards = null;
+        draggedCard = null;
+        cardCommands.Visibility = cardHint.Visibility = Visibility.Collapsed;
+        live.Margin = new Thickness(0);
+        live.Visibility = context.Visibility = offline.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        Body.ContextFlyout = ActivityMenu();
+        ApplyCards(next);
+        if (live.Visibility == Visibility.Visible) await Ui.Window.RefreshAsync();
+    }
+
+    private void FocusCard(string id)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!IsLoaded || !EditingCards) return;
+            var tile = live.Children.OfType<Grid>().FirstOrDefault(g => g.Tag as string == id);
+            if (tile == null) return;
+            tile.Focus(FocusState.Programmatic);
+            tile.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        });
+    }
+
+    private void HideCard(string id)
+    {
+        var visible = order.Where(k => !k.StartsWith('-')).ToList();
+        int index = visible.IndexOf(id);
+        if (!EditingCards || index < 0 || visible.Count <= 1) return;
+        visible.RemoveAt(index);
+        ApplyCards(order.Select(k => k == id ? "-" + id : k).ToArray());
+        FocusCard(visible[Math.Min(index, visible.Count - 1)]);
+    }
+
+    private void RestoreCard(string id)
+    {
+        if (!EditingCards || !order.Contains("-" + id)) return;
+        ApplyCards(order.Where(k => k != "-" + id).Append(id).ToArray());
+        FocusCard(id);
+    }
+
+    private void MoveCard(string id, string target)
+    {
+        if (id == target || !EditingCards) return;
+        var items = order.ToList();
+        int at = items.IndexOf(target);
+        if (at < 0 || !items.Remove(id)) return;
+        items.Insert(at, id);
+        ApplyCards(items.ToArray());
+        FocusCard(id);
+    }
+
+    private void EnableDrag(FrameworkElement view, string id)
+    {
+        view.CanDrag = view.AllowDrop = true;
+        view.DragStarting += (_, e) =>
+        {
+            if (drawer.IsPaneOpen || previewId != null || !order.Contains(id)) { e.Cancel = true; return; }
+            draggedCard = id;
+            e.Data.RequestedOperation = DataPackageOperation.Move;
+            e.Data.Properties.Title = cards[id].Title;
+            e.Data.SetData("application/x-murge-activity-card", id);
+        };
+        view.DragOver += (_, e) =>
+        {
+            if (draggedCard == null || draggedCard == id) return;
+            e.AcceptedOperation = DataPackageOperation.Move;
+            e.Handled = true;
+        };
+        view.Drop += (_, e) =>
+        {
+            if (draggedCard is not { } source || source == id) return;
+            draggedCard = null;
+            e.Handled = true;
+            // A drag from the normal dashboard opens a draft too.
+            if (!EditingCards) _ = EditCards();
+            MoveCard(source, id);
+        };
+        view.DropCompleted += (_, _) => draggedCard = null;
+    }
+
+    private Grid EditTile(string id, string[] visible)
+    {
+        // Disable the preview's commands, including tab stops, without replacing
+        // the actual graph, metrics or traffic history with placeholder data.
+        var host = new Grid { Children = { cards[id].View } };
+        previews.Add(host);
+        var content = new ContentControl
+        {
+            Content = host, IsEnabled = false, IsHitTestVisible = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch
+        };
+        var outline = new Rectangle
+        {
+            Stroke = Color("AccentFillColorDefaultBrush"), StrokeDashArray = new DoubleCollection { 4, 3 },
+            Opacity = .55, RadiusX = 21, RadiusY = 21, Margin = new Thickness(-3), IsHitTestVisible = false
+        };
+        var title = cards[id].Title;
+        var hide = new Button
+        {
+            MinHeight = 0, MinWidth = 0, Width = 22, Height = 22, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(11), Margin = new Thickness(-8, -8, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Background = Color("TextFillColorSecondaryBrush"), IsEnabled = visible.Length > 1,
+            Content = new Border { Width = 10, Height = 2, CornerRadius = new CornerRadius(1), Background = Color("ContentPanelBrush") }
+        };
+        hide.Resources["ButtonBackgroundPointerOver"] = Color("TextFillColorPrimaryBrush");
+        hide.Resources["ButtonBackgroundPressed"] = Color("TextFillColorPrimaryBrush");
+        var hideTitle = LF($"隐藏「{title}」");
+        AutomationProperties.SetName(hide, hideTitle);
+        ToolTipService.SetToolTip(hide, hide.IsEnabled ? hideTitle : L("请至少显示一张卡片。"));
+        hide.Click += (_, _) => HideCard(id);
+        var tile = new Grid
+        {
+            Tag = id, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Children = { content, outline, hide }, IsTabStop = true, UseSystemFocusVisuals = true
+        };
+        int index = Array.IndexOf(visible, id);
+        void Move(int offset)
+        {
+            if (index + offset >= 0 && index + offset < visible.Length) MoveCard(id, visible[index + offset]);
+        }
+        var menu = new MenuFlyout();
+        void Command(string name, Action action, bool enabled)
+        {
+            var item = new MenuFlyoutItem { Text = name, IsEnabled = enabled };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        Command(L("前移"), () => Move(-1), index > 0);
+        Command(L("后移"), () => Move(1), index < visible.Length - 1);
+        Command(hideTitle, () => HideCard(id), hide.IsEnabled);
+        tile.ContextFlyout = menu;
+        AutomationProperties.SetName(tile, title);
+        AutomationProperties.SetHelpText(tile, LF($"拖动调整「{title}」的位置，或用上下方向键移动"));
+        tile.KeyDown += (_, e) =>
+        {
+            switch (e.Key)
+            {
+                case Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Left: Move(-1); break;
+                case Windows.System.VirtualKey.Down or Windows.System.VirtualKey.Right: Move(1); break;
+                case Windows.System.VirtualKey.Delete: HideCard(id); break;
+                default: return;
+            }
+            e.Handled = true;
+        };
+        tile.DragEnter += (_, _) => { if (draggedCard != null && draggedCard != id) outline.Opacity = 1; };
+        tile.DragLeave += (_, _) => outline.Opacity = .55;
+        EnableDrag(tile, id);
+        return tile;
+    }
+
+    private void ShowAddMenu()
+    {
+        if (!EditingCards || addCard.XamlRoot is not { } root || !IsLoaded) return;
         var options = new StackPanel { Spacing = 2, Width = 146 };
         var stage = new Border();
         var scale = new Viewbox { Child = stage, StretchDirection = StretchDirection.DownOnly };
@@ -446,7 +588,11 @@ internal sealed partial class ActivityPage
         var description = Caption("");
         var panel = new StackPanel { Spacing = 6, Width = Math.Clamp(root.Size.Width - 260, 176, 272),
             Children = { preview, title, description } };
-        var picker = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+        var picker = new Flyout { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft,
+            FlyoutPresenterStyle = new Style(typeof(FlyoutPresenter))
+            {
+                Setters = { new Setter(FrameworkElement.MaxWidthProperty, root.Size.Width - 24) }
+            },
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14,
                 Children = { ScrollContent(options, preview.Height + 80), panel } } };
         CancellationTokenSource? pending = null;
@@ -457,13 +603,9 @@ internal sealed partial class ActivityPage
             pending?.Cancel();
             pending?.Dispose();
             pending = null;
-            if (stage.Child is not Border card || previewId == null) return;
-            var id = previewId;
+            if (stage.Child == null) return;
             stage.Child = null;
             previewId = null;
-            // A card just hidden in the draft still belongs to the saved layout behind the dialog.
-            if (order.Contains(id) && !live.Children.Contains(card))
-                live.Children.Insert(order.TakeWhile(key => key != id).Count(key => !key.StartsWith('-')), card);
         }
 
         void Preview(string id)
@@ -474,8 +616,7 @@ internal sealed partial class ActivityPage
             title.Text = name;
             description.Text = CardDescription(id);
             if (id is "externalIp" or "tools") _ = HideIp();
-            if (card.Parent == live) live.Children.Remove(card);
-            if (card.Parent != null) return;
+            if (card.Parent != null || order.Contains(id)) return;
             var column = singleColumn ? live.ActualWidth : (live.ActualWidth - 15) / 2;
             stage.Width = Math.Max(120, HalfWidth(id) ? (column - 15) / 2 : column);
             stage.MinHeight = Math.Max(154, DoubleHeight(id) ? column : (column - 15) / 2);
@@ -504,7 +645,7 @@ internal sealed partial class ActivityPage
             catch (Exception error) { if (!token.IsCancellationRequested) description.Text = error.Message; }
         }
 
-        foreach (var key in items.Where(key => key.StartsWith('-')))
+        foreach (var key in order.Where(key => key.StartsWith('-')))
         {
             var id = key[1..];
             int index = options.Children.Count;
@@ -533,7 +674,7 @@ internal sealed partial class ActivityPage
                 closed = true;
                 Release();
                 picker.Hide();
-                add(id);
+                RestoreCard(id);
             };
             options.Children.Add(option);
         }
@@ -542,9 +683,15 @@ internal sealed partial class ActivityPage
         {
             if (previewId == null) ((Button)options.Children[0]).Focus(FocusState.Programmatic);
         };
-        picker.Closed += (_, _) => { closed = true; Release(); };
+        picker.Closed += (_, _) =>
+        {
+            closed = true;
+            Release();
+            if (FlyoutBase.GetAttachedFlyout(addCard) == picker) FlyoutBase.SetAttachedFlyout(addCard, null);
+        };
         stage.Unloaded += (_, _) => { closed = true; Release(); };
-        picker.ShowAt(anchor);
+        FlyoutBase.SetAttachedFlyout(addCard, picker);
+        FlyoutBase.ShowAttachedFlyout(addCard);
     }
 
     private void ShowEvents()

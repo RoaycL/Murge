@@ -197,6 +197,10 @@ internal static partial class Locale
         ["尚未观测到代理流量。"] = "No proxy traffic observed yet.",
         ["尚未观测到连接。"] = "No connections observed yet.",
 
+        ["前移"] = "Move earlier",
+        ["后移"] = "Move later",
+        ["隐藏「{0}」"] = "Hide {0}",
+        ["已显示 {0} 张卡片。拖动排序，点击减号隐藏，右键可前移或后移。"] = "{0} cards shown. Drag to reorder, select − to hide, or right-click to move.",
         // ActivityPage.cs
         ["正在检查内核状态…"] = "Checking core status…",
         ["上传"] = "Upload",

@@ -132,7 +132,7 @@ try {
         foreach ($page in @($pages | Where-Object { $_.BaseName.EndsWith('-compact') })) {
             if ("$($page.BaseName)-en" -notin $shots.BaseName) { throw "Missing English view for $($page.BaseName)" }
         }
-        foreach ($shot in @('tray-english-popup', 'activity-english-modal', 'tray-group-popup', 'tray-group-dark-popup')) {
+        foreach ($shot in @('tray-english-popup', 'activity-english-modal', 'tray-group-popup', 'tray-group-dark-popup', 'activity-sources-drawer')) {
             if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
         }
         foreach ($variant in @('', '-compact', '-dark', '-compact-dark', '-compact-en')) {
@@ -153,7 +153,7 @@ try {
             }
             foreach ($size in @('', '-compact')) {
                 $suffix = "${size}${theme}"
-                foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "profile-proxy${suffix}",
+                foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "activity${suffix}-history-drawer", "profile-proxy${suffix}",
                     "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
                     "profiles${suffix}-modal", "profiles${suffix}-editor", "profiles${suffix}-viewer", "processes${suffix}-drawer",
                     "resources${suffix}-health", "resources${suffix}-pending",

@@ -121,7 +121,7 @@ internal sealed partial class ActivityPage
         return grid;
     }
 
-    private static Grid Segments(string[] names, Action<int> changed)
+    private static Grid Segments(string[] names, Action<int> changed, int selected = 0)
     {
         var panel = new Grid { CornerRadius = new CornerRadius(7),
             Background = Ui.Window.ContrastEnabled ? Color("ButtonBackground") : Ink(127, 127, 127, (byte)(names.Length == 2 ? 33 : 20)),
@@ -166,7 +166,7 @@ internal sealed partial class ActivityPage
             Grid.SetColumn(button, index);
             panel.Children.Add(button);
         }
-        Select(0);
+        Select(selected);
         return panel;
     }
 

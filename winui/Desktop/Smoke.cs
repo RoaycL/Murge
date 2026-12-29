@@ -303,7 +303,7 @@ public sealed partial class MainWindow
                             var position = save.TransformToVisual(Surface).TransformPoint(new(0, 0));
                             if (position.Y < 0 || position.Y + save.ActualHeight > Surface.ActualHeight - 12)
                                 throw new InvalidOperationException($"Save Rule at y={position.Y} is unreachable (compact={compact}).");
-                            CheckDrawerBrush(detail.ConnectionDrawer);
+                            await CheckDrawerAsync(detail.ConnectionDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             detail.ConnectionDrawer.IsPaneOpen = false;
                             for (int i = 0; i < 40 && detail.SaveRuleButton != null; i++) await Task.Delay(50);
@@ -441,7 +441,7 @@ public sealed partial class MainWindow
                                 !Descendants<ToggleSwitch>(library.Details.Pane).Any(t => t.IsLoaded && AutomationProperties.GetName(t) == L("用作机场")) ||
                                 !(await Ui.Call("profiles:list")).Rows().Any(row => row.Bool("active") && row.Str("name") == "WinUI"))
                                 throw new InvalidOperationException("The inactive profile drawer lost its activation action or changed the active profile.");
-                            CheckDrawerBrush(library.Details);
+                            await CheckDrawerAsync(library.Details);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             library.Details.IsPaneOpen = false;
                             for (int i = 0; i < 40 && library.Details.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
@@ -491,7 +491,7 @@ public sealed partial class MainWindow
                                 policy.MemberDrawer.Pane is not Border { IsLoaded: true, ActualWidth: > 0 } ||
                                 policy.SelectedMember != "DIRECT")
                                 throw new InvalidOperationException("The Smoke drawer failed to show the active DIRECT member.");
-                            CheckDrawerBrush(policy.MemberDrawer);
+                            await CheckDrawerAsync(policy.MemberDrawer);
                             await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName + "-drawer"));
                             await CheckPolicyLatencyAsync(policy, suffixName);
                             policy.MemberDrawer.IsPaneOpen = false;
@@ -697,27 +697,46 @@ public sealed partial class MainWindow
         }
 
         await CheckCardLayoutAsync(page, suffix);
+        await CheckTrafficHistoryAsync(page, suffix);
         int sources = (await Ui.Call("network-metadata:get-providers")).Rows().Count();
         await page.ShowNetwork();
         var drawer = page.ReportDrawer;
-        await WaitForViewAsync(() => drawer.IsPaneOpen && drawer.Pane is Border { IsLoaded: true, ActualWidth: > 0 },
-            "The network information drawer did not open.");
+        await CheckDrawerAsync(drawer);
         var grids = Descendants<Grid>(drawer.Pane).ToArray();
         var providers = grids.Where(row => row.Tag is "network-provider").ToArray();
         var services = grids.Where(row => row.Tag is "network-service").ToArray();
-        if (sources == 0 || providers.Length != sources || providers.Any(row => row.Children[1] is not TextBlock { Text: "—" }) ||
+        if (providers.Any(row => ((TextBlock)row.Children[0]).IsTextTrimmed))
+            throw new InvalidOperationException("An exit source name was truncated in the network drawer.");
+        if (sources == 0 || providers.Length != sources || providers.Any(row => ((TextBlock)row.Children[1]).Text != L("待查询")) ||
             services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
             (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")
             throw new InvalidOperationException("Opening network details should list all sources and services without starting external checks.");
-        CheckDrawerBrush(drawer);
         await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-drawer"));
         drawer.IsPaneOpen = false;
         await WaitForViewAsync(() => !Overlays.Children.Contains(drawer), "The network information drawer did not detach.");
-        if (suffix.Length == 0) await CheckActivityResumeAsync(page);
+        if (suffix.Length == 0)
+        {
+            await CheckNetworkActionsAsync(page);
+            await CheckActivityResumeAsync(page);
+        }
     }
 
-    private void CheckDrawerBrush(SplitView drawer)
+    private async Task CheckDrawerAsync(SplitView drawer)
     {
+        // Activity reuses the same SplitView. The previous pane may still
+        // have a size before the new report's actual controls have loaded.
+        Button? Dismiss() => Descendants<Button>(drawer.Pane).FirstOrDefault(b =>
+            AutomationProperties.GetAutomationId(b) == "DrawerDismiss");
+        await WaitForViewAsync(() => drawer.IsPaneOpen &&
+            Dismiss() is { IsLoaded: true, IsEnabled: true, ActualWidth: > 0, ActualHeight: > 0 },
+            "The current drawer's dismiss button never became interactive.");
+        var boundary = drawer.ActualWidth - drawer.OpenPaneLength;
+        if (drawer.DisplayMode != SplitViewDisplayMode.Inline || drawer.Background == null ||
+            drawer.Content is not DrawerShade { IsHitTestVisible: false } ||
+            boundary <= 0 || !OutsideDrawer(drawer, boundary - 1) || OutsideDrawer(drawer, boundary) ||
+            OutsideDrawer(drawer, drawer.ActualWidth - 1))
+            throw new InvalidOperationException("A detail drawer can dismiss taps in the pane or pass taps through the shade.");
+        CheckButtonHit(Dismiss()!);
         if (drawer.Pane is not Border { Background: DrawerBrush brush } ||
             brush.FallbackColor != PopoverColor || brush.FilterActive != BlurBehindDrawers)
             throw new InvalidOperationException($"Drawer failed to apply the current theme and effects (blur={BlurBehindDrawers}).");
@@ -802,6 +821,7 @@ public sealed partial class MainWindow
             !dialog.Accept.IsEnabled || dialog.Accept.Content as string != L("保存") ||
             AutomationProperties.GetName(dialog.Panel) != L("重命名配置"))
             throw new InvalidOperationException($"Unexpected rename panel {dialog.Panel.ActualWidth} × {dialog.Panel.ActualHeight}.");
+        CheckButtonHit(dialog.Accept);
         await CaptureAsync(Smoke.ScreenshotPath($"profiles{suffix}-modal"));
         box.Text = " ";
         await WaitForViewAsync(() => !dialog.Accept.IsEnabled, "Rename prompt accepted a blank name.");

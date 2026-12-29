@@ -120,10 +120,7 @@
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
-        <!-- This SplitView already sits above the page in the window overlay.
-             Only the shade shares its space with the pane. -->
-        <SplitView x:Name="Drawer" DisplayMode="Inline" PanePlacement="Right" OpenPaneLength="384"
-                   Background="Transparent" PaneBackground="Transparent" Visibility="Collapsed">
+        <SplitView x:Name="Drawer" Visibility="Collapsed">
             <SplitView.Pane>
                 <Border CornerRadius="19" Margin="0,12,12,12" BorderThickness="1"
                         Padding="20,25,20,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">

@@ -193,6 +193,20 @@ pub fn parse_provider_id(input: &Value) -> Result<String, crate::error::IpcError
     Ok(id.to_string())
 }
 
+/// The drawer may already have the header reading for this route. Only
+/// contact the requested providers, never fall back to all on invalid input.
+pub fn parse_provider_ids(input: &Value) -> Result<Vec<String>, crate::error::IpcError> {
+    let ids = input
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= PROVIDER_DEFS.len())
+        .ok_or_else(|| {
+            crate::error::IpcError::invalid_argument(
+                "expected a nonempty list of network metadata providers",
+            )
+        })?;
+    ids.iter().map(parse_provider_id).collect()
+}
+
 /// Resolve a provider by id, or null when unknown.
 pub fn get_provider(id: &str) -> Option<&'static NetworkMetadataProvider> {
     PROVIDER_DEFS
@@ -518,11 +532,14 @@ impl NetworkMetadataService {
 
     /// Concurrent requests in display order. The rows are independent, but
     /// only the selected provider can update the header's phase and error.
-    pub async fn resolve_all(&self, force: bool) -> Value {
+    pub async fn resolve_all(&self, force: bool, ids: Option<&[String]>) -> Value {
         let queue = self.state.lock().await.queue.clone();
         let _held = queue.lock().await;
         let queue = &queue;
-        let requests = PROVIDER_DEFS.iter().map(|def| async move {
+        let selected = PROVIDER_DEFS
+            .iter()
+            .filter(|def| ids.is_none_or(|ids| ids.iter().any(|id| id == def.provider.id)));
+        let requests = selected.map(|def| async move {
             let provider = &def.provider;
             let state = self.resolve_provider(provider, force, queue).await;
             json!({ "providerId": provider.id, "label": provider.label, "state": state })
@@ -735,6 +752,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drawer_requests_only_missing_sources_and_keeps_failures_independent() {
+        let service = NetworkMetadataService::build(
+            Box::new(|| Box::pin(async { Some(7890) })),
+            Arc::new(|endpoint, _, _| {
+                Box::pin(async move {
+                    match endpoint.as_str() {
+                        "http://ip-api.com/json/" => Some(json!({
+                            "status":"success", "query":"198.51.100.7", "as":"AS64500 Example"
+                        })),
+                        "https://ipinfo.io/json" => None,
+                        _ => panic!("drawer unexpectedly repeated the header lookup"),
+                    }
+                })
+            }),
+        );
+        for bad in [json!([]), json!("ipinfo"), json!(["ipinfo", "unknown"])] {
+            assert!(parse_provider_ids(&bad).is_err());
+        }
+        let ids = parse_provider_ids(&json!(["ipinfo", "ipapi", "ipapi"])).unwrap();
+        let snapshot = service.resolve_all(true, Some(&ids)).await;
+        let rows = snapshot["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["providerId"], "ipapi");
+        assert_eq!(rows[0]["state"]["metadata"]["asn"], "AS64500");
+        assert_eq!(rows[1]["providerId"], "ipinfo");
+        assert_eq!(rows[1]["state"]["phase"], "error");
+        assert_eq!(service.get_state().await["phase"], "idle");
+    }
+
+    #[tokio::test]
     async fn cache_ttl_force_and_eviction_follow_the_ts_service() {
         let fetched = std::sync::atomic::AtomicUsize::new(0);
         let fetch_count = std::sync::Arc::new(fetched);
@@ -766,7 +813,7 @@ mod tests {
         let _ = service.resolve(true).await;
         assert_eq!(fetch_count.load(std::sync::atomic::Ordering::SeqCst), 2);
         // Whole-set resolve isolates rows (all three providers resolve).
-        let snapshot = service.resolve_all(false).await;
+        let snapshot = service.resolve_all(false, None).await;
         let results = snapshot["results"].as_array().unwrap();
         assert_eq!(results.len(), 3);
         for result in results {

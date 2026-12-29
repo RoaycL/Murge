@@ -209,12 +209,7 @@ internal sealed class ActiveConnections
             Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(20, 26, 18, 18),
             CornerRadius = new CornerRadius(19), Child = layout, TabFocusNavigation = KeyboardNavigationMode.Cycle
         };
-        var sheet = new SplitView
-        {
-            OpenPaneLength = 384, DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right,
-            LightDismissOverlayMode = LightDismissOverlayMode.Off, Visibility = Visibility.Collapsed, Pane = pane,
-            PaneBackground = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
-        };
+        var sheet = new SplitView { Visibility = Visibility.Collapsed, Pane = pane };
         root.Children.Add(sheet);
         PrepareDrawer(owner, root, sheet, close);
         sheet.PaneOpened += (_, _) => scroll.ChangeView(null, 0, null, true);

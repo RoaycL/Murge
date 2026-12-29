@@ -436,7 +436,7 @@ internal sealed partial class OverridesPage : NativePage
             """);
         var dialog = PreviewDialog(result);
         var pending = dialog.ShowAsync();
-        bool Has(string text) => MainWindow.Descendants<TextBlock>(dialog).Any(t => t.Text == text && t.ActualWidth > 0);
+        bool Has(string text) => MainWindow.Descendants<TextBlock>(dialog).Any(t => t.Text == text && t.IsLoaded && t.ActualWidth > 0);
         try
         {
             await Ui.Window.WaitForViewAsync(() => Has(LF($"从第 {2} 条开始调整顺序")), "A rule reorder lost its first changed position.");

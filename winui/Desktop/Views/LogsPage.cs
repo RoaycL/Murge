@@ -165,7 +165,7 @@ internal sealed partial class LogsPage : NativePage
             button.MinHeight = 27;
             button.Padding = new Thickness(11, 2, 11, 2);
         }
-        var header = Row(source, clear, export);
+        var header = ActionRow(source, clear, export);
         Loaded += (_, _) => Ui.Window.SetHeaderAccessory(header);
         var hint = Label(L("最近 3 天日志与运行诊断，导出时自动脱敏"), true);
         ToolTipService.SetToolTip(hint, L("日志包含诊断信息，发送前请检查。"));
@@ -176,10 +176,13 @@ internal sealed partial class LogsPage : NativePage
             Tool(L("导出诊断"), AppIcons.Create("Cpu", 13), ExportDiagnostics),
             Tool(L("导出日志包"), new FontIcon { Glyph = "\uE896", FontSize = 13 },
                 async () => await Save(await Call("logs:export-bundle")), true));
-        var help = Card("", Dashboard.Line(Row(title, hint), actions, stackBelow: 486));
+        var description = Row(title, hint);
+        var help = Card("", Dashboard.Line(description, actions, stackBelow: (int)Ui.Scale(486)));
         help.Padding = new Thickness(12, 7, 8, 7);
         help.CornerRadius = new CornerRadius(10);
-        help.SizeChanged += (_, e) => hint.Visibility = e.NewSize.Width < Ui.Scale(645) ? Visibility.Collapsed : Visibility.Visible;
+        // Long translated action labels take more space than the Chinese ones.
+        // Use the space left for the description after measuring those buttons.
+        description.SizeChanged += (_, e) => hint.Visibility = e.NewSize.Width < Ui.Scale(300) ? Visibility.Collapsed : Visibility.Visible;
         level.MinWidth = Ui.Scale(112);
         level.FontSize = modules.FontSize = search.FontSize = Ui.Scale(12);
         level.MinHeight = modules.MinHeight = search.MinHeight = 29;
@@ -211,10 +214,11 @@ internal sealed partial class LogsPage : NativePage
     {
         var button = Dashboard.Quiet(title, action);
         AutomationProperties.SetName(button, title);
+        icon.VerticalAlignment = VerticalAlignment.Center;
         button.Content = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 5,
-            Children = { icon, new TextBlock { Text = title, FontSize = Ui.Scale(11) } }
+            Children = { icon, new TextBlock { Text = title, FontSize = Ui.Scale(11), VerticalAlignment = VerticalAlignment.Center } }
         };
         button.Padding = new Thickness(9, 4, 9, 4);
         button.MinHeight = 26;

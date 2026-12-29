@@ -21,12 +21,16 @@
 //! - Meta JSON is compact (`JSON.stringify` parity) with insertion-order keys
 //!   (serde_json `preserve_order`), unknown meta fields survive rewrites.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::{Marker, TScalarStyle};
 
 use crate::error::IpcError;
 use crate::redact::redact_credentials;
@@ -413,16 +417,16 @@ impl ProfileRepository {
         let profile = self.get(id)?;
         let document = profile["document"]
             .as_str()
-            .ok_or_else(|| IpcError::internal("profile document is not a string"))?
-            .to_string();
-        Ok(apply_edits(&document, edits))
+            .ok_or_else(|| IpcError::internal("profile document is not a string"))?;
+        apply_edits(document, edits)
     }
 
     /// Surgical scalar edits: only listed top-level keys change; unknown keys,
     /// their order and comments survive verbatim.
     pub fn edit_document(&self, id: &str, edits: &[ConfigEdit]) -> ProfileResult<Value> {
         let profile = self.get(id)?;
-        let updated_document = apply_edits(profile["document"].as_str().unwrap_or_default(), edits);
+        let updated_document =
+            apply_edits(profile["document"].as_str().unwrap_or_default(), edits)?;
         self.commit_document(id, profile, &updated_document, None)
     }
 
@@ -511,94 +515,218 @@ pub struct ConfigEdit {
     pub value: String,
 }
 
-/// Replace `<key>: <value>` scalar lines at the top level, preserving the rest.
-pub fn apply_edits(document: &str, edits: &[ConfigEdit]) -> String {
-    let mut output = document.to_string();
-    for edit in edits {
-        output = replace_scalar(&output, &edit.key, &edit.value);
+// Keep byte ranges into the original YAML. Re-serializing a mapping would
+// discard comments, quoting, line endings and unrelated formatting.
+struct ScalarLayout {
+    values: HashMap<String, Range<usize>>,
+    insert: usize,
+    flow: bool,
+    empty: bool,
+}
+
+const PROXY_FIELDS: [&str; 2] = ["mode", "mixed-port"];
+
+fn scalar_layout(document: &str, keys: &[&str]) -> Option<ScalarLayout> {
+    let source = document.strip_prefix('\u{feff}').unwrap_or(document);
+    if source.contains('\0')
+        || source
+            .split('\r')
+            .skip(1)
+            .any(|tail| !tail.starts_with('\n'))
+    {
+        return None;
     }
-    output
-}
-
-fn escape_regex(value: &str) -> String {
-    regex::escape(value)
-}
-
-/// Find the index where an inline YAML `#` comment begins, quote-aware.
-fn find_comment_index(value_text: &str) -> Option<usize> {
-    let mut in_single = false;
-    let mut in_double = false;
-    for (i, ch) in value_text.char_indices() {
-        match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single
-                && !in_double
-                && (i == 0 || matches!(value_text.as_bytes()[i - 1], b' ' | b'\t')) =>
+    // yaml-rust2 counts columns in characters, not UTF-8 bytes. Convert only
+    // the first key and requested values, even in profiles with many rules.
+    let offset = |mark: Marker| -> Option<usize> {
+        let line = source
+            .split_inclusive('\n')
+            .take(mark.line() - 1)
+            .map(str::len)
+            .sum::<usize>();
+        let col = source[line..]
+            .lines()
+            .next()?
+            .char_indices()
+            .nth(mark.col())?
+            .0;
+        Some(document.len() - source.len() + line + col)
+    };
+    let mut parser = Parser::new_from_str(source);
+    let (Event::StreamStart, _) = parser.next_token().ok()? else {
+        return None;
+    };
+    let (Event::DocumentStart, _) = parser.next_token().ok()? else {
+        return None;
+    };
+    let (Event::MappingStart(0, None), mark) = parser.next_token().ok()? else {
+        return None;
+    };
+    let mut insert = offset(mark)?;
+    let flow = document[insert..].starts_with('{');
+    if flow {
+        insert += 1;
+    }
+    let mut values = HashMap::new();
+    let mut seen = HashSet::new();
+    loop {
+        let (event, mark) = parser.next_token().ok()?;
+        if event == Event::MappingEnd {
+            break;
+        }
+        let Event::Scalar(key, _, _, None) = event else {
+            return None;
+        };
+        if !flow && seen.is_empty() {
+            insert = offset(mark)?;
+            let prefix = &document[document.len() - source.len()..insert];
+            if !prefix.rsplit('\n').next()?.trim().is_empty() {
+                return None;
+            }
+        }
+        let wanted = keys.contains(&key.as_str());
+        if key == "<<" || !seen.insert(key.clone()) {
+            return None;
+        }
+        let (event, mark) = parser.next_token().ok()?;
+        if wanted {
+            let Event::Scalar(value, style, 0, None) = event else {
+                return None;
+            };
+            let quote = match style {
+                TScalarStyle::Plain => "",
+                TScalarStyle::SingleQuoted => "'",
+                TScalarStyle::DoubleQuoted => "\"",
+                _ => return None,
+            };
+            let start = offset(mark)?;
+            // Reject empty, escaped or folded scalars rather than guessing
+            // where a parser-normalized value ends in the original text.
+            if value.is_empty() || !document[start..].starts_with(&format!("{quote}{value}{quote}"))
             {
-                return Some(i)
+                return None;
             }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn replace_scalar(document: &str, key: &str, value: &str) -> String {
-    let lines: Vec<&str> = document.split('\n').collect();
-    let pattern = format!("^(\\s*)({}):(\\s*)(.*)$", escape_regex(key));
-    let compiled = regex::Regex::new(&pattern).expect("edit regex compiles");
-    let mut start_index: Option<usize> = None;
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(captures) = compiled.captures(line) {
-            // Only treat it as top-level when it is not indented (column 1).
-            if captures.get(1).map(|m| m.as_str()).unwrap_or("").is_empty() {
-                start_index = Some(i);
-                break;
+            let start = start + quote.len();
+            values.insert(key, start..start + value.len());
+        } else if matches!(event, Event::MappingStart(..) | Event::SequenceStart(..)) {
+            let mut depth = 1;
+            while depth > 0 {
+                match parser.next_token().ok()?.0 {
+                    Event::MappingStart(..) | Event::SequenceStart(..) => depth += 1,
+                    Event::MappingEnd | Event::SequenceEnd => depth -= 1,
+                    Event::StreamEnd | Event::DocumentEnd => return None,
+                    _ => {}
+                }
             }
         }
     }
-    let Some(start_index) = start_index else {
-        return insert_key(document, key, value);
-    };
-    let captures = compiled
-        .captures(lines[start_index])
-        .expect("matched above");
-    let value_text = captures.get(4).map(|m| m.as_str()).unwrap_or("");
-    let replacement = match find_comment_index(value_text) {
-        Some(comment_index) => {
-            let comment = &value_text[comment_index..];
-            format!("{key}: {value} {}", comment.trim_start())
-        }
-        None => format!("{key}: {value}"),
-    };
-    let mut updated: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-    updated[start_index] = replacement;
-    updated.join("\n")
+    if parser.next_token().ok()?.0 != Event::DocumentEnd
+        || parser.next_token().ok()?.0 != Event::StreamEnd
+    {
+        return None;
+    }
+    Some(ScalarLayout {
+        values,
+        insert,
+        flow,
+        empty: seen.is_empty(),
+    })
 }
 
-fn insert_key(document: &str, key: &str, value: &str) -> String {
-    let lines: Vec<&str> = document.split('\n').collect();
-    let mapping_key = regex::Regex::new(r"^[A-Za-z0-9_.-]+\s*:").expect("mapping regex compiles");
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        // Stop at the first non-comment, non-empty top-level mapping line.
-        if !trimmed.is_empty() && !trimmed.starts_with('#') && mapping_key.is_match(trimmed) {
-            let indent_len = line.len() - line.trim_start().len();
-            let indent = &line[..indent_len];
-            let mut updated: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-            updated.insert(i, format!("{indent}{key}: {value}"));
-            updated.insert(i, format!("{indent}# Added by {key} setting"));
-            return updated.join("\n");
+/// Extra fields only for the Mode and ports view. An inherited or aliased
+/// value can be shown, but changing it might affect other YAML consumers.
+pub(crate) fn proxy_fields(document: &str) -> Value {
+    if let Some(layout) = scalar_layout(document, &PROXY_FIELDS) {
+        let mut fields = json!({ "editable": true });
+        for (key, range) in layout.values {
+            fields[key] = Value::String(document[range].into());
         }
+        return fields;
+    }
+    let mut fields = json!({ "editable": false });
+    if let Some(map) = crate::yaml_value::parse_object(document) {
+        for key in PROXY_FIELDS {
+            match map.get(key) {
+                Some(Value::String(value)) => fields[key] = Value::String(value.clone()),
+                Some(Value::Number(value)) => fields[key] = Value::String(value.to_string()),
+                _ => {}
+            }
+        }
+    }
+    fields
+}
+
+fn apply_edits(document: &str, edits: &[ConfigEdit]) -> ProfileResult<String> {
+    let invalid =
+        || IpcError::invalid_argument("无法安全修改此 YAML 结构，请在「配置」页编辑完整 YAML。");
+    let mut keys = Vec::new();
+    for edit in edits {
+        let atom = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        let valid = match edit.key.as_str() {
+            "mode" => matches!(edit.value.as_str(), "rule" | "global" | "direct"),
+            "mixed-port" => edit.value.parse::<u16>().is_ok() && atom(&edit.value),
+            key => atom(key) && atom(&edit.value),
+        };
+        if !valid || keys.contains(&edit.key.as_str()) {
+            return Err(IpcError::invalid_argument(
+                "invalid or duplicate profile scalar edit",
+            ));
+        }
+        keys.push(edit.key.as_str());
     }
     if document.trim().is_empty() {
-        return format!("{key}: {value}\n");
+        return Ok(edits
+            .iter()
+            .map(|e| format!("{}: {}\n", e.key, e.value))
+            .collect());
     }
-    format!(
-        "{}\n\n# Added by {key} setting\n{key}: {value}\n",
-        document.trim_end()
-    )
+    // A read-only form must remain read-only even for a partial edit.
+    if keys.iter().any(|key| PROXY_FIELDS.contains(key)) {
+        keys.extend(PROXY_FIELDS);
+    }
+    let mut layout = scalar_layout(document, &keys).ok_or_else(invalid)?;
+    let mut changes = Vec::new();
+    let mut added = String::new();
+    let newline = if document.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let indent = document[..layout.insert]
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('\u{feff}');
+    for ConfigEdit { key, value } in edits {
+        if let Some(range) = layout.values.remove(key) {
+            changes.push((range, value));
+        } else if layout.flow {
+            if !added.is_empty() {
+                added.push_str(", ");
+            }
+            added.push_str(&format!("{key}: {value}"));
+        } else {
+            added.push_str(&format!(
+                "# Added by {key} setting{newline}{indent}{key}: {value}{newline}{indent}"
+            ));
+        }
+    }
+    let mut updated = document.to_string();
+    changes.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    for (range, value) in changes {
+        updated.replace_range(range, value);
+    }
+    if !added.is_empty() {
+        if layout.flow && !layout.empty {
+            added.push_str(", ");
+        }
+        updated.insert_str(layout.insert, &added);
+    }
+    Ok(updated)
 }
 
 /// The desktop core stores raw subscription URLs in the OS credential
@@ -886,9 +1014,117 @@ mod tests {
                     key: "mode".into(),
                     value: "rule".into()
                 }]
-            ),
+            )
+            .unwrap(),
             "mode: rule\n"
         );
+    }
+
+    fn edit(key: &str, value: &str) -> ConfigEdit {
+        ConfigEdit {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn proxy_form_and_save_use_the_same_quoted_utf8_scalars() {
+        let doc = "\u{feff}\"mode\" : 'Rule'   # 保持\r\nnested: {mode: direct}\r\n'mixed-port': \"7890\" # 端口\r\n";
+        assert_eq!(
+            proxy_fields(doc),
+            json!({"mode":"Rule","mixed-port":"7890","editable":true})
+        );
+        let updated =
+            apply_edits(doc, &[edit("mode", "global"), edit("mixed-port", "80")]).unwrap();
+        assert_eq!(
+            updated,
+            doc.replace("'Rule'", "'global'")
+                .replace("\"7890\"", "\"80\"")
+        );
+        assert_eq!(proxy_fields(&updated)["mixed-port"], "80");
+    }
+
+    #[test]
+    fn proxy_form_does_not_confuse_flow_maps_with_nested_or_commented_keys() {
+        let doc = "\u{feff}--- {note: '中文 # mode: rule', nested: [{mode: direct}], \"mode\": global} # 尾注";
+        assert_eq!(proxy_fields(doc), json!({"mode":"global","editable":true}));
+        let updated =
+            apply_edits(doc, &[edit("mode", "rule"), edit("mixed-port", "1234")]).unwrap();
+        assert_eq!(
+            updated,
+            doc.replace("{note", "{mixed-port: 1234, note")
+                .replace("global", "rule")
+        );
+        assert_eq!(
+            proxy_fields(&updated),
+            json!({"mode":"rule","mixed-port":"1234","editable":true})
+        );
+        assert_eq!(
+            apply_edits("{}", &[edit("mode", "direct")]).unwrap(),
+            "{mode: direct}"
+        );
+    }
+
+    #[test]
+    fn proxy_insert_preserves_document_start_indentation_and_newlines() {
+        let doc = "\u{feff}# header\r\n---\r\n  'proxies': []\r\n  mode: rule\r\n...\r\n";
+        let updated = apply_edits(doc, &[edit("mixed-port", "0")]).unwrap();
+        assert_eq!(
+            updated,
+            doc.replace(
+                "'proxies'",
+                "# Added by mixed-port setting\r\n  mixed-port: 0\r\n  'proxies'"
+            )
+        );
+        assert_eq!(proxy_fields(&updated)["mixed-port"], "0");
+    }
+
+    #[test]
+    fn inherited_aliased_or_escaped_modes_can_be_read_but_not_rewritten() {
+        for doc in [
+            "base: &b {mode: rule}\n<<: *b\n",
+            "base: &b rule\nmode: *b\n",
+            "mode: &m rule\nother: *m\n",
+            "mode: \"r\\u0075le\"\n",
+            "mode: |-\n  rule\n",
+            "mode: rule\n---\nmode: direct\n",
+        ] {
+            assert_eq!(
+                proxy_fields(doc),
+                json!({"mode":"rule","editable":false}),
+                "{doc}"
+            );
+            assert!(
+                apply_edits(doc, &[edit("mode", "global")]).is_err(),
+                "{doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_proxy_edit_fails_before_preview_or_write() {
+        let temp = TempDir::new().unwrap();
+        let repo = repo_in(&temp);
+        for (name, doc) in [
+            ("duplicate", "mode: rule\n'mode': direct\n"),
+            ("mapping", "mode: {other: rule}\n"),
+            ("sequence", "mode: [global]\n"),
+        ] {
+            let meta = repo
+                .import(name, doc, &json!({"type":"manual"}), false)
+                .unwrap();
+            let id = meta["id"].as_str().unwrap();
+            let edits = [edit("mode", "global")];
+            assert_eq!(proxy_fields(doc)["editable"], false);
+            assert!(repo.preview_edit(id, &edits).is_err());
+            assert!(repo.edit_document(id, &edits).is_err());
+            assert_eq!(repo.get(id).unwrap()["document"], doc);
+        }
+        let doc = "mode: rule\n";
+        assert!(apply_edits(doc, &[edit("mode", "global\nother: true")]).is_err());
+        assert!(apply_edits(doc, &[edit("mode", "global"), edit("mode", "rule")]).is_err());
+        assert!(apply_edits(doc, &[edit("mixed-port", "65536")]).is_err());
+        assert!(apply_edits("mode: &v rule\n", &[edit("mixed-port", "80")]).is_err());
     }
 
     #[test]

@@ -22,12 +22,8 @@ internal sealed partial class LocalNodesPage : NativePage
             (!item.Bool("enabled") ? L("已停用") : skipped.Contains(item.Str("id")) ? L("已跳过") : L("已启用"));
         Body.Children.Clear();
         var rules = ActionButton(L("本地规则"), () => { Ui.Navigate("/local-rules"); return Task.CompletedTask; });
-        var imports = ActionRow(ActionButton(L("批量导入"), () => ImportNodes("")),
-            ActionButton(L("从文件导入"), async () =>
-            {
-                var file = await PickConfigFile();
-                if (file != null) await ImportNodes(await Windows.Storage.FileIO.ReadTextAsync(file));
-            }),
+        var imports = ActionRow(ActionButton(L("批量导入"), () => Node(this, state, default, "text")),
+            ActionButton(L("从文件导入"), () => ImportFile(state)),
             ActionButton(L("添加节点"), () => Node(this, state, default), true));
         Body.Children.Add(Card(L("本地节点"), Dashboard.Line(rules, imports, 480),
             Browse(settings.Get(Nodes).Rows(), L("搜索节点"), Summary, item => Actions(state, item, Nodes), L("暂无本地节点。"))));
@@ -51,28 +47,16 @@ internal sealed partial class LocalNodesPage : NativePage
         var buttons = new List<UIElement>
         {
             ActionButton(L("编辑"), () => field == Nodes ? Node(this, state, item) : Group(this, state, item)),
-            ActionButton(item.Bool("enabled") ? L("停用") : L("启用"), async () => await Finish(await LocalStore.Change(s =>
-            {
-                var list = LocalStore.Array(s, field);
-                list[LocalStore.Find(list, id)]!["enabled"] = !item.Bool("enabled");
-            })))
+            ActionButton(item.Bool("enabled") ? L("停用") : L("启用"), () => Mutate(this, state, item, field == Groups, Change.Toggle))
         };
-        if (field == Nodes && item.Bool("enabled"))
-            buttons.Add(ActionButton(L("测速"), async () =>
-            {
-                var result = await Call("local:node-delay", name);
-                var route = result.Str("kind") == "control" ? L("控制服务器") : L("节点");
-                await Notice(name, result.Int("delay") > 0 ? LF($"{route}延迟 {result.Int("delay")} 毫秒") : L("未测得有效延迟。"));
-            }));
-        buttons.Add(ActionButton(L("删除"), async () =>
+        if (field == Groups)
+            buttons.Insert(1, ActionButton(L("编辑名称与图标"), () => GroupNameIcon(this, state, item)));
+        else
         {
-            if (!await Confirm(L("确认删除"), LF($"删除“{name}”？引用它的本地规则可能会被跳过。"))) return;
-            await Finish(await LocalStore.Change(s =>
-            {
-                var list = LocalStore.Array(s, field);
-                list.RemoveAt(LocalStore.Find(list, id));
-            }));
-        }));
+            buttons.Add(ActionButton(L("复制节点"), () => Mutate(this, state, item, false, Change.Duplicate)));
+            if (item.Bool("enabled")) buttons.Add(ActionButton(L("测速"), () => TestNode(name)));
+        }
+        buttons.Add(ActionButton(L("删除"), () => Mutate(this, state, item, field == Groups, Change.Delete)));
         var memberships = field == Nodes ? Strings(item.Get("groups")) : Strings(config.Get("proxies"));
         var missing = Strings(state.Get("missingGroups").Get(id));
         var detail = Stack(Label(name), ActionRow(buttons.ToArray()),
@@ -80,6 +64,55 @@ internal sealed partial class LocalNodesPage : NativePage
                 (memberships.Length == 0 ? "—" : string.Join("、", memberships)), true));
         if (missing.Length > 0) detail.Children.Add(Label(LF($"当前配置缺少 {string.Join("、", missing)}")));
         return detail;
+    }
+
+    internal static async Task TestNode(string name)
+    {
+        var result = await Call("local:node-delay", name);
+        var route = result.Str("kind") == "control" ? L("控制服务器") : L("节点");
+        await Notice(name, result.Int("delay") > 0 ? LF($"{route}延迟 {result.Int("delay")} 毫秒") : L("未测得有效延迟。"));
+    }
+
+    internal enum Change { Toggle, Duplicate, Delete }
+
+    internal static async Task Mutate(FrameworkElement owner, JsonElement state, JsonElement item, bool group, Change change)
+    {
+        string name = item.Get("config").Str("name");
+        if (change == Change.Delete &&
+            !await Confirm(L("确认删除"), LF($"删除“{name}”？引用它的本地规则可能会被跳过。"))) return;
+        if (!owner.IsLoaded) return;
+        var warning = await LocalStore.Change(settings =>
+        {
+            var list = LocalStore.Array(settings, group ? Groups : Nodes);
+            int index = FindOriginal(list, item);
+            switch (change)
+            {
+                case Change.Delete: list.RemoveAt(index); break;
+                case Change.Toggle: list[index]!["enabled"] = !item.Bool("enabled"); break;
+                case Change.Duplicate when !group:
+                    var names = list.Concat(LocalStore.Array(settings, Groups)).Select(x => x?["config"]?["name"]?.ToString())
+                        .Concat(LocalStore.Targets(state)).ToHashSet(StringComparer.Ordinal);
+                    var stem = LF($"{name} 副本");
+                    string unique = stem;
+                    for (int i = 2; names.Contains(unique); ++i) unique = $"{stem} {i}";
+                    var copy = LocalStore.Object(item);
+                    copy["id"] = Guid.NewGuid().ToString();
+                    copy["config"]!["name"] = unique;
+                    list.Insert(index + 1, copy);
+                    break;
+                default: throw new ArgumentOutOfRangeException(nameof(change));
+            }
+        }, activeProfile: state.Get("profile").Str("id"));
+        if (owner.IsLoaded) await Ui.Window.RefreshAsync();
+        await LocalStore.Feedback(warning);
+    }
+
+    private static int FindOriginal(JsonArray list, JsonElement item)
+    {
+        int index = LocalStore.Find(list, item.Str("id"));
+        if (!JsonNode.DeepEquals(list[index], LocalStore.Object(item)))
+            throw new InvalidOperationException(L("项目已更改，请刷新后重试。"));
+        return index;
     }
 
     private async Task Finish(string warning)
@@ -118,110 +151,46 @@ internal sealed partial class LocalNodesPage : NativePage
     private static JsonObject Parse(TextBox box) => JsonNode.Parse(Document(box)) as JsonObject
         ?? throw new InvalidOperationException(L("附加参数应为 JSON 对象。"));
 
-    internal static async Task Node(FrameworkElement owner, JsonElement state, JsonElement item)
+    private static async Task<JsonElement> ParseNodesAsync(string document, bool draft = false, string name = "")
     {
-        var config = item.Get("config");
-        var name = Field(L("节点名称"), config.Str("name"));
-        var type = Field(L("协议类型"), config.Str("type", "ss"));
-        var server = Field(L("服务器"), config.Str("server"));
-        var port = Field(L("端口"), config.Int("port") > 0 ? config.Int("port").ToString() : "");
-        var password = new PasswordBox { Header = L("密码（按协议填写）"), Password = config.Str("password") };
-        var groups = PickMany(L("加入策略组（可多选）"), state.Get("groups").Rows().Select(g => g.Str("name")), Strings(item.Get("groups")));
-        var tail = new CheckBox { Content = L("将 Tailscale 网段和域名交给此节点"), IsChecked = item.Bool("tailnetRules", true) };
-        void ShowTail() => tail.Visibility = type.Text.Trim().Equals("tailscale", StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
-        type.TextChanged += (_, _) => ShowTail();
-        ShowTail();
-        var extra = Extra(config, "name", "type", "server", "port", "password");
-        var options = Field(L("其他 mihomo 参数（JSON 对象）"), extra.ToJsonString(Pretty), 5);
-        string warning = "";
-        if (!await Edit(owner, item.Str("id").Length == 0 ? L("添加节点") : L("编辑节点"), L("保存"), async () =>
+        var text = document.TrimStart('\ufeff').Trim();
+        if (text.Length == 0) throw new InvalidOperationException(L("请输入节点内容。"));
+        if (WireGuardFile.Read(text, name) is { } tunnel)
+            return JsonSerializer.SerializeToElement(new[] { tunnel });
+        if (NodeImports.ParseLines(text) is { } rows) return JsonSerializer.SerializeToElement(rows);
+        return await Call("winui:parse-nodes", text, draft);
+    }
+
+    private static async Task<string> NodeTextAsync(JsonObject config) =>
+        (await Call("winui:node-yaml", config)).GetString()!;
+
+    private static Task<string> AddNodes(IEnumerable<JsonObject> drafts, string? activeProfile = null) =>
+        LocalStore.Change(settings =>
         {
-            var next = Parse(options);
-            next["name"] = Required(name.Text, L("名称"));
-            next["type"] = Required(type.Text, L("协议类型")).ToLowerInvariant();
-            if (server.Text.Trim().Length > 0) next["server"] = server.Text.Trim();
-            if (port.Text.Trim().Length > 0)
+            var nodes = LocalStore.Array(settings, Nodes);
+            foreach (var draft in drafts)
             {
-                if (!int.TryParse(port.Text, out int number) || number is < 1 or > 65535)
-                    throw new InvalidOperationException(L("端口须在 1 到 65535 之间。"));
-                next["port"] = number;
+                draft["id"] = Guid.NewGuid().ToString();
+                draft["enabled"] = true;
+                nodes.Add(draft);
             }
-            if (password.Password.Length > 0) next["password"] = password.Password;
-            var draft = new JsonObject
-            {
-                ["config"] = next, ["groups"] = Values(groups.SelectedItems.Cast<string>()),
-                ["tailnetRules"] = tail.IsChecked == true
-            };
-            warning = await Upsert(Nodes, item, draft);
-        }, name, type, server, port, password, options,
-            Label(L("例如，Shadowsocks 需要 cipher，VMess 和 VLESS 需要 uuid。留空的可选字段不写入配置。"), true),
-            tail, groups)) return;
-        if (owner.IsLoaded) await Ui.Window.RefreshAsync();
-        await LocalStore.Feedback(warning);
-    }
+        }, activeProfile: activeProfile);
 
-    internal static async Task Group(FrameworkElement owner, JsonElement state, JsonElement item)
+    private async Task ImportFile(JsonElement state)
     {
-        var config = item.Get("config");
-        var name = Field(L("策略组名称"), config.Str("name"));
-        var icon = Field(L("图标（可选，推荐 HTTPS 地址）"), config.Str("icon"));
-        var type = Choice(L("类型"), new[] { "select", "url-test", "fallback", "load-balance", "smart" }, config.Str("type"));
-        var members = PickMany(L("固定成员（可多选）"), LocalStore.Targets(state).Where(n => n != config.Str("name")), Strings(config.Get("proxies")));
-        var include = PickMany(L("包含以下策略组的成员"), state.Get("groups").Rows().Select(g => g.Str("name")).Where(n => n != config.Str("name")), Strings(item.Get("includeGroups")));
-        var external = Field(L("外部代理集合"),
-            string.Join("\n", item.Get("providers").Rows().Select(p => $"{p.Str("url")} {p.Int("interval")}")), 3);
-        var extra = Field(L("其他 mihomo 参数（JSON 对象）"), Extra(config, "name", "type", "icon", "proxies").ToJsonString(Pretty), 5);
-        string warning = "";
-        if (!await Edit(owner, item.Str("id").Length == 0 ? L("新建策略组") : L("编辑策略组"), L("保存"), async () =>
+        var file = await PickConfigFile(nodes: true);
+        if (file == null || !IsLoaded) return;
+        var text = await Windows.Storage.FileIO.ReadTextAsync(file);
+        var source = await ParseNodesAsync(text, name: System.IO.Path.GetFileNameWithoutExtension(file.Name));
+        var drafts = source.Rows().Select(node => new JsonObject
         {
-            var next = Parse(extra);
-            next["name"] = Required(name.Text, L("名称"));
-            next["type"] = (string)type.SelectedItem;
-            if (!string.IsNullOrWhiteSpace(icon.Text)) next["icon"] = icon.Text.Trim();
-            if (members.SelectedItems.Count != 0) next["proxies"] = Values(members.SelectedItems.Cast<string>());
-            var providers = new JsonArray();
-            foreach (var line in Lines(external.Text))
-            {
-                var pair = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                long seconds = 0;
-                if (pair.Length > 2 || !Uri.TryCreate(pair[0], UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https")
-                    || pair.Length == 2 && (!long.TryParse(pair[1], out seconds) || seconds < 0))
-                    throw new InvalidOperationException(L("请检查代理集合 URL 和刷新间隔。"));
-                providers.Add(new JsonObject { ["url"] = pair[0], ["interval"] = seconds });
-            }
-            var draft = new JsonObject
-            {
-                ["config"] = next, ["providers"] = providers, ["includeGroups"] = Values(include.SelectedItems.Cast<string>())
-            };
-            warning = await Upsert(Groups, item, draft);
-        }, name, type, icon, members, include, Label(L("外部代理集合每行一个 URL，空格后填写刷新间隔秒数。"), true), external, extra,
-            Label(L("可在附加参数中设置 use、filter、url、interval 等。smart 需要支持该类型的内核。"), true))) return;
-        if (owner.IsLoaded) await Ui.Window.RefreshAsync();
-        await LocalStore.Feedback(warning);
+            ["config"] = LocalStore.Object(node), ["groups"] = new JsonArray(), ["tailnetRules"] = true
+        }).ToArray();
+        if (!await Confirm(L("批量导入本地节点"), LF($"将添加 {drafts.Length} 个节点。确认导入？"))) return;
+        await Finish(await AddNodes(drafts, state.Get("profile").Str("id")));
     }
 
-    private async Task ImportNodes(string source)
-    {
-        var content = Field(L("mihomo 节点（YAML 或 JSON）"), source, 12);
-        string warning = "";
-        if (!await Edit(this, L("批量导入本地节点"), L("导入"), async () =>
-        {
-            var nodes = (await Call("winui:parse-nodes", Document(content))).Rows().ToArray();
-            if (nodes.Length == 0) throw new InvalidOperationException(L("未找到节点。"));
-            warning = await LocalStore.Change(s =>
-            {
-                var list = LocalStore.Array(s, Nodes);
-                foreach (var node in nodes) list.Add(new JsonObject
-                {
-                    ["id"] = Guid.NewGuid().ToString(), ["config"] = LocalStore.Object(node),
-                    ["groups"] = new JsonArray(), ["enabled"] = true, ["tailnetRules"] = true
-                });
-            });
-        }, Label(L("支持单个节点、节点列表和含 proxies 的配置，只导入节点。"), true), content)) return;
-        await Finish(warning);
-    }
-
-    private static Task<string> Upsert(string field, JsonElement item, JsonObject draft)
+    private static Task<string> Upsert(string field, JsonElement item, JsonObject draft, string? activeProfile = null)
     {
         string id = item.Str("id", Guid.NewGuid().ToString());
         draft["id"] = id;
@@ -232,14 +201,12 @@ internal sealed partial class LocalNodesPage : NativePage
             if (item.Str("id").Length == 0) list.Add(draft);
             else
             {
-                int index = LocalStore.Find(list, id);
-                if (!JsonNode.DeepEquals(list[index], LocalStore.Object(item)))
-                    throw new InvalidOperationException(L("项目已更改，请刷新后重试。"));
+                int index = FindOriginal(list, item);
                 string previous = item.Get("config").Str("name"), next = draft["config"]!["name"]!.ToString();
                 list[index] = draft;
                 if (previous != next) Rename(s, previous, next);
             }
-        });
+        }, activeProfile: activeProfile);
     }
 
     private static void Rename(JsonObject settings, string from, string to)

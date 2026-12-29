@@ -29,6 +29,8 @@ internal sealed partial class ProfilesPage : NativePage
         var close = Dashboard.Quiet(L("关闭"), () => { Details.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
         close.Content = AppIcons.Create("PanelRightClose", 18);
         drawerTitle.FontSize = Ui.Scale(20);
+        drawerTitle.MaxLines = 2;
+        drawerTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         drawerScroll.Content = contents;
         var heading = Stack(drawerTitle, drawerSubtitle);
         heading.Spacing = 2;
@@ -101,24 +103,11 @@ internal sealed partial class ProfilesPage : NativePage
                     : L("没有匹配的配置，请调整搜索条件。"), true)));
                 return;
             }
-            panel.Children.Add(TileGrid(rows.Select(p => ProfileActions(p, airports.Contains(p.Str("id")))),
+            panel.Children.Add(TileGrid(rows.Select(p => ProfileActions(p, airports.Contains(p.Str("id")), out _)),
                 minWidth: Ui.Scale(200), gap: 14));
         }
         _render = Render;
         Render();
-    }
-
-    private static MenuFlyoutItem Option(string title, Func<Task> action)
-    {
-        var option = new MenuFlyoutItem { Text = title };
-        option.Click += async (_, _) =>
-        {
-            option.IsEnabled = false;
-            try { await action(); }
-            catch (Exception error) { Ui.Window.Report(error, LF($"{title}失败")); }
-            finally { option.IsEnabled = true; }
-        };
-        return option;
     }
 
     private static (string Badge, string Description) Kind(JsonElement profile) => profile.Get("source").Str("type") switch
@@ -167,13 +156,13 @@ internal sealed partial class ProfilesPage : NativePage
         });
     }
 
-    private Border ProfileActions(JsonElement profile, bool airport)
+    private Border ProfileActions(JsonElement profile, bool airport, out MenuFlyout menu)
     {
         var source = profile.Get("source");
         string id = profile.Str("id"), name = profile.Str("name");
         var active = profile.Bool("active");
         var remote = source.Str("type") == "url";
-        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         var actions = menu.Items;
         var kind = Kind(profile);
         var updated = Updated(profile.Int("updatedAt"));
@@ -191,13 +180,7 @@ internal sealed partial class ProfilesPage : NativePage
             await Notice(L("编辑工作副本"), (opened.Bool("keptUnapplied") ? L("保留了此前尚未应用的工作副本。\n") : "") +
                 L("在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。"));
         }
-        async Task ViewProfile()
-        {
-            var viewer = new ProfileYamlEditor((await Call("profiles:get", id)).Str("document"), id, readOnly: true);
-            var dialog = Dialog(name, viewer, width: 1480);
-            dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
-            await dialog.ShowAsync();
-        }
+        async Task ViewProfile() => await ViewDocument(await Call("profiles:get", id));
         async Task SaveCopy()
         {
             var document = (await Call("profiles:get", id)).Str("document");
@@ -226,6 +209,7 @@ internal sealed partial class ProfilesPage : NativePage
         {
             _origin = open;
             drawerTitle.Text = name;
+            ToolTipService.SetToolTip(drawerTitle, name);
             drawerSubtitle.Text = $"{kind.Badge} · {updated.Relative}";
             contents.Children.Clear();
             Detail(L("来源"), kind.Badge);
@@ -285,14 +269,29 @@ internal sealed partial class ProfilesPage : NativePage
         }
         if (!active) actions.Add(Option(L("使用此配置"), Activate));
         actions.Add(Option(L("配置详情"), ShowDetails));
-        actions.Add(Option(L("编辑 YAML"), EditProfile));
-        if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
+        if (remote)
+        {
+            actions.Add(Option(L("查看配置"), ViewProfile));
+            actions.Add(Option(L("另存为本地副本"), SaveCopy));
+        }
+        else
+        {
+            actions.Add(Option(L("编辑 YAML"), EditProfile));
+            if (active) actions.Add(Option(L("模式与端口"), () => { Ui.Navigate("/profile-proxy"); return Task.CompletedTask; }));
+            actions.Add(Option(L("外部编辑"), OpenFile));
+            actions.Add(Option(L("读取工作副本"), async () =>
+            {
+                var temporary = await Call("profiles:read-external", id);
+                if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException(L("该配置没有工作副本。"));
+                await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
+            }));
+        }
         actions.Add(Option(L("重命名"), async () =>
         {
             if (await Prompt(L("重命名配置"), L("配置名称"), name) is { } text)
                 await Mutate("profiles:rename", id, Required(text, L("名称")));
         }));
-        if (source.Str("type") == "url")
+        if (remote)
         {
             actions.Add(Option(L("订阅地址"), async () =>
             {
@@ -305,13 +304,6 @@ internal sealed partial class ProfilesPage : NativePage
             }));
         }
         actions.Add(Option(airport ? L("取消作为机场") : L("用作机场"), ToggleAirport));
-        actions.Add(Option(L("外部编辑"), OpenFile));
-        actions.Add(Option(L("读取工作副本"), async () =>
-        {
-            var temporary = await Call("profiles:read-external", id);
-            if (temporary.ValueKind != JsonValueKind.String) throw new InvalidOperationException(L("该配置没有工作副本。"));
-            await DocumentEditor(await Call("profiles:get", id), temporary.GetString());
-        }));
         if (!active) actions.Add(Option(L("删除"), Remove));
         var more = new Button
         {
@@ -349,7 +341,11 @@ internal sealed partial class ProfilesPage : NativePage
         var status = Row(Badge(kind.Badge));
         if (active) status.Children.Add(Badge(L("使用中"), selection));
         if (airport) status.Children.Add(Badge(L("机场")));
-        var age = new TextBlock { Text = updated.Relative, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
+        var age = new TextBlock
+        {
+            Text = updated.Relative, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11),
+            MaxWidth = Ui.Scale(96), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right
+        };
         ToolTipService.SetToolTip(age, details);
         var footer = Dashboard.Line(status, age);
         footer.ColumnSpacing = 6;
@@ -376,7 +372,10 @@ internal sealed partial class ProfilesPage : NativePage
 
     private static Border Badge(string text, Brush? accent = null)
     {
-        var label = new TextBlock { Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
+        var label = new TextBlock
+        {
+            Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
+        };
         if (accent != null) label.Foreground = accent;
         return new Border
         {
@@ -426,9 +425,48 @@ internal sealed partial class ProfilesPage : NativePage
         if (file != null) await DocumentEditor(default, await Windows.Storage.FileIO.ReadTextAsync(file), file.Path);
     }
 
+    private static async Task ViewDocument(JsonElement profile)
+    {
+        var meta = profile.Get("meta");
+        var viewer = new ProfileYamlEditor(profile.Str("document"), meta.Str("id"), readOnly: true);
+        var dialog = Dialog(meta.Str("name"), viewer, width: 1480);
+        dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
+        await dialog.ShowAsync();
+    }
+
+    internal async Task CheckEditorAsync(Func<string, Task> capture)
+    {
+        var id = (await Call("profiles:list")).Rows().Single(p => p.Str("name") == "WinUI").Str("id");
+        var profile = await Call("profiles:get", id);
+        var subscription = JsonSerializer.SerializeToElement(new { id, name = "Fixture", source = new { type = "url" }, active = true });
+        ProfileActions(subscription, false, out var menu);
+        var commands = menu.Items.OfType<MenuFlyoutItem>().Select(entry => entry.Text).ToHashSet();
+        if (!commands.IsSupersetOf([L("查看配置"), L("另存为本地副本"), L("订阅地址")]) ||
+            commands.Overlaps([L("编辑 YAML"), L("外部编辑"), L("读取工作副本"), L("模式与端口")]))
+            throw new InvalidOperationException("A subscription exposes a document write or lacks its read-only actions.");
+        var window = Ui.Window;
+        foreach (bool readOnly in new[] { false, true })
+        {
+            var pending = readOnly ? ViewDocument(profile) : DocumentEditor(profile);
+            await window.WaitForViewAsync(() => window.ActiveDialog is { IsLoaded: true, Panel.ActualWidth: > 0 },
+                "The profile document dialog did not open.");
+            var dialog = window.ActiveDialog!;
+            var editor = MainWindow.Descendants<ProfileYamlEditor>(dialog).Single();
+            await editor.CheckMountedAsync(dialog, readOnly, profile.Str("document"), capture);
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            if (window.ActiveDialog != null || !IsLoaded || (await Call("profiles:get", id)).Str("document") != profile.Str("document"))
+                throw new InvalidOperationException("Closing the profile dialog changed the source or left the dialog attached.");
+        }
+    }
+
     private async Task DocumentEditor(JsonElement profile, string? initial = null, string? file = null)
     {
         var meta = profile.Get("meta");
+        if (meta.Get("source").Str("type") == "url")
+        {
+            await ViewDocument(profile);
+            return;
+        }
         string id = meta.Str("id"), original = profile.Str("document");
         bool create = id.Length == 0;
         var name = Field(L("配置名称"), file == null ? meta.Str("name") : System.IO.Path.GetFileNameWithoutExtension(file));

@@ -28,6 +28,10 @@ public sealed partial class MainWindow
         catch (CoreException error) when (error.Code == "INVALID_ARGUMENT") { }
     }
 
+    // Exercise group and member names containing the very separator used for summaries.
+    private const string SampleGroup = "全球 · 选择";
+    private const string SampleGroupId = "group:" + SampleGroup;
+
     private async Task CheckTrayAsync(string suffix)
     {
         var secondary = TrayPopup.Place(new PointInt32(-8, 998), new RectInt32(-1440, 0, 1440, 1000), 1.5, 900);
@@ -39,6 +43,12 @@ public sealed partial class MainWindow
         var small = TrayPopup.Place(new PointInt32(0, 0), new RectInt32(0, 0, 360, 500), 2, 900, 12, 12);
         if (small.X != 16 || small.Y != 16 || small.Width != 328 || small.Height != 468)
             throw new InvalidOperationException("Tray must fit the work area at 200% scale.");
+        var side = new PointInt32(-800, 250);
+        var work = new RectInt32(-800, 0, 800, 1000);
+        var root = TrayPopup.Place(side, work, 1.25, 499);
+        var sub = TrayPopup.Place(side, work, 1.25, 154);
+        if (root.X != -790 || root.Y != side.Y || sub.X != root.X || sub.Y != root.Y)
+            throw new InvalidOperationException("A shorter submenu jumped above a side taskbar click.");
 
         // Exercise the standalone window with inert commands, even on runners
         // that lack Explorer. Never toggle the runner's actual proxy or TUN.
@@ -48,14 +58,15 @@ public sealed partial class MainWindow
         AppWindow.Hide();
         try
         {
-            var model = TraySample(suffix.Length == 0 ? "light" : "dark");
+            bool english = suffix == "-english";
+            var model = TraySample(suffix == "-dark" ? "dark" : "light");
             popup.Toggle(new PointInt32(area.X + area.Width, area.Y + area.Height), model);
             var menu = popup.Menu;
             await WaitForViewAsync(() => menu.IsLoaded && menu.ActualWidth > 0 && menu.ActualHeight > 0,
                 "Tray panel did not load.");
             menu.UpdateLayout();
             if (AppWindow.IsVisible || !popup.AppWindow.IsVisible || popup.AppWindow.IsShownInSwitchers ||
-                Math.Abs(menu.ActualWidth - TrayPanel.PanelWidth) > 2 || Math.Abs(menu.ActualHeight - 499) > 2)
+                Math.Abs(menu.ActualWidth - menu.PreferredWidth) > 2 || Math.Abs(menu.ActualHeight - 529) > 2)
                 throw new InvalidOperationException($"Bad tray window: panel={menu.ActualWidth}×{menu.ActualHeight}, " +
                     $"outer={popup.AppWindow.Size}, client={popup.AppWindow.ClientSize}, main={AppWindow.IsVisible}, " +
                     $"popup={popup.AppWindow.IsVisible}, switchers={popup.AppWindow.IsShownInSwitchers}.");
@@ -69,7 +80,52 @@ public sealed partial class MainWindow
             }
             if (!Find("system-proxy").IsEnabled || Find("network-quality").IsEnabled)
                 throw new InvalidOperationException("Tray controls lost their enabled state.");
+            foreach (var id in new[] { "show", "system-proxy", SampleGroupId, "processes", "configuration" })
+            {
+                var row = (Grid)Find(id).Content;
+                bool leading = id == SampleGroupId
+                    ? row.Children[0] is Grid { ActualWidth: > 0, Children.Count: 1 } slot &&
+                        slot.Children[0] is Grid { Children.Count: 3, Visibility: Visibility.Visible }
+                    : row.Children[0] is FontIcon { ActualWidth: > 0 };
+                if (!leading ||
+                    (id is SampleGroupId or "processes" or "configuration" &&
+                        row.Children.Last() is not FontIcon { ActualWidth: > 0 }) ||
+                    row.Children.OfType<TextBlock>().Any(t => t.IsTextTrimmed))
+                    throw new InvalidOperationException($"Tray command {id} has missing glyphs or clipped text on first paint.");
+            }
             await CaptureAsync(Smoke.ScreenshotPath($"tray{suffix}-popup"), menu);
+            if (english) return;
+            async Task CheckIconsAsync()
+            {
+                // No remote calls. Swap a real image and corrupt input for the
+                // same group, then ensure the label and submenu stay in place.
+                var initial = (Grid)Find(SampleGroupId).Content;
+                var labelX = initial.Children[1].TransformToVisual(menu).TransformPoint(new(0, 0)).X;
+                var svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='12' fill='#0589eb'/><path d='M5 11L19 5L13 19L11 13Z' fill='white'/></svg>";
+                var data = "data:image/svg+xml;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(svg));
+                menu.UpdateModel(TraySample(model.Str("theme"), groupIcon: data), false);
+                Grid Row() => (Grid)Find(SampleGroupId).Content;
+                Grid Slot() => (Grid)Row().Children[0];
+                await WaitForViewAsync(() => Slot().Children[0].Visibility == Visibility.Collapsed &&
+                    Slot().Children[1] is Image { Source: not null, Visibility: Visibility.Visible, ActualWidth: > 0 },
+                    "The group artwork did not replace the default tray glyph.");
+                if (!Row().Children.OfType<TextBlock>().Select(t => t.Text).SequenceEqual([SampleGroup, "Oracle"]))
+                    throw new InvalidOperationException("Group artwork changed the tray caption or selected member.");
+                if (Math.Abs(Row().Children[1].TransformToVisual(menu).TransformPoint(new(0, 0)).X - labelX) > 1)
+                    throw new InvalidOperationException("Group icon shifted its tray label.");
+                var fallback = (Grid)Find("group:GLOBAL").Content;
+                if (fallback.Children[0] is not Grid { Children.Count: 1 } ||
+                    Math.Abs(fallback.Children[1].TransformToVisual(menu).TransformPoint(new(0, 0)).X - labelX) > 1)
+                    throw new InvalidOperationException("A neighboring group inherited the wrong icon or label offset.");
+                await CaptureAsync(Smoke.ScreenshotPath($"tray-group{suffix}-popup"), menu);
+                menu.UpdateModel(TraySample(model.Str("theme"), groupIcon: "data:image/png;base64,invalid"), false);
+                await Task.Delay(300);
+                if (Slot().Children[0].Visibility != Visibility.Visible || Slot().Children[1].Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Invalid group artwork hid the fallback glyph.");
+                menu.UpdateModel(model, false);
+                menu.UpdateLayout();
+            }
+            await CheckIconsAsync();
             await Click("outbound-mode:global");
             if (command != "outbound-mode:global") throw new InvalidOperationException("Inline tray mode did not dispatch.");
             await Click("modules");
@@ -81,16 +137,18 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Lost the modules page after a tray update.");
             await CaptureAsync(Smoke.ScreenshotPath($"tray-modules{suffix}-popup"), menu);
             await Click("tray-back");
-            await Click("group:Example");
-            foreach (var name in new[] { "Oracle", "Tokyo" })
+            await Click(SampleGroupId);
+            if (((Grid)Find("tray-back").Content).Children.OfType<TextBlock>().Single().Text != SampleGroup)
+                throw new InvalidOperationException("A separator in a group name truncated the tray submenu title.");
+            foreach (var name in new[] { "Oracle", "Tokyo · 01" })
             {
-                var option = Find("group:Example␀" + name);
+                var option = Find(SampleGroupId + "␀" + name);
                 if (option.Content is not Grid row || row.Children.FirstOrDefault() is not TextBlock caption ||
                     caption.Text != name || (AutomationProperties.GetItemStatus(option) == L("已选择")) != (name == "Oracle"))
                     throw new InvalidOperationException("Tray choices must start with the label and expose selection through UI Automation.");
             }
-            await Click("group:Example␀Tokyo");
-            if (command != "group:Example\0Tokyo") throw new InvalidOperationException("Tray lost the group/member separator.");
+            await Click(SampleGroupId + "␀Tokyo · 01");
+            if (command != SampleGroupId + "\0Tokyo · 01") throw new InvalidOperationException("Tray lost the group/member separator.");
             popup.Dismiss();
             if (popup.AppWindow.IsVisible) throw new InvalidOperationException("Could not dismiss the tray.");
         }
@@ -102,32 +160,35 @@ public sealed partial class MainWindow
         }
     }
 
-    private static JsonElement TraySample(string theme, bool enabled = true)
+    private static JsonElement TraySample(string theme, bool enabled = true, string? groupIcon = null)
     {
-        static object Item(string id, string label, string kind = "normal", bool check = false,
-            bool enabled = true, params object[] children) => new { id, label, kind, @checked = check, enabled, children };
+        string T(string zh, string en) => Locale.LanguageTag == "en-US" ? en : zh;
+        object Item(string id, string label, string kind = "normal", bool check = false,
+            bool enabled = true, params object[] children) => new { id, label, kind, @checked = check, enabled, children,
+                icon = id == SampleGroupId ? groupIcon : null };
         object line = Item("", "", "separator", enabled: false);
         return JsonSerializer.SerializeToElement(new
         {
-            title = "Murge", status = "运行中", accent = "proxy", theme,
+            title = "Murge", status = T("运行中", "Running"), accent = "proxy", theme,
             items = new[]
             {
-                Item("show", "显示主窗口"), line,
-                Item("system-proxy", "系统代理", "checkbox", true), Item("tun", "TUN 模式", "checkbox"),
-                Item("copy-terminal-proxy", "复制终端代理"), line,
-                Item("outbound-mode", "出站模式 · 规则", "submenu", children: [
-                    Item("outbound-mode:rule", "规则", "radio", true), Item("outbound-mode:global", "全局", "radio"),
-                    Item("outbound-mode:direct", "直连", "radio")]),
-                Item("group:Example", "全球选择 · Oracle", "submenu", children: [
-                    Item("group:Example\0Tokyo", "Tokyo", "radio"), Item("group:Example\0Oracle", "Oracle", "radio", true)]), line,
-                Item("network-quality", "网络质量 · 92 ms", enabled: false),
-                Item("processes", "进程 · 3", "submenu", children: [Item("process:0", "Example", enabled: false)]), line,
-                Item("configuration", "配置", "submenu", children: [Item("reload-config", "重新加载配置")]),
-                Item("modules", enabled ? "模块 · 2/3" : "模块 · 1/3", "submenu", children: [
+                Item("show", T("显示主窗口", "Show main window")), line,
+                Item("system-proxy", T("系统代理", "System proxy"), "checkbox", true), Item("tun", T("TUN 模式", "TUN mode"), "checkbox"),
+                Item("copy-terminal-proxy", T("复制终端代理", "Copy terminal proxy command")), line,
+                Item("outbound-mode", T("出站模式 · 规则", "Outbound mode · Rule"), "submenu", children: [
+                    Item("outbound-mode:rule", T("规则", "Rule"), "radio", true), Item("outbound-mode:global", T("全局", "Global"), "radio"),
+                    Item("outbound-mode:direct", T("直连", "Direct"), "radio")]),
+                Item(SampleGroupId, SampleGroup + " · Oracle", "submenu", children: [
+                    Item(SampleGroupId + "\0Tokyo · 01", "Tokyo · 01", "radio"), Item(SampleGroupId + "\0Oracle", "Oracle", "radio", true)]),
+                Item("group:GLOBAL", "GLOBAL · DIRECT", "submenu", children: [Item("group:GLOBAL\0DIRECT", "DIRECT", "radio", true)]), line,
+                Item("network-quality", T("网络质量 · 92 ms", "Network quality · 92 ms"), enabled: false),
+                Item("processes", T("进程 · 3", "Processes and clients · 1024 connections"), "submenu", children: [Item("process:0", "Example", enabled: false)]), line,
+                Item("configuration", T("配置", "Profiles"), "submenu", children: [Item("reload-config", T("重新加载配置", "Reload current profile"))]),
+                Item("modules", enabled ? T("模块 · 2/3", "Modules · 2/3 enabled") : T("模块 · 1/3", "Modules · 1/3 enabled"), "submenu", children: [
                     Item("module:sample", "BoxJS", "checkbox", enabled), Item("module:2", "Script Hub", "checkbox", true),
                     Item("module:3", "Example", "checkbox")]),
-                Item("open-directory", "打开目录", "submenu", children: [Item("open-directory:logs", "日志")]),
-                Item("check-update", "检查更新"), line, Item("quit", "退出 Murge")
+                Item("open-directory", T("打开目录", "Open folder"), "submenu", children: [Item("open-directory:logs", T("日志", "Log folder"))]),
+                Item("check-update", T("检查更新", "Check for updates")), line, Item("quit", T("退出 Murge", "Quit Murge"))
             }
         });
     }

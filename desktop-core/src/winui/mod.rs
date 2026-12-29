@@ -438,26 +438,38 @@ impl ConnectionHistory {
 }
 
 fn parse_nodes(payload: &[Value]) -> Result<Value, IpcError> {
-    let [Value::String(source)] = payload else {
-        return Err(IpcError::invalid_argument(
-            "需要一段 YAML 或 JSON 节点配置。",
-        ));
+    let (source, draft) = match payload {
+        [Value::String(source)] => (source, false),
+        [Value::String(source), Value::Bool(draft)] => (source, *draft),
+        _ => {
+            return Err(IpcError::invalid_argument(
+                "需要一段 YAML 或 JSON 节点配置。",
+            ))
+        }
     };
     let mut value = crate::yaml_value::parse_value(source)
         .map_err(|_| IpcError::invalid_argument("无法解析节点配置，请检查 YAML 或 JSON 格式。"))?;
-    if let Some(proxies) = value.get_mut("proxies") {
+    if let Some(proxies) = value.get_mut("proxies").filter(|v| v.is_array()) {
         value = proxies.take();
     }
     if value.is_object() {
         value = Value::Array(vec![value]);
     }
-    if !value.as_array().is_some_and(|nodes| {
-        !nodes.is_empty()
-            && nodes.iter().all(|node| {
-                !text(node, "name").trim().is_empty() && !text(node, "type").trim().is_empty()
-            })
-    }) {
-        return Err(IpcError::invalid_argument("每个节点都需要 name 和 type。"));
+    let entries = value
+        .as_array_mut()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| IpcError::invalid_argument("未找到节点。"))?;
+    for (index, node) in entries.iter_mut().enumerate() {
+        let kind = text(node, "type").trim().to_owned();
+        let name = text(node, "name").trim().to_owned();
+        if kind.is_empty() || (!draft && name.is_empty()) {
+            return Err(IpcError::invalid_argument(format!(
+                "第 {} 个节点缺少 name 或 type。",
+                index + 1
+            )));
+        }
+        node["type"] = Value::String(kind);
+        node["name"] = Value::String(name);
     }
     Ok(value)
 }
@@ -543,6 +555,10 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
             Ok(Value::Null)
         }
         "winui:parse-nodes" => parse_nodes(&payload),
+        "winui:node-yaml" => match payload.as_slice() {
+            [config @ Value::Object(_)] => Ok(Value::String(crate::yaml_value::stringify(config))),
+            _ => Err(IpcError::invalid_argument("需要一个节点配置对象。")),
+        },
         "winui:activity" => {
             let profile = app
                 .state::<Arc<crate::profile_service::ProfilesService>>()
@@ -562,6 +578,12 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
                 .map_err(|_| IpcError::internal("无法读取实时速率。"))?
                 .snapshot(crate::usage::epoch_millis_now());
             Ok(summary)
+        }
+        "profiles:get" if payload.get(1).and_then(Value::as_str) == Some("proxy") => {
+            let mut profile =
+                crate::ipc::dispatch_from_app(app, channel, Value::Array(payload)).await?;
+            profile["proxy"] = crate::profiles::proxy_fields(text(&profile, "document"));
+            Ok(profile)
         }
         "winui:yaml-outline" => {
             let [Value::String(document)] = payload.as_slice() else {

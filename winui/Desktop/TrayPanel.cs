@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Windows.System;
 using Windows.UI;
 using static Microsoft.UI.Text.FontWeights;
@@ -12,6 +13,7 @@ namespace Client;
 internal sealed partial class TrayPanel : Grid
 {
     internal const double PanelWidth = 288, PanelMaxHeight = 600;
+    internal double PreferredWidth => Language.Equals("en-US", StringComparison.OrdinalIgnoreCase) ? 336 : PanelWidth;
     private const double HeaderHeight = 52, RowHeight = 30, SeparatorHeight = 9, Inset = 6;
     internal bool HasBackdrop { get; set; }
 
@@ -107,7 +109,7 @@ internal sealed partial class TrayPanel : Grid
                 reset = true;
                 break;
             }
-            title = Split(parent.Str("label")).Text;
+            title = Split(parent).Text;
             page = parent.Get("children");
         }
 
@@ -170,8 +172,17 @@ internal sealed partial class TrayPanel : Grid
         }
     }
 
-    private static (string Text, string Detail) Split(string label)
+    private static (string Text, string Detail) Split(JsonElement item)
     {
+        var id = item.Str("id");
+        var label = item.Str("label");
+        if (id.StartsWith("group:", StringComparison.Ordinal))
+        {
+            // Both group names and member names can themselves contain " · ".
+            if (item.Str("kind") != "submenu") return (label, "");
+            string name = id["group:".Length..];
+            return (name, label.StartsWith(name + " · ", StringComparison.Ordinal) ? label[(name.Length + 3)..] : "");
+        }
         int split = label.IndexOf(" · ", StringComparison.Ordinal);
         return split < 0 ? (label, "") : (label[..split], label[(split + 3)..]);
     }
@@ -228,7 +239,7 @@ internal sealed partial class TrayPanel : Grid
     {
         var back = Command("tray-back", $"{L("返回")} · {title}");
         var layout = new Grid { ColumnSpacing = 4 };
-        var icon = AppIcons.Create("ChevronLeft", 16);
+        var icon = TrayGlyph("\uE76B", 13);
         icon.Foreground = ink;
         Add(layout, icon);
         Add(layout, Text(title, ink, 13.5, true), true);
@@ -244,8 +255,8 @@ internal sealed partial class TrayPanel : Grid
     {
         var group = new Grid { Height = RowHeight, Padding = new Thickness(10, 3, 8, 3), ColumnSpacing = 2 };
         AutomationProperties.SetAutomationId(group, item.Str("id"));
-        AutomationProperties.SetName(group, Split(item.Str("label")).Text);
-        var icon = AppIcons.Create("Route", 15);
+        AutomationProperties.SetName(group, Split(item).Text);
+        var icon = TrayGlyph("\uE8F9");
         icon.Margin = new Thickness(0, 0, 7, 0);
         icon.Foreground = item.Bool("enabled") ? muted : faint;
         Add(group, icon);
@@ -274,22 +285,46 @@ internal sealed partial class TrayPanel : Grid
         return group;
     }
 
-    private static IconElement? Glyph(string id)
+    // The tray appears on demand. URI-backed bitmaps leave empty slots on its first frame.
+    private static FontIcon TrayGlyph(string glyph, double size = 15) => new()
     {
-        string? asset = id switch
-        {
-            "show" => "AppWindow", "network-quality" => "Activity", "processes" => "Cpu",
-            "system-proxy" => "Globe2", "configuration" => "Files",
-            _ when id.StartsWith("group:", StringComparison.Ordinal) => "Layers", _ => null
-        };
-        if (asset != null) return AppIcons.Create(asset, 15);
+        Glyph = glyph, FontSize = size, Width = size, Height = size, IsTextScaleFactorEnabled = false
+    };
+
+    private static FontIcon? Glyph(string id)
+    {
         string? glyph = id switch
         {
+            "show" => "\uE8A7", "network-quality" => "\uE968", "processes" => "\uE71D",
+            "system-proxy" => "\uE774", "configuration" => "\uE8C8",
             "tun" => "\uEA18", "copy-terminal-proxy" => "\uE756", "modules" => "\uEA86",
             "open-directory" => "\uE838", "check-update" => "\uE896", "quit" or "force-quit" => "\uE7E8",
             "quit-blocked" or "quitting" => "\uE7BA", _ => null
         };
-        return glyph == null ? null : new FontIcon { Glyph = glyph, FontSize = 15 };
+        return glyph == null ? null : TrayGlyph(glyph);
+    }
+
+    // Draw the original Layers outline synchronously, even on the first frame
+    // of a freshly created popup. The artwork occupies exactly the same slot.
+    private static Grid GroupIcon(string group, string source, out Grid layers)
+    {
+        layers = new Grid
+        {
+            Children =
+            {
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(7.5, 1), new(14, 4), new(7.5, 7), new(1, 4), new(7.5, 1) } },
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(1, 7.5), new(7.5, 10.5), new(14, 7.5) } },
+                new Polyline { StrokeThickness = 1, Points = new PointCollection { new(1, 11), new(7.5, 14), new(14, 11) } }
+            }
+        };
+        var slot = new Grid { Width = 15, Height = 15, Children = { layers } };
+        if (source.Length == 0) return slot;
+        var image = new Image { Visibility = Visibility.Collapsed, Stretch = Stretch.Uniform };
+        slot.Children.Add(image);
+        var loader = new Views.LocalIcon(image, layers, fetch: Views.IconFetch.IfMissing);
+        slot.Loaded += (_, _) => loader.Show(source, group);
+        slot.Unloaded += (_, _) => loader.Clear();
+        return slot;
     }
 
     private Button MenuRow(JsonElement item)
@@ -304,17 +339,23 @@ internal sealed partial class TrayPanel : Grid
         button.Padding = new Thickness(10, 0, 10, 0);
         button.Content = layout;
         var leading = plain ? null : Glyph(id);
-        if (leading != null) Add(layout, leading);
-        var (text, detail) = Split(label);
+        Grid? layers = null;
+        if (!plain && id.StartsWith("group:", StringComparison.Ordinal))
+            Add(layout, GroupIcon(id["group:".Length..], item.Str("icon"), out layers));
+        else if (leading != null) Add(layout, leading);
+        var (text, detail) = Split(item);
         var caption = Text(text, ink, bold: on && kind == "radio");
         Add(layout, caption, true);
         var suffix = detail.Length > 0 ? Text(detail, muted, 12) : null;
         if (suffix != null)
         {
             suffix.MaxWidth = 125;
+            // Leave room for the command and chevron when a high-DPI work area
+            // is narrower than the preferred menu, even with long group names.
+            layout.SizeChanged += (_, e) => suffix.MaxWidth = Math.Min(125, e.NewSize.Width * 0.4);
             Add(layout, suffix);
         }
-        var trailing = kind == "submenu" ? AppIcons.Create("ChevronRight", 14) : null;
+        var trailing = kind == "submenu" ? TrayGlyph("\uE76C", 10) : null;
         if (trailing != null) Add(layout, trailing);
         Border? rail = null;
         if (toggle)
@@ -340,6 +381,8 @@ internal sealed partial class TrayPanel : Grid
             var subdued = !enabled ? faint : active ? selected : muted;
             if (suffix != null) suffix.Foreground = subdued;
             if (leading != null) leading.Foreground = warning ? caption.Foreground : subdued;
+            if (layers != null)
+                foreach (Polyline line in layers.Children) line.Stroke = subdued;
             if (trailing != null) trailing.Foreground = subdued;
             if (rail?.Child is not Border knob) return;
             knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;

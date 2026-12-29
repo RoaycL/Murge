@@ -13,10 +13,24 @@ internal static class LocalForms
 {
     internal static Action? ExitReminder { get; private set; }
 
-    internal static async Task<StorageFile?> PickConfigFile()
+    internal static MenuFlyoutItem Option(string title, Func<Task> action)
+    {
+        var option = new MenuFlyoutItem { Text = title };
+        option.Click += async (_, _) =>
+        {
+            option.IsEnabled = false;
+            try { await action(); }
+            catch (Exception error) { Ui.Window.Report(error, LF($"{title}失败")); }
+            finally { option.IsEnabled = true; }
+        };
+        return option;
+    }
+
+    internal static async Task<StorageFile?> PickConfigFile(bool nodes = false)
     {
         var picker = new FileOpenPicker();
         foreach (string extension in new[] { ".yaml", ".yml", ".json", ".txt" }) picker.FileTypeFilter.Add(extension);
+        if (nodes) picker.FileTypeFilter.Add(".conf");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(Ui.Window));
         return await picker.PickSingleFileAsync();
     }
@@ -65,7 +79,10 @@ internal static class LocalForms
     {
         if (owner.XamlRoot is null) return false;
         var problem = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
-        var editor = new ContentControl { Content = Stack(fields), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var editor = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch
+        };
         var documents = new EditGroup();
         foreach (var box in fields.OfType<TextBox>().Where(box => box.AcceptsReturn && !box.IsReadOnly))
             documents.Watch(() => Document(box));
@@ -76,17 +93,35 @@ internal static class LocalForms
             Message = L("关闭编辑器将丢失未保存的修改。"), ActionButton = discard
         };
         var profile = fields.OfType<ProfileYamlEditor>().SingleOrDefault();
-        if (profile != null) documents.Watch(() => profile.Document);
-        var scroller = ScrollContent(Stack(problem, warning, editor), profile == null ? 420 : double.PositiveInfinity);
-        var dialog = Ui.Dialog(title, scroller, action, profile == null ? 560 : 1480);
-        if (profile != null)
+        var alerts = Stack(problem, warning);
+        var scroller = ScrollContent(alerts, profile == null ? 420 : 120);
+        FrameworkElement body = scroller;
+        if (profile == null)
         {
-            dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
-            // Bound the first measure inside the outer ScrollViewer, before SizeChanged.
-            profile.Height = 320;
-            scroller.SizeChanged += (_, e) =>
-                profile.Height = Math.Max(180, e.NewSize.Height - (fields.Length == 1 ? 24 : 150));
+            editor.Content = Stack(fields);
+            alerts.Children.Add(editor);
         }
+        else
+        {
+            // Measure the optional import fields and alerts at their actual height.
+            // Only the YAML pane fills the remaining space and scrolls its own text.
+            documents.Watch(() => profile.Document);
+            var form = new Grid { RowSpacing = 10 };
+            foreach (FrameworkElement field in fields)
+            {
+                Grid.SetRow(field, form.RowDefinitions.Count);
+                form.RowDefinitions.Add(new() { Height = field == profile ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+                form.Children.Add(field);
+            }
+            editor.Content = form;
+            Grid.SetRow(editor, 1);
+            body = new Grid
+            {
+                RowDefinitions = { new() { Height = GridLength.Auto }, new() }, Children = { scroller, editor }
+            };
+        }
+        var dialog = Ui.Dialog(title, body, action, profile == null ? 560 : 1480);
+        if (profile != null) dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
         bool discarded = false;
         discard.Click += (_, _) =>
         {

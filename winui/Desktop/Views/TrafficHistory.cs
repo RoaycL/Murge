@@ -178,6 +178,7 @@ internal sealed partial class TrafficHistory
         {
             var row = rows[i];
             var (up, down, fresh) = deltas[i];
+            var host = up == 0 && down == 0 ? "" : row.Host;
             Add(true, row.Process, row.Path);
             Add(false, row.Source, "");
 
@@ -187,15 +188,15 @@ internal sealed partial class TrafficHistory
                 if (!entries.TryGetValue(key, out var entry)) entries[key] = entry = new(now);
                 entry.Last = minute;
                 if (fresh) entry.Connections++;
-                // Device totals include open bytes on first display. After a user
-                // clear, both trackers must start from the next observed baseline.
-                if ((process && last == 0) || (up == 0 && down == 0)) return;
+                // An open connection contributes its existing bytes once to both
+                // views. After a manual clear, TrafficCounters starts at zero.
+                if (up == 0 && down == 0) return;
                 if (continuous)
                 {
                     entry.Up += up;
                     entry.Down += down;
                 }
-                if (!process) AddHost(entry, row.Host, up + down);
+                AddHost(entry, host, up + down);
                 entry.Add(minute, up, down);
             }
         }
@@ -214,7 +215,7 @@ internal sealed partial class TrafficHistory
     {
         if (host.Length == 0) return;
         var hosts = item.Hosts ??= new(StringComparer.OrdinalIgnoreCase);
-        // Keep only the largest 64 hosts for a device, as in the original tracker.
+        // Keep only the largest 64 hosts for each process or device.
         if (hosts.Count >= 64 && !hosts.ContainsKey(host))
         {
             var smallest = hosts.MinBy(pair => pair.Value);
@@ -224,10 +225,10 @@ internal sealed partial class TrafficHistory
         hosts[host] = hosts.GetValueOrDefault(host) + bytes;
     }
 
-    internal long? DeviceTotal(string name) =>
-        entries.TryGetValue((false, name, ""), out var entry) ? entry.TotalUp + entry.TotalDown : null;
+    internal long? Total(bool process, string name, string path) =>
+        entries.TryGetValue((process, name, path), out var entry) ? entry.TotalUp + entry.TotalDown : null;
 
-    internal sealed record DeviceStats(string Up, string Down, long Connections, long FirstSeen,
+    internal sealed record GroupStats(string Up, string Down, long Connections, long FirstSeen,
         string? TopHost, (string Label, string Bytes)[] Traffic);
 
     private string Speed(long delta)
@@ -237,25 +238,15 @@ internal sealed partial class TrafficHistory
         return rate < long.MaxValue ? Format.Bytes((long)rate) + "/s" : "—";
     }
 
-    internal DeviceStats? Device(string name)
+    internal GroupStats? Stats(bool process, string name, string path)
     {
-        if (!entries.TryGetValue((false, name, ""), out var item)) return null;
+        if (!entries.TryGetValue((process, name, path), out var item)) return null;
         return new(Speed(item.Up), Speed(item.Down), item.Connections, item.FirstSeen,
             item.Hosts?.MaxBy(pair => pair.Value).Key, Windows(item).ToArray());
     }
 
     internal string Rate(bool process, string name, string path) =>
         entries.TryGetValue((process, name, path), out var entry) ? Speed(entry.Up + entry.Down) : L("正在采样");
-
-    internal string Describe(bool process, string name, string path)
-    {
-        if (!entries.TryGetValue((process, name, path), out var item)) return "";
-        var speed = seconds is > 0 and < 15
-            ? $"↑ {Speed(item.Up)}   ↓ {Speed(item.Down)}" : L("正在采样");
-        var lines = new List<string> { LF($"实时  {speed}    ·   累计观测 {item.Connections} 条连接") };
-        foreach (var (label, bytes) in Windows(item)) lines.Add($"{label}   {bytes}");
-        return string.Join("\n", lines);
-    }
 
     private IEnumerable<(string Label, string Bytes)> Windows(Entry item)
     {

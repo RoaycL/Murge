@@ -72,6 +72,8 @@ internal static class SettingsLayout
         foreach (var field in fields)
         {
             field.FontSize = Ui.Scale(12);
+            // A translated header can occupy two lines. Align the inputs below it.
+            if (field is TextBox or ComboBox or NumberBox) field.VerticalAlignment = VerticalAlignment.Bottom;
             if (field is ComboBox combo)
             {
                 combo.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -231,6 +233,8 @@ internal sealed partial class KernelSettingsPage : EditorPage
         channel.SelectionChanged += (_, _) => change.IsEnabled = channel.SelectedIndex >= 0;
         AutomationProperties.SetName(channel, L("内核通道"));
         var manage = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Content = L("管理版本") };
+        change.VerticalAlignment = manage.VerticalAlignment = VerticalAlignment.Center;
+        change.MinHeight = manage.MinHeight = channel.MinHeight = 32;
         var specific = new StackPanel { Visibility = Visibility.Collapsed };
         manage.Checked += (_, _) => specific.Visibility = Visibility.Visible;
         manage.Unchecked += (_, _) => specific.Visibility = Visibility.Collapsed;
@@ -243,11 +247,18 @@ internal sealed partial class KernelSettingsPage : EditorPage
         });
         install.IsEnabled = false;
         versions.SelectionChanged += (_, _) => install.IsEnabled = versions.SelectedIndex >= 0;
-        specific.Children.Add(ActionRow(versions, ActionButton(L("获取版本列表"), () => Update("kernel-manager:list-versions")), install));
+        var fetch = ActionButton(L("获取版本列表"), () => Update("kernel-manager:list-versions"));
+        fetch.MinHeight = install.MinHeight = 32;
+        specific.Children.Add(ActionRow(versions, fetch, install));
         versionArea.Children.Add(specific);
         Display(initial);
         var current = new StackPanel { Spacing = 5, Children = { Hint(L("当前内核")), summary } };
-        return Card("", Dashboard.Line(current, controls, stackBelow: 610), detail);
+        var row = Dashboard.Line(current, controls, stackBelow: 610);
+        // The auto column otherwise measures the expanded version picker with
+        // unlimited width and leaves the current version no room to render.
+        row.SizeChanged += (_, e) => controls.MaxWidth = Grid.GetRow(controls) == 0
+            ? Math.Max(0, e.NewSize.Width - Ui.Scale(160)) : e.NewSize.Width;
+        return Card("", row, detail);
     }
 }
 

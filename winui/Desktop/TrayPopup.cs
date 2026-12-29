@@ -137,17 +137,20 @@ public sealed partial class MainWindow
         }
 
         internal static RectInt32 Place(PointInt32 point, RectInt32 area, double scale, double height,
-            int frameWidth = 0, int frameHeight = 0)
+            int frameWidth = 0, int frameHeight = 0, double panelWidth = TrayPanel.PanelWidth)
         {
             int margin = (int)Math.Round(8 * scale);
             int FitSize(double dips, int frame, int available) =>
                 Math.Clamp((int)Math.Round(dips * scale) + frame, 1, Math.Max(1, available - margin * 2));
-            int width = FitSize(TrayPanel.PanelWidth, frameWidth, area.Width);
+            int width = FitSize(panelWidth, frameWidth, area.Width);
             int h = FitSize(Math.Clamp(height, 30, TrayPanel.PanelMaxHeight), frameHeight, area.Height);
             int Fit(int origin, int length, int cursor, int size)
             {
                 int low = origin + margin;
-                return Math.Clamp(cursor - size >= low ? cursor - size : cursor, low, Math.Max(low, origin + length - margin - size));
+                // Pick a side from the click position alone so shorter submenus
+                // keep the same edge anchored to a top or side taskbar.
+                int start = cursor < origin + length / 2 ? cursor : cursor - size;
+                return Math.Clamp(start, low, Math.Max(low, origin + length - margin - size));
             }
             return new RectInt32(Fit(area.X, area.Width, point.X, width), Fit(area.Y, area.Height, point.Y, h), width, h);
         }
@@ -159,7 +162,7 @@ public sealed partial class MainWindow
             var outer = AppWindow.Size;
             var client = AppWindow.ClientSize;
             var rect = Place(anchor, work, scale, height,
-                Math.Max(0, outer.Width - client.Width), Math.Max(0, outer.Height - client.Height));
+                Math.Max(0, outer.Width - client.Width), Math.Max(0, outer.Height - client.Height), Menu.PreferredWidth);
             if (AppWindow.Position.X != rect.X || AppWindow.Position.Y != rect.Y ||
                 outer.Width != rect.Width || outer.Height != rect.Height)
                 AppWindow.MoveAndResize(rect);

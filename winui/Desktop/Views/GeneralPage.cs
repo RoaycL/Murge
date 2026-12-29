@@ -37,7 +37,7 @@ internal sealed partial class GeneralPage : EditorPage
 
     private static ToggleSwitch Switch(bool enabled) => new()
     {
-        IsOn = enabled, OnContent = "", OffContent = "", Width = 46, MinWidth = 0,
+        IsOn = enabled, OnContent = "", OffContent = "",
         HorizontalAlignment = HorizontalAlignment.Right
     };
 
@@ -260,10 +260,12 @@ internal sealed partial class GeneralPage : EditorPage
     {
         var address = new TextBox { Header = L("服务器地址"), PlaceholderText = "https://example.com/dav/", IsSpellCheckEnabled = false };
         var path = new TextBox { Header = L("远程文件路径"), PlaceholderText = $"backup/backup{Extension}", IsSpellCheckEnabled = false };
-        var account = new TextBox { Header = L("用户名"), Width = 208 };
-        var pass = new PasswordBox { Header = L("WebDAV 密码"), Width = 208, MaxLength = 1024 };
-        var key = new PasswordBox { Header = L("备份加密口令"), Width = 208, MaxLength = 256 };
-        var auto = new CheckBox { Content = L("定时备份") };
+        var account = new TextBox { Header = L("用户名") };
+        var pass = new PasswordBox { Header = L("WebDAV 密码"), MaxLength = 1024 };
+        var key = new PasswordBox { Header = L("备份加密口令"), MaxLength = 256 };
+        AutomationProperties.SetAutomationId(pass, "WebDavPassword");
+        AutomationProperties.SetAutomationId(key, "WebDavPassphrase");
+        var auto = new CheckBox { Content = L("定时备份"), VerticalAlignment = VerticalAlignment.Bottom };
         var hours = new ComboBox { Header = L("备份间隔") };
         var summary = Label("", true);
         var intervals = settings.Get("intervals").Rows().Select(x => x.GetInt32()).ToArray();
@@ -297,6 +299,7 @@ internal sealed partial class GeneralPage : EditorPage
             try { destination.Text = server.Length == 0 ? "" : LF($"远程文件  {WebDavUrl(server, path.Text.Trim())}"); }
             catch (ArgumentException e) { destination.Text = e.Message; }
             catch (UriFormatException) { destination.Text = L("请检查远程文件路径。"); }
+            destination.Visibility = destination.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         address.TextChanged += (_, _) => PreviewDestination();
         path.TextChanged += (_, _) => PreviewDestination();
@@ -341,7 +344,7 @@ internal sealed partial class GeneralPage : EditorPage
             }
             else throw new InvalidOperationException(L("未能确认远程备份已保存，请检查 WebDAV 目录。"));
         }
-        var fields = Card(L("WebDAV 备份"), summary, address, path, destination, Row(account, pass, key),
+        var fields = Card(L("WebDAV 备份"), summary, address, path, destination, Dashboard.Columns(account, pass, key),
             Label(L("仅支持 HTTPS。保存设置时会将凭据保存在本机。定时备份会覆盖同名文件。"), true),
             Row(auto, hours));
         return Stack(fields, ActionRow(

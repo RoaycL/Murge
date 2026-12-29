@@ -112,6 +112,7 @@ jobs:
           path: |
             ${{ runner.temp }}/winui-evidence/*.png
             ${{ runner.temp }}/host-evidence/*.png
+            ${{ runner.temp }}/host-evidence/layout.tsv
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v6

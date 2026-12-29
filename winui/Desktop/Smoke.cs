@@ -239,6 +239,11 @@ public sealed partial class MainWindow
             CheckAppearance();
             await Views.ActivitySession.CheckAsync();
             await Views.ProfileYamlEditor.CheckAsync();
+            Views.NodeImports.Check();
+            Views.WireGuardFile.Check();
+            Views.LocalRulesPage.CheckRuleOptions();
+            Views.MitmPage.CheckRecentRequest();
+            Views.RewritePage.CheckSections();
             await CheckWindowPollingAsync();
             foreach (var compact in new[] { false, true })
             {
@@ -366,8 +371,10 @@ public sealed partial class MainWindow
                         }
                         else if (route.Id is "overrides" or "network" or "kernel-settings" or "dns-sniffer")
                         {
-                            if (HeaderAccessory.Child is not BitmapIcon { IsLoaded: true })
-                                throw new InvalidOperationException("The settings header icon is missing.");
+                            if (HeaderAccessory.Child is not BitmapIcon { IsLoaded: true, ActualWidth: > 0 } icon ||
+                                Math.Abs(icon.TransformToVisual(Heading).TransformPoint(new(0, icon.ActualHeight / 2)).Y
+                                    - Heading.ActualHeight / 2) > 1)
+                                throw new InvalidOperationException($"{route.Id} header icon is missing or off center.");
                         }
                         else if (HeaderAccessory.Child != null)
                             throw new InvalidOperationException("Header action remained after navigation.");
@@ -389,8 +396,9 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
-                        if (page is Views.DevicesPage devices)
-                            await CheckDeviceDrawerAsync(devices, suffixName);
+                        if (page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, suffixName);
+                        if (page is Views.DevicesPage or Views.ProcessesPage)
+                            await CheckGroupDrawerAsync((Page)page, suffixName);
                         if (page is Views.SubStorePage store && suffixName.Length == 0)
                             await store.CheckLocalPageAsync();
                         if (page is Views.NetworkPage or Views.DnsSnifferPage or Views.KernelSettingsPage or Views.ResourcesPage)
@@ -440,6 +448,7 @@ public sealed partial class MainWindow
                             if (library.Details.Visibility != Visibility.Collapsed)
                                 throw new InvalidOperationException("The profile drawer did not dismiss.");
                             await CheckRenameAsync(library, suffixName);
+                            await library.CheckEditorAsync(kind => CaptureAsync(Smoke.ScreenshotPath($"profiles{suffixName}-{kind}")));
                         }
                         if (!compact && theme == "light" && page is Views.RulesPage testedRules)
                         {
@@ -526,6 +535,26 @@ public sealed partial class MainWindow
             if (Problem.IsOpen || Heading.Text != "General" || _items["rules"].Content is not "Rules" ||
                 !Descendants<TextBlock>(Host).Any(t => t.Text == "Interface, tray and notification language"))
                 throw new InvalidOperationException("General settings or navigation did not switch to English.");
+            // English labels frequently need more room. Keep the smallest
+            // window and large type from the last pass for this check.
+            foreach (var route in Route.All)
+            {
+                stage = $"render {route.Id} (English, compact)";
+                Smoke.Record(stage);
+                _history.Clear();
+                if (!_items.ContainsKey(route.Id)) _history.Push("more");
+                await NavigateAsync(route.Id);
+                _timer.Stop();
+                await Task.Delay(120);
+                Surface.UpdateLayout();
+                CheckButtonRows(Surface, route.Id);
+                await CaptureAsync(Smoke.ScreenshotPath(route.Id + "-compact-en"));
+                if (_page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, "-compact-en");
+                if (route.Id == "activity") await CheckEnglishMenusAsync();
+                if (_page is Views.ProfilesPage profiles)
+                    await profiles.CheckEditorAsync(kind => CaptureAsync(Smoke.ScreenshotPath($"profiles-compact-en-{kind}")));
+            }
+            _history.Clear();
             await NavigateAsync("rules");
             Surface.UpdateLayout();
             if (Problem.IsOpen || Heading.Text != "Rules" || _page is not Views.RulesPage english ||
@@ -552,7 +581,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void InvokeSmokeButton(Button button)
+    internal static void InvokeSmokeButton(Button button)
     {
         if (!button.IsLoaded || !button.IsEnabled || button.ActualWidth <= 0)
             throw new InvalidOperationException($"Cannot activate '{AutomationProperties.GetName(button)}' loaded={button.IsLoaded} enabled={button.IsEnabled} width={button.ActualWidth}.");
@@ -561,7 +590,7 @@ public sealed partial class MainWindow
     }
 
     // Let dispatched UI Automation invocations and layout finish without delaying every screenshot.
-    private async Task WaitForViewAsync(Func<bool> ready, string failure)
+    internal async Task WaitForViewAsync(Func<bool> ready, string failure)
     {
         for (int i = 0; i < 60; i++)
         {
@@ -584,6 +613,16 @@ public sealed partial class MainWindow
             First = token;
             return Release.Task;
         }
+    }
+
+    private async Task CheckNestedEditorsAsync(Views.LocalNodesPage page, string suffix)
+    {
+        var state = await Ui.Call("local:get-state");
+        Task Shot(string id) => CaptureAsync(Smoke.ScreenshotPath($"local-nodes{suffix}-{id}-modal"));
+        await Views.LocalNodesPage.CheckNodeAsync(page, state, Shot);
+        await Views.LocalNodesPage.CheckGroupAsync(page, state, Shot);
+        if (ActiveDialog != null || !JsonElement.DeepEquals(state.Get("settings"), (await Ui.Call("local:get-state")).Get("settings")))
+            throw new InvalidOperationException("Cancelling the node or group editor changed local settings or left a dialog open.");
     }
 
     private async Task CheckWindowPollingAsync()
@@ -930,7 +969,7 @@ public sealed partial class MainWindow
         if (HasEdits) throw new InvalidOperationException("Reverting a DNS field left the page marked as changed.");
     }
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
     {
         int count = VisualTreeHelper.GetChildrenCount(parent);
         for (int i = 0; i < count; ++i)
@@ -1188,6 +1227,8 @@ public sealed partial class MainWindow
 
     private async Task CaptureAsync(string path, UIElement? target = null)
     {
+        if (Smoke.Command == "--smoke-host" && (target ?? Surface) is FrameworkElement root)
+            RecordLayout(path, root);
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(target ?? Surface);
         if (bitmap.PixelWidth < 1 || bitmap.PixelHeight < 1)

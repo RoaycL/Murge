@@ -294,6 +294,15 @@ fn closed_connections_ignore_incomplete_snapshots_and_keep_last_totals() {
 
 #[test]
 fn node_import_rejects_partial_lists() {
+    let draft = json!("type: ss\npassword: '123'\n");
+    assert!(parse_nodes(std::slice::from_ref(&draft)).is_err());
+    assert!(parse_nodes(&[draft.clone(), json!("true")]).is_err());
+    let node = parse_nodes(&[draft, json!(true)]).unwrap();
+    assert_eq!(node[0]["name"], "");
+    assert_eq!(
+        crate::yaml_value::parse_value(&crate::yaml_value::stringify(&node[0])).unwrap(),
+        node[0]
+    );
     for input in [
         "proxies:\n  - name: Test\n    type: direct",
         r#"{"name":"Test","type":"direct"}"#,

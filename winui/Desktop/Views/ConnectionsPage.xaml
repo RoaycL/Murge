@@ -229,7 +229,7 @@
                                 <BitmapIcon Grid.Column="3" UriSource="ms-appx:///Assets/Icons/ChevronRight.png" Width="15" Height="15"
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <Button Grid.Column="4" Style="{StaticResource SubtleButtonStyle}" Width="28" Height="28"
-                                        Padding="0" VerticalAlignment="Top" Margin="0,2,0,0" Visibility="{Binding CloseVisibility}" Click="CloseClicked"
+                                        Padding="0" VerticalAlignment="Center" Visibility="{Binding CloseVisibility}" Click="CloseClicked"
                                         IsEnabled="{Binding CanClose}" ToolTipService.ToolTip="{lang:Local Text='关闭连接'}"
                                         AutomationProperties.Name="{Binding CloseDescription}">
                                     <BitmapIcon UriSource="ms-appx:///Assets/Icons/X.png" Width="17" Height="17"

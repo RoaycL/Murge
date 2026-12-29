@@ -40,8 +40,8 @@ internal sealed partial class RewritePage : MitmStatusPage
                 ? Link(caption, () => ShowRules(rules, section)) : Note(caption);
             details.HorizontalAlignment = HorizontalAlignment.Left;
             if (details is Button) AutomationProperties.SetName(details, LF($"{title}，{caption}，查看来源"));
-            var edit = ActionButton(LF($"编辑{title}…"), () => EditLocal(original, section));
-            ToolTipService.SetToolTip(edit, LF($"打开完整本地模块并查找 [{section}]"));
+            var edit = ActionButton(LF($"编辑{title}…"), () => EditLocal(original, section, title));
+            ToolTipService.SetToolTip(edit, $"[{section}]");
             edit.Padding = new Thickness(9, 2, 9, 2);
             edit.FontSize = Ui.Scale(12);
             edit.MinHeight = 24;
@@ -100,28 +100,121 @@ internal sealed partial class RewritePage : MitmStatusPage
         return View(this, L("配置规则与来源"), list.Count > 0 ? string.Join("\n\n", list) : L("暂无配置规则。"));
     }
 
-    private async Task EditLocal(string original, string? section = null)
+    // Keep the original offsets. Joining duplicate sections moves rules past
+    // intervening sections and can change the order in which they take effect.
+    private readonly record struct Block(int Header, int Body, int End);
+
+    private static IEnumerable<(int Start, int Body, string Name)> Headers(string text)
     {
-        var editor = Field(L("模块内容"), original, 14);
-        if (section != null)
+        for (int start = text.StartsWith('\uFEFF') ? 1 : 0; start < text.Length;)
         {
-            var tag = $"[{section}]";
-            var offset = editor.Text.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
-            editor.Header = offset < 0 ? LF($"完整本地模块 · 暂无 {tag}") : LF($"完整本地模块 · {tag}");
-            if (offset >= 0) editor.Loaded += (_, _) =>
-            {
-                editor.Focus(FocusState.Programmatic);
-                editor.Select(offset, 0);
-            };
+            int length = text.AsSpan(start).IndexOfAny('\r', '\n');
+            if (length < 0) length = text.Length - start;
+            int next = start + length;
+            if (next < text.Length && text[next] == '\r') next++;
+            if (next < text.Length && text[next] == '\n') next++;
+            var line = text.AsSpan(start, length).Trim();
+            if (line.Length >= 2 && line[0] == '[' && line[^1] == ']')
+                yield return (start, next, line[1..^1].Trim().ToString());
+            start = next;
         }
-        await Edit(this, L("编辑本地模块"), L("保存"), async () =>
+    }
+
+    private static Block[] Sections(string text, string name)
+    {
+        var blocks = new List<Block>();
+        int header = -1, body = 0;
+        foreach (var (start, next, key) in Headers(text).Append((text.Length, text.Length, "")))
         {
-            var text = Document(editor, original);
+            if (header >= 0)
+            {
+                int end = start;
+                while (end > body && text[end - 1] is '\r' or '\n') end--;
+                blocks.Add(new(header, body, end));
+            }
+            header = key.Equals(name, StringComparison.OrdinalIgnoreCase) ? start : -1;
+            body = next;
+        }
+        if (blocks.Count == 0) blocks.Add(new(text.Length, text.Length, text.Length));
+        return blocks.ToArray();
+    }
+
+    private static string ReplaceSections(string text, string name, Block[] blocks, string[] edits)
+    {
+        var output = new System.Text.StringBuilder(text.Length);
+        int cursor = 0;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            var (header, body, end) = blocks[i];
+            var edit = edits[i].ReplaceLineEndings("\n");
+            if (edit == text[body..end].ReplaceLineEndings("\n")) continue;
+            if (Headers(edit).Any())
+                throw new ArgumentException(L("分类编辑中不能添加其他段落，请使用“编辑全部本地规则”。"));
+            output.Append(text, cursor, header - cursor);
+            cursor = end;
+            if (string.IsNullOrWhiteSpace(edit))
+            {
+                if (cursor < text.Length && text[cursor] == '\r') cursor++;
+                if (cursor < text.Length && text[cursor] == '\n') cursor++;
+                continue;
+            }
+            var eol = body > 0 && text[body - 1] == '\r' ? "\r" :
+                text.AsSpan(0, body).EndsWith("\r\n") ? "\r\n" : "\n";
+            if (body > 0 && text[body - 1] is not ('\r' or '\n') && text.Contains("\r\n")) eol = "\r\n";
+            if (header == text.Length)
+            {
+                if (text.Length != 0 && text[^1] is not ('\r' or '\n')) output.Append(eol);
+                output.Append('[').Append(name).Append(']').Append(eol);
+            }
+            else
+            {
+                output.Append(text, header, body - header);
+                if (text[body - 1] is not ('\r' or '\n')) output.Append(eol);
+            }
+            output.Append(edit.ReplaceLineEndings(eol));
+            // A previously empty section may be immediately followed by a header.
+            if (end < text.Length && text[end] is not ('\r' or '\n') && !edit.EndsWith('\n')) output.Append(eol);
+        }
+        return output.Append(text, cursor, text.Length - cursor).ToString();
+    }
+
+    internal static void CheckSections()
+    {
+        static string Replace(string original, params string[] edits) =>
+            ReplaceSections(original, "Rule", Sections(original, "Rule"), edits);
+        const string first = "\uFEFF[ rUle ]  \r\n# note\r\none";
+        const string rest = "\r\n\r\n[Other]\n; untouched\n[Rule]\ntwo\n[Other]\nlast";
+        if (Replace(first + rest, "# note\rone", "two") != first + rest ||
+            Replace(first + rest, "# note\rone", "three") != first + rest.Replace("two", "three") ||
+            Replace("[Rule]\r\n[Other]", "a\rb") != "[Rule]\r\na\r\nb\r\n[Other]" ||
+            Replace(first + rest, "", "two") != "\uFEFF" + rest[2..] ||
+            Replace("", "one") != "[Rule]\none" ||
+            Replace("[Other]\r\n[Rule]", "one") != "[Other]\r\n[Rule]\r\none" ||
+            Replace("[Other]\r\nlast", "one") != "[Other]\r\nlast\r\n[Rule]\r\none")
+            throw new InvalidOperationException("Editing a local section changed another block or line ending.");
+        try { Replace(first, "one\r[Other]"); }
+        catch (ArgumentException) { return; }
+        throw new InvalidOperationException("A local section accepted a nested header.");
+    }
+
+    private async Task EditLocal(string original, string? section = null, string? title = null)
+    {
+        var blocks = section == null ? [new Block(0, 0, original.Length)] : Sections(original, section);
+        var editors = blocks.Select((block, i) => Field(section == null ? L("模块内容") :
+            blocks.Length == 1 ? $"[{section}]" : $"[{section}] · {i + 1}/{blocks.Length}",
+            original[block.Body..block.End], blocks.Length == 1 ? 14 : 7)).ToArray();
+        var hint = section == null ? L("保存会应用到当前配置。请先检查规则及脚本来源。") :
+            LF($"本地规则中的 [{section}] 段，每行一条。模块里的规则请在模块中修改。");
+        await Edit(this, title ?? L("编辑本地模块"), L("保存"), async () =>
+        {
+            if (section == null && Document(editors[0]) == original.ReplaceLineEndings("\n")) return;
+            var text = section == null ? Document(editors[0], original) :
+                ReplaceSections(original, section, blocks, editors.Select(editor => editor.Text).ToArray());
             if (text == original) return;
             if ((await Call("mitm:get-state")).Get("settings").Str("localModule") != original)
                 throw new InvalidOperationException(L("模块已在其他位置修改。请保留本次内容并重新打开。"));
             await Apply("mitm:set-local-module", text);
-        }, Label(L("保存会应用到当前配置。请先检查规则及脚本来源。"), true), editor);
+        }, [Label(hint, true), .. editors]);
     }
 
     private StackPanel ModuleList(JsonElement[] modules, long storedKeys)
@@ -221,35 +314,74 @@ internal sealed partial class RewritePage : MitmStatusPage
 
     private async Task EditOptions(JsonElement module)
     {
-        var fields = new List<UIElement> { Label(module.Str("name")) };
+        var id = module.Str("id");
+        var resets = new List<Action>();
+        var reset = ActionButton(L("恢复默认设置"), () =>
+        {
+            foreach (var restore in resets) restore();
+            return Task.CompletedTask;
+        });
+        var fields = new List<UIElement> { Dashboard.Line(Dashboard.Heading(module.Str("name")), reset, 320) };
         var values = new Dictionary<string, Func<string>>();
-        if (module.Str("argumentsDesc").Length > 0) fields.Add(Label(module.Str("argumentsDesc"), true));
         foreach (var option in module.Get("arguments").Rows())
         {
             var name = option.Str("name");
-            var title = option.Str("tag", name);
-            var current = option.Str("value", option.Str("default"));
+            var fallback = option.Str("default");
+            var current = option.Str("value", fallback);
             var options = Strings(option.Get("options"));
-            if (options.Length > 0)
+            Control control;
+            if (option.Str("kind") == "switch" && current is "true" or "false" && fallback is "true" or "false")
             {
-                var choice = Choice(title, options.Append(current), current);
-                fields.Add(choice);
+                var toggle = SettingsLayout.Switch(name, current == "true", false);
+                toggle.HorizontalAlignment = HorizontalAlignment.Right;
+                toggle.MinWidth = 0;
+                toggle.Width = 46;
+                control = toggle;
+                values[name] = () => toggle.IsOn ? "true" : "false";
+                resets.Add(() => toggle.IsOn = fallback == "true");
+            }
+            else if (option.Str("kind") == "select" && options.Length > 0)
+            {
+                var choice = Choice("", options.Append(current).Append(fallback), current);
+                choice.Header = null;
+                control = choice;
                 values[name] = () => (string)choice.SelectedItem;
+                resets.Add(() => choice.SelectedItem = fallback);
             }
             else
             {
-                var input = Field(title, current);
-                fields.Add(input);
+                var input = Field("", current);
+                input.Header = null;
+                input.PlaceholderText = fallback;
+                input.TextAlignment = TextAlignment.Right;
+                control = input;
                 values[name] = () => input.Text;
+                resets.Add(() => input.Text = fallback);
             }
-            if (option.Str("desc").Length > 0) fields.Add(Label(option.Str("desc"), true));
+            var caption = Stack(Dashboard.Heading(name));
+            caption.Spacing = 2;
+            if (option.Str("tag").Length > 0) caption.Children.Add(Note(option.Str("tag")));
+            AutomationProperties.SetName(control, name);
+            var row = Dashboard.Pair(caption, control, 320);
+            if (option.Str("desc").Length > 0)
+            {
+                ToolTipService.SetToolTip(row, option.Str("desc"));
+                AutomationProperties.SetHelpText(control, option.Str("desc"));
+            }
+            fields.Add(SettingsLayout.Divider());
+            fields.Add(row);
         }
-        await Edit(this, L("编辑模块参数"), L("保存"), async () =>
+        if (module.Str("argumentsDesc").Length > 0) fields.Add(Note(module.Str("argumentsDesc")));
+        await Edit(this, L("编辑模块参数"), L("保存参数"), async () =>
         {
             var args = values.ToDictionary(pair => pair.Key, pair => pair.Value());
             if (args.Values.Any(value => System.Text.Encoding.UTF8.GetByteCount(value) > 4096))
                 throw new ArgumentException(L("每个参数不能超过 4096 字节。"));
-            await Apply("mitm:set-module-arguments", module.Str("id"), args);
+            var latest = (await Call("mitm:get-state")).Get("modules").Rows().FirstOrDefault(m => m.Str("id") == id);
+            if (latest.ValueKind != JsonValueKind.Object || latest.Str("content") != module.Str("content") ||
+                !JsonElement.DeepEquals(latest.Get("arguments"), module.Get("arguments")))
+                throw new InvalidOperationException(L("模块已在其他位置修改。请保留本次内容并重新打开。"));
+            await Apply("mitm:set-module-arguments", id, args);
         }, fields.ToArray());
     }
 }

@@ -47,8 +47,8 @@ internal sealed partial class ProfileYamlEditor : Grid
 
         RowSpacing = 8;
         ColumnSpacing = 12;
-        ColumnDefinitions.Add(new() { Width = new GridLength(Ui.Scale(221)) });
-        ColumnDefinitions.Add(new());
+        ColumnDefinitions.Add(new() { MaxWidth = Ui.Scale(221) });
+        ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         RowDefinitions.Add(new());
         RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -190,6 +190,50 @@ internal sealed partial class ProfileYamlEditor : Grid
             if (revision == current) ShowResult(result, true);
         }
         catch (Exception error) { if (revision == current) ShowError(error); }
+    }
+
+    internal async Task CheckMountedAsync(AppDialog dialog, bool readOnly, string source, Func<string, Task> capture)
+    {
+        var window = Ui.Window;
+        await window.WaitForViewAsync(() => input.IsLoaded && targets.Length > 1 && outline.Items.Count == targets.Length,
+            "The mounted YAML document has no outline.");
+        var close = MainWindow.Descendants<Button>(dialog).Single(b => b.Content as string == L(readOnly ? "关闭" : "取消"));
+        var check = MainWindow.Descendants<Button>(this).Single(b => b.Content as string == L("检查配置"));
+        Windows.Foundation.Rect Bounds(FrameworkElement view)
+        {
+            var rect = view.TransformToVisual(dialog.Panel).TransformBounds(new(0, 0, view.ActualWidth, view.ActualHeight));
+            if (rect.Width <= 0 || rect.Height <= 0 || rect.Left < -1 || rect.Top < -1 ||
+                rect.Right > dialog.Panel.ActualWidth + 1 || rect.Bottom > dialog.Panel.ActualHeight + 1)
+                throw new InvalidOperationException($"YAML {view.GetType().Name} outside dialog: {rect}.");
+            return rect;
+        }
+        var text = Bounds(input);
+        var footer = Bounds(close);
+        if (input.IsReadOnly != readOnly || Document != source || !input.AcceptsReturn ||
+            Bounds(outline).Right > text.Left || Bounds(check).Bottom > text.Top || text.Bottom > footer.Top ||
+            dialog.Accept.Visibility != (readOnly ? Visibility.Collapsed : Visibility.Visible) ||
+            !readOnly && Bounds(dialog.Accept).Left < footer.Right)
+            throw new InvalidOperationException("Profile text, outline or actions are missing, clipped or overlapping.");
+        await capture(readOnly ? "viewer" : "editor");
+        int tail = lines[targets[^1] - 1];
+        outline.SelectedIndex = targets.Length - 1;
+        await window.WaitForViewAsync(() => input.SelectionStart == tail && input.Text.AsSpan(tail).StartsWith("rules:"),
+            "Cannot navigate to the last section of the mounted YAML document.");
+        if (!readOnly)
+        {
+            input.Text += "\r# discard fixture";
+            if (Normalize(Document) != Normalize(source) + "\n# discard fixture")
+                throw new InvalidOperationException("A mounted YAML edit truncated the profile.");
+        }
+        MainWindow.InvokeSmokeButton(close);
+        if (readOnly) return;
+        Button? Discard() => MainWindow.Descendants<InfoBar>(dialog)
+            .SingleOrDefault(b => b.IsOpen && b.Severity == InfoBarSeverity.Warning)?.ActionButton as Button;
+        await window.WaitForViewAsync(() => Discard() is { IsLoaded: true, ActualWidth: > 0 },
+            "The YAML editor did not guard unsaved changes.");
+        var discard = Discard()!;
+        Bounds(discard);
+        MainWindow.InvokeSmokeButton(discard);
     }
 
     internal static async Task CheckAsync()

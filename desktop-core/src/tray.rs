@@ -34,6 +34,7 @@ pub(crate) struct TrayMenuItem {
     pub(crate) enabled: bool,
     pub(crate) checked: bool,
     pub(crate) kind: MenuKind,
+    pub(crate) icon: Option<String>,
     pub(crate) children: Vec<TrayMenuItem>,
 }
 
@@ -44,6 +45,7 @@ impl TrayMenuItem {
             label: label.to_string(),
             enabled,
             checked: false,
+            icon: None,
             kind: MenuKind::Normal,
             children: Vec::new(),
         }
@@ -55,6 +57,7 @@ impl TrayMenuItem {
             label: String::new(),
             enabled: false,
             checked: false,
+            icon: None,
             kind: MenuKind::Separator,
             children: Vec::new(),
         }
@@ -66,6 +69,7 @@ impl TrayMenuItem {
             label: label.to_string(),
             enabled,
             checked,
+            icon: None,
             kind: if radio {
                 MenuKind::Radio
             } else {
@@ -81,6 +85,7 @@ impl TrayMenuItem {
             label: label.to_string(),
             enabled,
             checked: false,
+            icon: None,
             kind: MenuKind::Normal,
             children,
         }
@@ -632,12 +637,12 @@ fn mode_menu(state: &TrayState, transition: bool) -> TrayMenuItem {
     )
 }
 
-fn selectable_groups(state: &TrayState) -> Vec<(String, Value)> {
-    let mut order: HashMap<String, usize> = HashMap::new();
+fn selectable_groups(state: &TrayState) -> Vec<(&str, &Value)> {
+    let mut order: HashMap<&str, usize> = HashMap::new();
     for (index, name) in state.group_order.iter().enumerate() {
-        order.insert(name.clone(), index);
+        order.insert(name, index);
     }
-    let mut groups: Vec<(String, Value)> = state
+    let mut groups: Vec<(&str, &Value)> = state
         .proxies
         .as_object()
         .map(|map| {
@@ -651,7 +656,7 @@ fn selectable_groups(state: &TrayState) -> Vec<(String, Value)> {
                             .map(|all| !all.is_empty())
                             .unwrap_or(false)
                 })
-                .map(|(name, proxy)| (name.clone(), proxy.clone()))
+                .map(|(name, proxy)| (name.as_str(), proxy))
                 .collect()
         })
         .unwrap_or_default();
@@ -663,11 +668,11 @@ fn group_menus(state: &TrayState, transition: bool) -> Vec<TrayMenuItem> {
     selectable_groups(state)
         .into_iter()
         .map(|(group, proxy)| {
-            let selected = selected_member(&proxy);
+            let selected = selected_member(proxy);
             let label = selected
                 .as_ref()
                 .map(|member| format!("{group} · {member}"))
-                .unwrap_or_else(|| group.clone());
+                .unwrap_or_else(|| group.to_owned());
             let children = proxy["all"]
                 .as_array()
                 .map(|all| {
@@ -685,7 +690,14 @@ fn group_menus(state: &TrayState, transition: bool) -> Vec<TrayMenuItem> {
                         .collect()
                 })
                 .unwrap_or_default();
-            TrayMenuItem::submenu(&format!("group:{group}"), &label, !transition, children)
+            let mut row =
+                TrayMenuItem::submenu(&format!("group:{group}"), &label, !transition, children);
+            row.icon = proxy["icon"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 700_000)
+                .map(str::to_owned);
+            row
         })
         .collect()
 }
@@ -1590,6 +1602,32 @@ mod tests {
         assert_eq!(resolve_runtime_accent("enabled", "active"), "tun");
         assert_eq!(resolve_runtime_accent("enabled", "inactive"), "proxy");
         assert_eq!(resolve_runtime_accent("disabled", "inactive"), "idle");
+    }
+
+    #[test]
+    fn group_icons_follow_the_group_not_its_label_or_selection() {
+        let mut state = state();
+        state.proxies = json!({
+            "A · B": {"type":"Selector", "icon":" https://example.test/icon.png ", "now":"JP", "all":["JP"]},
+            "B": {"type":"Selector", "icon":" ", "all":["JP"]},
+            "C": {"type":"Selector", "all":["JP"]},
+        });
+        state.group_order = vec!["A · B".into(), "B".into(), "C".into()];
+        let menu = group_menus(&state, false);
+        assert_eq!(
+            menu[0].icon.as_deref(),
+            Some("https://example.test/icon.png")
+        );
+        assert!(menu[1..].iter().all(|item| item.icon.is_none()));
+        assert!(menu[0].children[0].icon.is_none());
+        assert_eq!(menu[0].children[0].id, "group:A · B\0JP");
+        let view = NativeTrayView::default();
+        view.set_menu("App".to_string(), menu);
+        let model = view.model();
+        let items = model["items"].as_array().unwrap();
+        assert_eq!(items[0]["icon"], "https://example.test/icon.png");
+        assert!(items[0]["children"][0].get("icon").is_none());
+        assert!(items[1..].iter().all(|item| item.get("icon").is_none()));
     }
 
     #[test]

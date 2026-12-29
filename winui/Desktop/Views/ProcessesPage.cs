@@ -71,10 +71,7 @@ internal sealed class ActiveConnections
     private readonly TextBlock empty = Label("", true);
     private readonly StackPanel overview;
     private readonly Panel tools;
-    private readonly FrameworkElement details;
-    private readonly DeviceDetails? deviceDetails;
-    private readonly TextBlock detail = Label("");
-    private readonly TextBlock history = Label("", true);
+    private readonly GroupDetails details;
     private Group? retained;
     private bool updating;
     private readonly bool byProcess;
@@ -100,16 +97,10 @@ internal sealed class ActiveConnections
             await run(group);
         });
         command.Content = button;
-        if (byProcess) details = Card("", detail, command, history);
-        else
-        {
-            AutomationProperties.SetAutomationId(list, "DeviceList");
-            AutomationProperties.SetAutomationId(button, "DeviceDisconnect");
-            button.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
-            deviceDetails = new DeviceDetails();
-            details = deviceDetails.View;
-        }
-        details.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(list, byProcess ? "ProcessList" : "DeviceList");
+        AutomationProperties.SetAutomationId(button, byProcess ? "ProcessRule" : "DeviceDisconnect");
+        if (!byProcess) button.Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+        details = new GroupDetails(byProcess);
         status.FontSize = Ui.Scale(byProcess ? 10 : 11);
         overview = Stack(ActivityPage.Link(L("前往概览"), "/overview"));
         // Both lists keep a finite viewport; details scroll independently in the drawer.
@@ -199,7 +190,7 @@ internal sealed class ActiveConnections
 
         var scroll = new ScrollViewer
         {
-            Content = details, HorizontalScrollMode = ScrollMode.Disabled,
+            Content = details.View, HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         var layout = new Grid { RowSpacing = 18 };
@@ -208,12 +199,10 @@ internal sealed class ActiveConnections
         layout.Children.Add(heading);
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
-        if (!byProcess)
-        {
-            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(command, 2);
-            layout.Children.Add(command);
-        }
+        // Keep the action accessible even when paths and hosts fill the viewport.
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(command, 2);
+        layout.Children.Add(command);
         var pane = new Border
         {
             Style = StyleFor("PanelCard"),
@@ -293,8 +282,7 @@ internal sealed class ActiveConnections
             2 when !byProcess => matches.OrderBy(g => System.Net.IPAddress.TryParse(g.Name, out var ip)
                 ? Convert.ToHexString(ip.MapToIPv6().GetAddressBytes()) : "~", StringComparer.Ordinal),
             2 => matches.OrderBy(g => g.Title, StringComparer.OrdinalIgnoreCase),
-            _ when !byProcess => matches.OrderByDescending(g => traffic.DeviceTotal(g.Name) ?? (g.Up + g.Down)),
-            _ => matches.OrderByDescending(g => g.Up + g.Down)
+            _ => matches.OrderByDescending(g => traffic.Total(byProcess, g.Name, g.Path))
         }).ToArray();
         status.Text = groups.Length == 0 ? L("等待新的网络连接") : term.Length > 0 ?
             LF($"匹配 {filtered.Length} / {groups.Length} 项") : LF($"{groups.Length} 个活动进程 · 点击查看详情");
@@ -381,8 +369,8 @@ internal sealed class ActiveConnections
         cells.Name.Text = group.Title;
         cells.Subtitle.Text = group.Subtitle;
         cells.Rate.Text = group.Items.Length == 0 ? L("已结束") : traffic.Rate(byProcess, group.Name, group.Path);
-        var total = !byProcess ? traffic.DeviceTotal(group.Name) : null;
-        cells.Total.Text = LF($"总计 {Format.Bytes(total ?? (group.Up + group.Down))} · {group.Items.Length} 个连接");
+        var total = traffic.Total(byProcess, group.Name, group.Path);
+        cells.Total.Text = LF($"总计 {(total.HasValue ? Format.Bytes(total.Value) : "—")} · {group.Items.Length} 个连接");
         cells.Icon.Show(group.Path);
         var description = $"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}";
         ToolTipService.SetToolTip(item, description);
@@ -394,16 +382,13 @@ internal sealed class ActiveConnections
         command.IsEnabled = Selected is { } selected && (byProcess
             ? selected.Name.Length > 0 || selected.Path.Length > 0
             : selected.Items.Length > 0 && System.Net.IPAddress.TryParse(selected.Name, out _));
-        details.Visibility = Selected != null || filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        history.Visibility = command.Visibility = Selected == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selected is not { } group)
         {
-            history.Text = "";
-            detail.Text = search.Text.Trim().Length > 0
+            var hint = search.Text.Trim().Length > 0
                 ? L("没有匹配的连接，请更换筛选条件。")
                 : byProcess ? L("应用通过内核联网后，活跃进程会显示在这里。") : L("设备通过本机代理或网关联网后会显示在这里。");
             drawer.IsPaneOpen = false;
-            empty.Text = !byProcess && search.Text.Trim().Length == 0 ? L("暂无活动设备") + "\n" + detail.Text : detail.Text;
+            empty.Text = !byProcess && search.Text.Trim().Length == 0 ? L("暂无活动设备") + "\n" + hint : hint;
             empty.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
@@ -412,25 +397,7 @@ internal sealed class ActiveConnections
         drawerSubtitle.Text = group.Items.Length == 0 && !byProcess ? L("当前没有活动连接") : group.Subtitle;
         ToolTipService.SetToolTip(drawerTitle, group.Title);
         ToolTipService.SetToolTip(drawerSubtitle, drawerSubtitle.Text);
-        if (deviceDetails != null)
-        {
-            command.Visibility = group.Items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            deviceDetails.Update(group);
-            return;
-        }
-        history.Text = traffic.Describe(true, group.Name, group.Path) +
-            L("\n仅包含本次运行中打开活动、进程或设备页时观测到的流量。");
-        if (group.Items.Length == 0)
-        {
-            detail.Text = LF($"{group.Title}   ·   所有连接均已结束");
-            return;
-        }
-        var metadata = group.Items.Select(c => c.Get("metadata")).ToArray();
-        var types = metadata.Select(m => m.Str("type")).Where(t => t.Length > 0).Distinct();
-        var peers = metadata.Select(m => m.Str("sourceIP")).Where(p => p.Length > 0).Distinct().Take(6);
-        var hosts = metadata.Select(TrafficHistory.Host)
-            .Where(h => h.Length > 0).GroupBy(h => h, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).Take(6).Select(g => $"{g.Key} × {g.Count()}");
-        detail.Text = LF($"{group.Title}   {group.Subtitle}\n↑ {Format.Bytes(group.Up)}   ↓ {Format.Bytes(group.Down)}\n入站  {string.Join("、", types)}\n") +
-            LF($"{L("来源")}  {string.Join("、", peers)}\n主要目标  {string.Join("、", hosts)}");
+        command.Visibility = byProcess || group.Items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        details.Update(group, traffic.Stats(byProcess, group.Name, group.Path));
     }
 }

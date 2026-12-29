@@ -3,12 +3,55 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using static Client.Views.LocalForms;
 
 namespace Client.Views;
 
 internal sealed partial class ProvidersPage : NativePage
 {
+    private static async Task ViewProvider(FrameworkElement owner, Entry entry)
+    {
+        var result = await Call("profiles:get-provider-content", entry.Kind, entry.Name);
+        if (owner.XamlRoot == null) return;
+        var content = result.Str("content");
+        var text = Field("", content, 20);
+        text.IsReadOnly = true;
+        text.TextWrapping = TextWrapping.NoWrap;
+        ScrollViewer.SetHorizontalScrollBarVisibility(text, ScrollBarVisibility.Auto);
+        ScrollViewer.SetHorizontalScrollMode(text, ScrollMode.Enabled);
+        AutomationProperties.SetName(text, entry.Name);
+        var source = result.Str("source") == "inline" ? L("内联配置") : L("资源缓存");
+        var dialog = Dialog(entry.Name, text, L("复制全部"), 840);
+        dialog.CustomizeEditor(subtitle: $"{source} · {result.Str("format")}");
+        dialog.CloseButtonText = L("关闭");
+        dialog.Accept.IsEnabled = content.Length > 0;
+        var reset = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        reset.Tick += (_, _) => { reset.Stop(); dialog.Accept.Content = L("复制全部"); };
+        dialog.Apply = () =>
+        {
+            var package = new DataPackage();
+            package.SetText(content);
+            // A provider can contain connection details. Copy only on request,
+            // without adding the document to clipboard history or cloud sync.
+            bool copied;
+            try
+            {
+                copied = Clipboard.SetContentWithOptions(package, new ClipboardContentOptions
+                {
+                    IsAllowedInHistory = false, IsRoamable = false
+                });
+            }
+            catch (System.Runtime.InteropServices.COMException) { copied = false; }
+            dialog.Accept.Content = copied ? L("已复制") : L("复制失败，请重试");
+            reset.Stop();
+            reset.Start();
+            return Task.FromResult(false);
+        };
+        try { await dialog.ShowAsync(); }
+        finally { reset.Stop(); }
+    }
+
     protected override async Task LoadAsync(CancellationToken token)
     {
         var panel = await Build(this, false, () => LoadAsync(default), token, filters);
@@ -356,16 +399,17 @@ internal sealed partial class ProvidersPage : NativePage
                 var total = Cell(entry.Count, true);
                 total.FontSize = Ui.Scale(10);
                 var title = Dashboard.Line(caption, total);
-                title.ColumnDefinitions[0].Width = GridLength.Auto;
-                title.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
-                title.ColumnSpacing = 8;
+                title.ColumnSpacing = entry.Count.Length == 0 ? 0 : 8;
                 name.Content = title;
                 name.Padding = new Thickness(0);
                 name.BorderThickness = new Thickness(0);
-                name.HorizontalAlignment = name.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                name.HorizontalAlignment = HorizontalAlignment.Stretch;
+                name.HorizontalContentAlignment = HorizontalAlignment.Left;
                 name.MinWidth = 0;
                 name.MinHeight = 26;
-                name.SizeChanged += (_, e) => caption.MaxWidth = Math.Max(40, e.NewSize.Width - Ui.Scale(43));
+                // Let real counts take their natural width before trimming the name.
+                // Script sources can be arbitrarily long, so leave room for both.
+                name.SizeChanged += (_, e) => total.MaxWidth = e.NewSize.Width / 2;
                 var (origin, tail) = entry.PathParts;
                 string hint = $"{entry.Name}  {entry.Count}  {origin}{tail}";
                 AutomationProperties.SetName(name, hint);
@@ -380,11 +424,8 @@ internal sealed partial class ProvidersPage : NativePage
                 }
                 if (entry.Kind is "proxy" or "rule")
                 {
-                    var inspect = IconButton(L("查看内容"), new FontIcon { Glyph = "\uE7B3", FontSize = 15 }, async () =>
-                    {
-                        var result = await Call("profiles:get-provider-content", entry.Kind, entry.Name);
-                        await View(owner, $"{entry.Name} · {result.Str("format")}", result.Str("content"));
-                    }, entry.Name);
+                    var inspect = IconButton(L("查看内容"), new FontIcon { Glyph = "\uE7B3", FontSize = 15 },
+                        () => ViewProvider(owner, entry), entry.Name);
                     inspect.IsEnabled = read == null;
                     tools.Children.Add(inspect);
                 }

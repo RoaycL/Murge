@@ -139,41 +139,109 @@ internal sealed partial class LocalRulesPage : NativePage
         return line;
     }
 
+    private static readonly string[] RuleTypes = ["DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD",
+        "DOMAIN-REGEX", "GEOSITE", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN", "IP-SUFFIX", "SRC-IP-CIDR",
+        "DST-PORT", "PROCESS-NAME", "PROCESS-PATH", "RULE-SET", "NETWORK", "MATCH"];
+
+    private static bool CanSkipLookup(string type) => type is "IP-CIDR" or "IP-CIDR6" or "GEOIP" or "IP-ASN" or "IP-SUFFIX";
+
+    private static string ComposeRule(string type, string value, string target, bool noResolve) =>
+        type == "MATCH" ? $"MATCH,{target}" :
+        $"{type},{value.Trim()},{target}" + (noResolve && CanSkipLookup(type) ? ",no-resolve" : "");
+
+    // Only move raw text into the form if every option has a corresponding control.
+    private static bool FitsForm(string[] parts, int target)
+    {
+        var type = parts[0].ToUpperInvariant();
+        return RuleTypes.Contains(type) && parts.Length > target && parts[target].Length > 0 &&
+            (parts.Length == target + 1 || parts.Length == target + 2 && CanSkipLookup(type) &&
+                parts[^1].Equals("no-resolve", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static void CheckRuleOptions()
+    {
+        var (ip, index) = SplitRule("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve");
+        var (unsupported, extra) = SplitRule("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve,src");
+        if (!FitsForm(ip, index) || FitsForm(unsupported, extra) ||
+            ComposeRule(ip[0], ip[1], "REJECT", true) != "IP-CIDR,10.0.0.0/8,REJECT,no-resolve" ||
+            ComposeRule(ip[0], ip[1], "DIRECT", false) != "IP-CIDR,10.0.0.0/8,DIRECT" ||
+            ComposeRule("DOMAIN", "example.test", "DIRECT", true) != "DOMAIN,example.test,DIRECT" ||
+            ComposeRule("MATCH", ip[1], "DIRECT", true) != "MATCH,DIRECT")
+            throw new InvalidOperationException("Local rule conversion lost an option or leaked an IP-only flag.");
+    }
+
     internal static async Task<bool> WriteRule(FrameworkElement owner, JsonElement existing,
         JsonElement state = default, Action<JsonElement>? readBack = null)
     {
         if (state.ValueKind != JsonValueKind.Object) state = await Call("local:get-state");
-        var line = Field(L("规则内容（可直接修改）"), existing.Str("rule"));
+        var line = Field(L("规则内容"), existing.Str("rule"));
         line.TextWrapping = TextWrapping.Wrap;
         line.MaxHeight = 108;
         line.PlaceholderText = "DOMAIN,example.com,DIRECT";
-        var (parts, index) = SplitRule(line.Text);
-        string[] kinds = ["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "DOMAIN-REGEX",
-            "GEOSITE", "IP-CIDR", "IP-CIDR6", "GEOIP", "IP-ASN", "SRC-IP-CIDR", "DST-PORT", "PROCESS-NAME",
-            "PROCESS-PATH", "RULE-SET", "NETWORK", "MATCH"];
-        var kind = Choice(L("类型"), parts[0].Length == 0 ? kinds : kinds.Append(parts[0]), parts[0]);
-        var payload = Field(L("匹配值"), index == 2 && parts.Length >= 2 ? parts[1] : "");
-        var originalTarget = parts.ElementAtOrDefault(index) ?? "DIRECT";
-        var target = Choice(L("出站策略"), LocalStore.Targets(state).Append(originalTarget), originalTarget);
-        string Compose()
+        var kind = Choice(L("类型"), RuleTypes);
+        var payload = Field(L("匹配值"));
+        var options = LocalStore.Targets(state).Append("DIRECT").Distinct().ToArray();
+        var target = Choice(L("出站策略"), options, "DIRECT");
+        var skip = SettingsLayout.Switch(L("不触发 DNS 解析（no-resolve）"), false);
+        var form = Stack(kind, payload, target, skip);
+        var raw = SettingsLayout.Switch(L("直接编辑规则内容"), false);
+        var tip = Label(L("此规则无法完整转换为表单，请直接编辑规则内容。"), true);
+        bool syncing = false;
+        void Render()
         {
-            var type = (string)kind.SelectedItem;
-            if (type.ToUpperInvariant() is "MATCH" or "FINAL") return $"{type},{target.SelectedItem}";
-            return string.Join(",", new[] { type, payload.Text.Trim(), (string)target.SelectedItem }.Concat(parts.Skip(index + 1)));
+            if (syncing || raw.IsOn || kind.SelectedItem is not string type || target.SelectedItem is not string policy) return;
+            payload.Visibility = type == "MATCH" ? Visibility.Collapsed : Visibility.Visible;
+            skip.Visibility = CanSkipLookup(type) ? Visibility.Visible : Visibility.Collapsed;
+            if (!CanSkipLookup(type)) skip.IsOn = false;
+            line.Text = ComposeRule(type, payload.Text, policy, skip.IsOn);
         }
-        void SelectKind() => payload.Visibility = ((string)kind.SelectedItem).ToUpperInvariant() is "MATCH" or "FINAL"
-            ? Visibility.Collapsed : Visibility.Visible;
-        kind.SelectionChanged += (_, _) => SelectKind();
-        SelectKind();
-        kind.SelectionChanged += (_, _) => line.Text = Compose();
-        payload.TextChanged += (_, _) => line.Text = Compose();
-        target.SelectionChanged += (_, _) => line.Text = Compose();
+        void SwitchMode()
+        {
+            if (syncing) return;
+            syncing = true;
+            tip.Visibility = Visibility.Collapsed;
+            if (!raw.IsOn && line.Text.Trim().Length == 0)
+            {
+                kind.SelectedIndex = 0;
+                payload.Text = "";
+                target.SelectedIndex = Array.IndexOf(options, "DIRECT");
+                skip.IsOn = false;
+            }
+            else if (!raw.IsOn)
+            {
+                var (parts, index) = SplitRule(line.Text);
+                if (FitsForm(parts, index))
+                {
+                    kind.SelectedIndex = Array.IndexOf(RuleTypes, parts[0].ToUpperInvariant());
+                    payload.Text = index == 2 ? parts[1] : "";
+                    var targets = options.Append(parts[index]).Distinct().ToArray();
+                    target.ItemsSource = targets;
+                    target.SelectedIndex = Array.IndexOf(targets, parts[index]);
+                    skip.IsOn = parts.Length > index + 1;
+                }
+                else
+                {
+                    raw.IsOn = true;
+                    tip.Visibility = Visibility.Visible;
+                }
+            }
+            form.Visibility = raw.IsOn ? Visibility.Collapsed : Visibility.Visible;
+            line.IsReadOnly = !raw.IsOn;
+            syncing = false;
+            Render();
+        }
+        kind.SelectionChanged += (_, _) => Render();
+        payload.TextChanged += (_, _) => Render();
+        target.SelectionChanged += (_, _) => Render();
+        skip.Toggled += (_, _) => Render();
+        raw.Toggled += (_, _) => SwitchMode();
+        SwitchMode();
         string warning = "";
         bool ok = await Edit(owner, existing.Str("id").Length == 0 ? L("添加本地规则") : L("编辑本地规则"), L("保存"), async () =>
         {
             var text = Required(line.Text, L("规则内容"));
             warning = await SaveLine(existing, text, readBack);
-        }, kind, payload, target, line, Label(L("更改类型、匹配值或策略会重新生成规则内容。保存时以规则内容为准，新规则放在首位。"), true));
+        }, raw, form, line, tip);
         if (ok) await LocalStore.Feedback(warning);
         return ok;
     }

@@ -609,19 +609,20 @@ pub async fn resolve_mihomo_asset(
 // Release-asset composition (specific versions)
 // ---------------------------------------------------------------------------
 
-/// Accept a GitHub release-asset `digest` (`sha256:<hex>`) or a bare `<hex>`.
-fn extract_sha256(digest: &Value) -> Option<String> {
-    let digest = digest.as_str()?;
-    if let Some(hex) = digest.strip_prefix("sha256:") {
-        if hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Some(hex.to_lowercase());
-        }
-        return None;
+impl MihomoAsset {
+    /// Never use a stale or incomplete sidecar for a different release or target.
+    pub(crate) fn matches_release(&self, version: &str, platform: &str, arch: &str) -> bool {
+        self.version.as_deref() == Some(version)
+            && self.platform == platform
+            && self.arch == arch
+            && self.filename == mihomo_asset_filename(platform, arch, version)
+            && self.kind == mihomo_asset_kind_for(platform)
+            && self.inner_name == mihomo_asset_inner_name(platform, arch, &self.kind)
+            && self.size > 0
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            && url::Url::parse(&self.url).is_ok_and(|url| url.scheme() == "https")
     }
-    if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Some(digest.to_lowercase());
-    }
-    None
 }
 
 /// The filename "token" mihomo uses for a platform/arch, e.g. `windows-amd64`.
@@ -686,35 +687,27 @@ pub fn build_mihomo_asset_from_release(
     version: &str,
     platform: &str,
     arch: &str,
-    release_asset: &Value,
+    release_asset: &MihomoReleaseAsset,
 ) -> Option<MihomoAsset> {
     let kind = mihomo_asset_kind_for(platform);
-    let expected_name = mihomo_asset_filename(platform, arch, version);
-    if release_asset["name"].as_str() != Some(expected_name.as_str()) {
-        return None;
-    }
-    let sha256 = extract_sha256(&release_asset["digest"])?;
-    let size = release_asset["size"].as_u64().unwrap_or(0);
-    if size == 0 {
-        return None;
-    }
-    Some(MihomoAsset {
+    let digest = release_asset.digest.as_deref()?;
+    let asset = MihomoAsset {
         platform: platform.to_string(),
         arch: arch.to_string(),
-        filename: release_asset["name"]
-            .as_str()
-            .expect("checked name")
-            .to_string(),
-        url: release_asset["browser_download_url"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        sha256,
-        size,
+        filename: release_asset.name.clone(),
+        url: release_asset.browser_download_url.clone(),
+        sha256: digest
+            .strip_prefix("sha256:")
+            .unwrap_or(digest)
+            .to_ascii_lowercase(),
+        size: release_asset.size?,
         kind: kind.to_string(),
         inner_name: mihomo_asset_inner_name(platform, arch, kind),
         version: Some(version.to_string()),
-    })
+    };
+    asset
+        .matches_release(version, platform, arch)
+        .then_some(asset)
 }
 
 // ---------------------------------------------------------------------------
@@ -728,14 +721,11 @@ pub const GITHUB_API_TIMEOUT_SECS: u64 = 30;
 const MIHOMO_OWNER: &str = "MetaCubeX";
 const MIHOMO_REPO: &str = "mihomo";
 
-/// One published release asset (`kernel-manager-service.ts` GithubRelease).
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+/// GitHub's wire format uses snake_case, unlike the app's sidecar.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct MihomoReleaseAsset {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     pub browser_download_url: String,
 }
@@ -821,15 +811,7 @@ pub async fn fetch_github_release_assets(
     };
     Ok(assets
         .iter()
-        .map(|asset| MihomoReleaseAsset {
-            name: asset["name"].as_str().unwrap_or_default().to_string(),
-            digest: asset["digest"].as_str().map(str::to_string),
-            size: asset["size"].as_u64(),
-            browser_download_url: asset["browser_download_url"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        })
+        .filter_map(|asset| <MihomoReleaseAsset as serde::Deserialize>::deserialize(asset).ok())
         .collect())
 }
 
@@ -1327,27 +1309,35 @@ mod tests {
 
     #[test]
     fn release_assets_build_verified_specs() {
-        let release = serde_json::json!({
+        let mut release: MihomoReleaseAsset = serde_json::from_value(serde_json::json!({
             "name": "mihomo-windows-amd64-v1.19.29.zip",
-            "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "digest": format!("sha256:{}", "A".repeat(64)),
             "size": 18400000,
             "browser_download_url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.29/mihomo-windows-amd64-v1.19.29.zip"
-        });
-        let asset =
-            build_mihomo_asset_from_release("v1.19.29", "win32", "x64", &release).expect("asset");
+        })).unwrap();
+        let build = |release: &MihomoReleaseAsset| {
+            build_mihomo_asset_from_release("v1.19.29", "win32", "x64", release)
+        };
+        let asset = build(&release).expect("asset");
         assert_eq!(asset.filename, "mihomo-windows-amd64-v1.19.29.zip");
         assert_eq!(asset.version.as_deref(), Some("v1.19.29"));
+        assert_eq!(asset.url, release.browser_download_url);
         assert_eq!(asset.sha256, "a".repeat(64));
         assert_eq!(asset.inner_name, "mihomo-windows-amd64.exe");
-        // Name mismatch / bare hex digest / missing size are refused.
-        let mut mismatched = release.clone();
-        mismatched["name"] = serde_json::json!("mihomo-windows-amd64-v1.19.28.zip");
-        assert!(build_mihomo_asset_from_release("v1.19.29", "win32", "x64", &mismatched).is_none());
-        let mut bare = release.clone();
-        bare["digest"] = serde_json::json!("b".repeat(64));
-        assert!(build_mihomo_asset_from_release("v1.19.29", "win32", "x64", &bare).is_some());
-        let mut no_size = release.clone();
-        no_size["size"] = serde_json::json!(0);
-        assert!(build_mihomo_asset_from_release("v1.19.29", "win32", "x64", &no_size).is_none());
+        assert!(!asset.matches_release("v1.19.28", "win32", "x64"));
+        assert!(!asset.matches_release("v1.19.29", "win32", "arm64"));
+        release.digest = Some("b".repeat(64));
+        assert!(build(&release).is_some());
+        release.digest = Some("z".repeat(64));
+        assert!(build(&release).is_none());
+        release.digest = Some("b".repeat(64));
+        release.size = Some(0);
+        assert!(build(&release).is_none());
+        release.size = Some(asset.size);
+        release.browser_download_url.clear();
+        assert!(build(&release).is_none());
+        release.browser_download_url = asset.url;
+        release.name = "mihomo-windows-amd64-v1.19.28.zip".into();
+        assert!(build(&release).is_none());
     }
 }

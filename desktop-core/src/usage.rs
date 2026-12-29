@@ -553,6 +553,7 @@ fn write_history(
 }
 
 struct Counters {
+    missing: bool,
     start: String,
     upload: u64,
     download: u64,
@@ -562,10 +563,12 @@ struct Counters {
 struct UsageState {
     buckets: Vec<Value>,
     traffic: Option<(i64, u64, u64)>,
+    pid: Option<u64>,
     last_persist_at: i64,
     process_buckets: Vec<ProcessUsageBucket>,
     active: HashMap<String, Counters>,
     last_snapshot_at: Option<i64>,
+    observed_clock: i64,
     process_dirty: bool,
     last_process_persist_at: i64,
     loaded: bool,
@@ -622,6 +625,42 @@ impl UsageHistoryService {
         state
     }
 
+    fn sample_state(&self) -> std::sync::MutexGuard<'_, UsageState> {
+        let mut state = self.guard();
+        // Compare local clock readings under the same lock. A late frame by
+        // itself never changes the ordering boundary for the next delivery.
+        let now = (self.clock)();
+        if now < state.observed_clock {
+            if let Some((time, _, _)) = &mut state.traffic {
+                *time = 0;
+            }
+            state.last_snapshot_at = state.last_snapshot_at.map(|_| 0);
+            crate::diag!(
+                "[usage-history] action=clock-adjustment previous_ms={} now_ms={now}",
+                state.observed_clock
+            );
+        }
+        state.observed_clock = now;
+        state
+    }
+
+    /// A socket reconnect is not a restart. Only supervisor lifecycle events
+    /// establish that the cumulative counters belong to another process.
+    pub fn kernel_status(&self, status: &Value) {
+        let pid = match status["phase"].as_str() {
+            Some("running") => status["pid"].as_u64(),
+            Some("stopped" | "failed") if status["pid"].is_null() => None,
+            _ => return,
+        };
+        let mut state = self.state.lock().expect("usage service mutex poisoned");
+        if state.pid != pid {
+            state.pid = pid;
+            state.traffic = None;
+            state.active.clear();
+            state.last_snapshot_at = None;
+        }
+    }
+
     /// The first frame establishes the baseline, including after clearing history.
     /// A restart can reset the counters; never multiply a rate by the outage.
     pub fn record_traffic(&self, frame: &Value) -> Result<(), IpcError> {
@@ -634,7 +673,7 @@ impl UsageHistoryService {
                 "traffic requires non-negative timestamp, upTotal and downTotal",
             ));
         };
-        let mut state = self.guard();
+        let mut state = self.sample_state();
         if state.traffic.is_some_and(|(last, _, _)| time < last) {
             return Ok(());
         }
@@ -659,7 +698,7 @@ impl UsageHistoryService {
         let rows = snapshot["connections"]
             .as_array()
             .ok_or_else(|| IpcError::invalid_argument("connections must be an array"))?;
-        let mut state = self.guard();
+        let mut state = self.sample_state();
         if state.last_snapshot_at.is_some_and(|last| at < last) {
             return Ok(());
         }
@@ -684,6 +723,7 @@ impl UsageHistoryService {
             added += i64::from(old.is_none());
             let (prev_up, prev_down) = old.map_or((0, 0), |c| (c.upload, c.download));
             let counter = Counters {
+                missing: false,
                 start: start.to_owned(),
                 upload: upload.max(prev_up),
                 download: download.max(prev_down),
@@ -709,13 +749,26 @@ impl UsageHistoryService {
                 down,
             ));
         }
+        // A single incomplete poll is not enough to retire a lifetime. Keep
+        // its high-water mark pending until the next poll confirms departure.
+        if rows.len() - added as usize != state.active.len() {
+            for (id, mut old) in state.active.drain() {
+                if !old.missing && !old.start.is_empty() {
+                    old.missing = true;
+                    next.entry(id).or_insert(old);
+                }
+            }
+        }
         state.active = next;
         state.last_snapshot_at = Some(at);
         if added > 0 || !deltas.is_empty() {
             let current = self.ensure_bucket(&mut state, at);
             current["count"] = json!(current["count"].as_i64().unwrap_or(0).saturating_add(added));
-            add_bytes(current, "proxy", split[0]);
-            add_bytes(current, "direct", split[1]);
+            if split != [0, 0] {
+                // A measured zero is distinct from an unknown legacy split.
+                add_bytes(current, "proxy", split[0]);
+                add_bytes(current, "direct", split[1]);
+            }
             for (name, up, down) in deltas {
                 self.add_process_bytes(&mut state, name, up as f64, down as f64, at);
             }
@@ -739,24 +792,20 @@ impl UsageHistoryService {
         time: i64,
     ) {
         let start = usage_hour_start(time);
-        if state
-            .process_buckets
-            .last()
-            .map(|bucket| bucket.bucket_start)
-            != Some(start)
-        {
-            state.process_buckets.push(ProcessUsageBucket {
-                bucket_start: start,
-                rows: Vec::new(),
+        let buckets = &mut state.process_buckets;
+        let slot = buckets
+            .binary_search_by_key(&start, |b| b.bucket_start)
+            .unwrap_or_else(|index| {
+                buckets.insert(
+                    index,
+                    ProcessUsageBucket {
+                        bucket_start: start,
+                        rows: Vec::new(),
+                    },
+                );
+                index
             });
-            while state.process_buckets.len() > PROCESS_USAGE_MAX_BUCKETS {
-                state.process_buckets.remove(0);
-            }
-        }
-        let bucket = state
-            .process_buckets
-            .last_mut()
-            .expect("bucket was just ensured");
+        let bucket = &mut buckets[slot];
         let mut index = bucket.rows.iter().position(|row| row.name == name);
         if index.is_none() && bucket.rows.len() >= PROCESS_USAGE_MAX_NAMES - 1 {
             name = PROCESS_USAGE_OTHER.to_string();
@@ -772,6 +821,9 @@ impl UsageHistoryService {
         });
         bucket.rows[index].up += up;
         bucket.rows[index].down += down;
+        if buckets.len() > PROCESS_USAGE_MAX_BUCKETS {
+            buckets.remove(0);
+        }
         state.process_dirty = true;
     }
 
@@ -803,7 +855,11 @@ impl UsageHistoryService {
         let first = state
             .buckets
             .partition_point(|bucket| bucket["bucketStart"].as_i64().unwrap_or_default() < since);
-        Value::Array(state.buckets[first..].to_vec())
+        let now = (self.clock)();
+        let end = state
+            .buckets
+            .partition_point(|bucket| bucket["bucketStart"].as_i64().unwrap_or_default() <= now);
+        Value::Array(state.buckets[first.min(end)..end].to_vec())
     }
 
     /// Drop the whole bounded database and persist the empty list.
@@ -820,6 +876,7 @@ impl UsageHistoryService {
         }
         let now = (self.clock)();
         *state = UsageState {
+            pid: state.pid,
             loaded: true,
             last_persist_at: now,
             last_process_persist_at: now,
@@ -881,12 +938,10 @@ impl UsageHistoryService {
 }
 
 fn add_bytes(bucket: &mut Value, key: &str, bytes: u64) {
-    if bytes > 0 {
-        bucket[key] = json!(bucket[key]
-            .as_u64()
-            .unwrap_or_default()
-            .saturating_add(bytes));
-    }
+    bucket[key] = json!(bucket[key]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_add(bytes));
 }
 
 pub fn epoch_millis_now() -> i64 {
@@ -1108,6 +1163,80 @@ mod tests {
         assert_eq!(s.hourly(0)[0]["direct"], 25);
         assert_eq!(s.hourly(0)[0]["count"], 2);
         assert_eq!(s.process_ranking("1h").unwrap()["observedBytes"], 25);
+    }
+
+    #[test]
+    fn a_restarted_kernel_can_already_have_larger_totals() {
+        let s = UsageHistoryService::new(UsageHistoryStore::in_memory());
+        let status = |pid| s.kernel_status(&json!({"phase":"running","pid":pid}));
+        status(1);
+        traffic(&s, 1, 5, 5);
+        status(1);
+        traffic(&s, 2, 10, 10);
+        status(2);
+        traffic(&s, 3, 1_500, 1_500);
+        traffic(&s, 4, 1_501, 1_501);
+        assert_eq!(s.hourly(0)[0]["up"], 6);
+        assert_eq!(s.hourly(0)[0]["down"], 6);
+    }
+
+    #[test]
+    fn a_missing_poll_does_not_double_count_or_hide_a_measured_zero() {
+        for (chain, proxy, direct) in [("DIRECT", 0, 60), ("proxy", 60, 0)] {
+            let s = UsageHistoryService::new(UsageHistoryStore::in_memory());
+            let observe = |at, up| {
+                s.record_connection_snapshot(
+                    &json!({"connections":[
+                        {"id":"x","start":"s","upload":up,"download":0,"chains":[chain]}
+                    ]}),
+                    at,
+                )
+                .unwrap()
+            };
+            observe(1, 100);
+            observe(2, 150);
+            connections(&s, 3, &[]);
+            observe(4, 160);
+            let hour = &s.hourly(0)[0];
+            assert_eq!(hour["count"], 1);
+            assert_eq!(hour["direct"], direct);
+            assert_eq!(hour["proxy"], proxy);
+            connections(&s, 5, &[]);
+            connections(&s, 6, &[]);
+            assert!(s.guard().active.is_empty());
+        }
+    }
+
+    #[test]
+    fn local_clock_rollback_keeps_byte_baselines_without_showing_future_hours() {
+        use std::sync::{
+            atomic::{AtomicI64, Ordering},
+            Arc,
+        };
+        let clock = Arc::new(AtomicI64::new(0));
+        let read = clock.clone();
+        let s = UsageHistoryService::new(UsageHistoryStore::in_memory())
+            .with_clock(Box::new(move || read.load(Ordering::Relaxed)));
+        let sample = |hour, bytes| {
+            let at = hour * USAGE_BUCKET_MS;
+            clock.store(at, Ordering::Relaxed);
+            traffic(&s, at, bytes, 0);
+            s.record_connection_snapshot(
+                &json!({"connections":[{"id":"x","upload":bytes,"download":0}]}),
+                at,
+            )
+            .unwrap();
+        };
+        sample(2, 100);
+        sample(2, 104);
+        sample(1, 110);
+        assert_eq!(s.hourly(0).as_array().unwrap().len(), 1);
+        assert_eq!(s.get_window("1h").unwrap()["totals"]["up"], 6);
+        assert_eq!(s.process_ranking("1h").unwrap()["observedBytes"], 6);
+        sample(2, 111);
+        assert_eq!(s.get_window("24h").unwrap()["totals"]["up"], 11);
+        assert_eq!(s.process_ranking("24h").unwrap()["observedBytes"], 11);
+        assert_eq!(s.guard().process_buckets.len(), 2);
     }
 
     #[test]

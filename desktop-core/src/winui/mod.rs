@@ -93,7 +93,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn connection_row(connection: &Value) -> Result<Value, IpcError> {
     let meta = &connection["metadata"];
     let id = text(connection, "id");
-    if id.is_empty() || !meta.is_object() {
+    if id.is_empty()
+        || connection
+            .get("metadata")
+            .is_some_and(|meta| !meta.is_object())
+    {
         return Err(invalid_response());
     }
     let ip = text(meta, "destinationIP");
@@ -390,7 +394,7 @@ impl ConnectionHistory {
         for row in rows {
             let id = text(row, "id");
             if id.is_empty()
-                || !row["metadata"].is_object()
+                || row.get("metadata").is_some_and(|meta| !meta.is_object())
                 || row["upload"].as_u64().is_none()
                 || row["download"].as_u64().is_none()
             {

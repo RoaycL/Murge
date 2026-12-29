@@ -51,7 +51,7 @@ internal readonly record struct TrafficSample(JsonElement Raw, string Id, string
 // the window lifetime. Both must count the same byte growth for each interval.
 internal sealed class TrafficCounters
 {
-    private Dictionary<string, (string Start, long Up, long Down)> previous = [];
+    private Dictionary<string, (string Start, long Up, long Down, bool Missing)> previous = [];
     private long remaining = long.MaxValue;
 
     internal void Clear()
@@ -62,7 +62,8 @@ internal sealed class TrafficCounters
 
     internal (long Up, long Down, bool Fresh)[] Observe(TrafficSample[] rows, bool baseline = false)
     {
-        var next = new Dictionary<string, (string, long, long)>(rows.Length);
+        var next = new Dictionary<string, (string, long, long, bool)>(rows.Length);
+        int matched = 0;
         var deltas = new (long, long, bool)[rows.Length];
         var budget = remaining;
         for (int i = 0; i < rows.Length; ++i)
@@ -70,10 +71,11 @@ internal sealed class TrafficCounters
             ref readonly var row = ref rows[i];
             var fresh = !previous.TryGetValue(row.Id, out var before) || before.Start != row.Start;
             if (fresh) before = default;
+            else matched++;
             // A stale response may regress one direction while the other advances.
             var up = Math.Max(row.Up, before.Up);
             var down = Math.Max(row.Down, before.Down);
-            next.Add(row.Id, (row.Start, up, down));
+            next.Add(row.Id, (row.Start, up, down, false));
             var addedUp = baseline ? 0 : up - before.Up;
             var addedDown = baseline ? 0 : down - before.Down;
             deltas[i] = (addedUp, addedDown, fresh);
@@ -81,6 +83,11 @@ internal sealed class TrafficCounters
             budget -= addedUp + addedDown;
             if (budget < 0) throw TrafficSample.Invalid(i, "Σ(upload + download)");
         }
+        // Keep the same two-poll retirement rule as the hourly ledger.
+        if (matched != previous.Count)
+            foreach (var (id, old) in previous)
+                if (!old.Missing && old.Start.Length > 0)
+                    next.TryAdd(id, (old.Start, old.Up, old.Down, true));
         remaining = budget;
         previous = next;
         return deltas;
@@ -132,7 +139,7 @@ internal sealed partial class TrafficHistory
 
     private readonly Dictionary<(bool Process, string Name, string Path), Entry> entries = [];
     private readonly TrafficCounters counters = new();
-    private long last;
+    private long last, minuteOffset;
     private double seconds;
     private bool cleared;
 
@@ -141,16 +148,28 @@ internal sealed partial class TrafficHistory
         counters.Clear();
         entries.Clear();
         cleared = true;
-        last = 0;
+        last = minuteOffset = 0;
     }
 
-    internal void Observe(TrafficSample[] rows) => Observe(rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    internal void Observe(TrafficSample[] rows) => Receive(rows, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    private void Receive(TrafficSample[] rows, long now)
+    {
+        // Only the local clock can move this boundary. Keep minute keys ordered
+        // without rewriting every entry or reporting a rate across the jump.
+        if (now < last)
+        {
+            minuteOffset += last / 60_000 - now / 60_000;
+            last = now;
+        }
+        Observe(rows, now);
+    }
 
     private void Observe(TrafficSample[] rows, long now)
     {
         // An older result cannot prove that a connection closed, nor erase history.
         if (now < last) return;
-        var minute = now / 60_000;
+        var minute = now / 60_000 + minuteOffset;
         var deltas = counters.Observe(rows, baseline: cleared);
         seconds = last == 0 ? 0 : (now - last) / 1000d;
         var continuous = seconds is > 0 and < 15;
@@ -180,7 +199,7 @@ internal sealed partial class TrafficHistory
                 entry.Add(minute, up, down);
             }
         }
-        if (minute != last / 60_000)
+        if (minute != last / 60_000 + minuteOffset)
             foreach (var (key, item) in entries)
                 if (item.Last < minute - 1500) entries.Remove(key);
         last = now;
@@ -247,7 +266,7 @@ internal sealed partial class TrafficHistory
         foreach (var minutes in new[] { 0, 5, 15, 60, 360, 720, 1440 })
         {
             // Include the minute straddling the rolling cutoff until it expires.
-            var start = minutes == 0 ? midnight : last / 60_000 - minutes;
+            var start = minuteOffset + (minutes == 0 ? midnight : last / 60_000 - minutes);
             var label = minutes == 0 ? L("今天") : minutes < 60 ? LF($"{minutes} 分钟") : LF($"{minutes / 60} 小时");
             var (up, down) = item.Since(start);
             yield return (label, Pair(up, down));

@@ -1012,9 +1012,11 @@ fn initialize(app: &desktop::AppHandle) {
     // immediately (the proxy must never outlive a dead listener).
     let recovery_app = app.clone();
     let kernel_services = app.state::<std::sync::Arc<crate::kernel::KernelServices>>();
+    let accounting = app.state::<std::sync::Arc<usage::UsageHistoryService>>();
     kernel_services
         .status_listeners()
         .subscribe(std::sync::Arc::new(move |value| {
+            accounting.kernel_status(value);
             if value["phase"].as_str() == Some("running") {
                 startup_timeline::mark("kernel-ready");
                 // The push streams follow the controller the core runs on

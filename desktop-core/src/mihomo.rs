@@ -331,6 +331,11 @@ pub fn parse_mihomo_connections(mut input: Value) -> Result<Value, IpcError> {
             let mut ids = std::collections::HashSet::with_capacity(rows.len());
             for (i, row) in rows.iter().enumerate() {
                 let id = row["id"].as_str().unwrap_or_default();
+                if row.get("start").is_some_and(|v| !v.is_string())
+                    || row.get("metadata").is_some_and(|v| !v.is_object())
+                {
+                    return Err(invalid_upstream("connections", format!("connections[{i}] expects a string start and object metadata when present")));
+                }
                 if id.trim().is_empty() || !ids.insert(id) {
                     return Err(invalid_upstream(
                         "connections",

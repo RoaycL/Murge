@@ -61,6 +61,10 @@ impl EventHub {
 
     /// Fan a value out to every listener (registration order, like the TS Set).
     pub fn emit(&self, value: &Value) {
+        self.emit_while(value, || true);
+    }
+
+    fn emit_while(&self, value: &Value, active: impl Fn() -> bool) {
         let listeners = self
             .inner
             .listeners
@@ -68,6 +72,9 @@ impl EventHub {
             .expect("event hub mutex poisoned")
             .clone();
         for (_, listener) in listeners {
+            if !active() {
+                break;
+            }
             listener(value);
         }
     }
@@ -177,54 +184,37 @@ struct StreamShared {
 }
 
 impl StreamShared {
-    /// Parse one raw controller message and fan it out. The logs kind taps
-    /// the parse boundary to retain history first (with its `seq`).
-    fn handle_message(self: &Arc<Self>, raw: &str) {
-        let parsed: Value = match serde_json::from_str(raw) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                self.report_parse_error(IpcError::code(
-                    code::INVALID_UPSTREAM,
-                    format!("mihomo returned invalid JSON: {error}"),
-                ));
-                return;
+    fn parse(&self, raw: &str) -> Result<Value, IpcError> {
+        let parsed = serde_json::from_str(raw).map_err(|error| {
+            IpcError::code(
+                code::INVALID_UPSTREAM,
+                format!("mihomo returned invalid JSON: {error}"),
+            )
+        })?;
+        match self.kind {
+            StreamKind::Traffic => {
+                let mut sample = parse_mihomo_traffic(parsed)?;
+                sample["timestamp"] = json!(now_millis());
+                Ok(sample)
             }
-        };
-        let value = match self.kind {
-            StreamKind::Traffic => match parse_mihomo_traffic(parsed) {
-                Ok(mut sample) => {
-                    sample["timestamp"] = json!(now_millis());
-                    sample
-                }
-                Err(error) => return self.report_parse_error(error),
-            },
-            StreamKind::Connections => match parse_mihomo_connections(parsed) {
-                Ok(snapshot) => snapshot,
-                Err(error) => return self.report_parse_error(error),
-            },
-            StreamKind::Logs => {
-                let mut message = match parse_mihomo_log(&parsed) {
-                    Ok(parsed) => parsed,
-                    Err(error) => return self.report_parse_error(error),
-                };
-                if let Some(logs) = &self.logs {
-                    let seq = logs.append(message.clone());
-                    message["seq"] = json!(seq);
-                }
-                message
-            }
-        };
-        if !self.closed.load(Ordering::Acquire) {
-            self.parse_failures.store(0, Ordering::Relaxed);
-            self.listeners.emit(&value);
+            StreamKind::Connections => parse_mihomo_connections(parsed),
+            StreamKind::Logs => parse_mihomo_log(&parsed),
         }
     }
 
-    fn report_parse_error(self: &Arc<Self>, error: IpcError) {
-        self.report_error("parse", &error);
+    fn publish(&self, mut value: Value) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.parse_failures.store(0, Ordering::Relaxed);
+        if let Some(logs) = &self.logs {
+            value["seq"] = json!(logs.append(value.clone()));
+        }
+        self.listeners
+            .emit_while(&value, || !self.closed.load(Ordering::Acquire));
     }
 
-    fn report_connection_error(self: &Arc<Self>, message: &str) {
+    fn report_connection_error(&self, message: &str) {
         self.report_error(
             "connection",
             &IpcError::code(code::UPSTREAM_UNREACHABLE, message),
@@ -233,7 +223,7 @@ impl StreamShared {
 
     /// `{ code, message: "<source> stream: <message>", source, kind }` — the
     /// exact `MihomoStreamError` shape.
-    fn report_error(self: &Arc<Self>, kind: &str, error: &IpcError) {
+    fn report_error(&self, kind: &str, error: &IpcError) {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
@@ -303,13 +293,17 @@ async fn connect_socket(url: &str, secret: &str) -> Result<WsStream, String> {
 // responsive socket with no more snapshots must reconnect as well.
 async fn next_sample(
     source: &mut WsStream,
-    kind: StreamKind,
+    stream: &StreamShared,
     deadline: Duration,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let read = async {
         loop {
             match source.next().await {
-                Some(Ok(tungstenite::Message::Text(text))) => return Ok(text),
+                // A bad JSON frame must not restart the deadline either.
+                Some(Ok(tungstenite::Message::Text(text))) => match stream.parse(&text) {
+                    Ok(sample) => return Ok(sample),
+                    Err(error) => stream.report_error("parse", &error),
+                },
                 Some(Ok(tungstenite::Message::Close(_))) | None => {
                     return Err("stream closed unexpectedly".into())
                 }
@@ -318,7 +312,7 @@ async fn next_sample(
             }
         }
     };
-    if kind == StreamKind::Logs {
+    if stream.kind == StreamKind::Logs {
         return read.await;
     }
     tokio::time::timeout(deadline, read)
@@ -345,8 +339,8 @@ async fn run_stream(shared: Arc<StreamShared>) {
                     if shared.closed.load(Ordering::SeqCst) {
                         return;
                     }
-                    match next_sample(&mut source, shared.kind, Duration::from_secs(15)).await {
-                        Ok(text) => shared.handle_message(&text),
+                    match next_sample(&mut source, &shared, Duration::from_secs(15)).await {
+                        Ok(sample) => shared.publish(sample),
                         Err(message) => {
                             shared.report_connection_error(&message);
                             shared.finish_drop(opened_at);
@@ -538,10 +532,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stream_error_payload_matches_the_ts_shape() {
-        let shared = Arc::new(StreamShared {
-            kind: StreamKind::Traffic,
+    fn test_stream(kind: StreamKind) -> StreamShared {
+        StreamShared {
+            kind,
             url: "ws://127.0.0.1:1/traffic".into(),
             secret: String::new(),
             options: StreamOptions::default(),
@@ -551,7 +544,12 @@ mod tests {
             closed: AtomicBool::new(false),
             attempt: AtomicI64::new(0),
             parse_failures: AtomicI64::new(0),
-        });
+        }
+    }
+
+    #[test]
+    fn stream_error_payload_matches_the_ts_shape() {
+        let shared = test_stream(StreamKind::Traffic);
         let (received, listener) = collector();
         shared.errors.subscribe(listener);
         shared.report_connection_error("stream closed unexpectedly");
@@ -563,10 +561,10 @@ mod tests {
         );
         assert_eq!(error["source"], "traffic");
         assert_eq!(error["kind"], "connection");
-        shared.report_parse_error(IpcError::code(
-            code::INVALID_UPSTREAM,
-            "Invalid traffic payload: Required",
-        ));
+        shared.report_error(
+            "parse",
+            &IpcError::code(code::INVALID_UPSTREAM, "Invalid traffic payload: Required"),
+        );
         let error = received.lock().unwrap()[1].clone();
         assert_eq!(error["code"], "INVALID_UPSTREAM");
         assert_eq!(error["kind"], "parse");
@@ -768,23 +766,28 @@ mod tests {
         });
         let mut socket = socket.unwrap();
         server.send(Message::Ping(vec![1])).await.unwrap();
-        let short = Duration::from_millis(15);
-        let error = next_sample(&mut socket, StreamKind::Traffic, short)
-            .await
-            .unwrap_err();
+        server.send(Message::Text("{}".into())).await.unwrap();
+        let traffic = test_stream(StreamKind::Traffic);
+        let logs = test_stream(StreamKind::Logs);
+        let short = Duration::from_millis(80);
+        let error = next_sample(&mut socket, &traffic, short).await.unwrap_err();
         assert!(error.contains("no snapshot"));
+        assert_eq!(traffic.parse_failures.load(Ordering::Relaxed), 1);
         let send = async {
             tokio::time::sleep(short * 2).await;
-            server.send(Message::Text("late log".into())).await.unwrap();
+            server
+                .send(Message::Text(r#"{"payload":"late log"}"#.into()))
+                .await
+                .unwrap();
         };
         let (result, ()) = tokio::join!(
             tokio::time::timeout(
                 Duration::from_secs(2),
-                next_sample(&mut socket, StreamKind::Logs, short)
+                next_sample(&mut socket, &logs, short)
             ),
             send
         );
-        assert_eq!(result.unwrap().unwrap(), "late log");
+        assert_eq!(result.unwrap().unwrap()["payload"], "late log");
     }
 
     #[tokio::test]

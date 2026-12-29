@@ -21,6 +21,7 @@ internal sealed partial class TrafficHistory
         history.Observe(Frame(Row(100, 0)), now);
         history.Observe(Frame(Row(70, 40)), now + 1_000);
         history.Observe([], now + 500);
+        history.Observe([], now + 1_500);
         history.Observe(Frame(Row(110, 60)), now + 2_000);
         var process = history.entries[(true, "app", "")];
         if (history.DeviceTotal(source) != 170 || (process.TotalUp, process.TotalDown) != (10, 60)
@@ -55,6 +56,13 @@ internal sealed partial class TrafficHistory
         history.Observe([], cutoff + minute);
         if (history.Device(source)?.Traffic[^1].Bytes != "↑ 0 B   ↓ 0 B" || history.DeviceTotal(source) != 2)
             throw new InvalidOperationException("Expiration changed the lifetime total or kept an expired minute.");
+
+        var adjusted = new TrafficHistory();
+        adjusted.Receive(Frame(Row(20, 0)), now);
+        adjusted.Receive(Frame(Row(21, 0)), now - 60 * minute);
+        adjusted.Receive(Frame(Row(22, 0)), now - 60 * minute + 1000);
+        if (adjusted.DeviceTotal(source) != 22 || adjusted.Rate(true, "app", "") == L("正在采样"))
+            throw new InvalidOperationException("A backwards local clock froze the active connection.");
 
         var dense = new Entry(now);
         for (int i = 0; i <= 3_200; ++i) dense.Add(i, 1, 2);

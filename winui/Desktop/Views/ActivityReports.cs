@@ -154,7 +154,7 @@ internal sealed partial class ActivityPage
                     Dashboard.Columns(Stat(L("下载"), Format.Bytes(RecordedBytes(totals, "down"))),
                         Stat(L("连接数"), totals.Int("count").ToString("N0"))), 580));
                 if (range is "7d" or "30d")
-                    output.Children.Add(Label(L("总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。"), true));
+                    output.Children.Add(Label(L("总量、时段排行和进程排行均按 UTC 自然日统计。"), true));
                 output.Children.Add(CalendarUsage(hourly, today, month));
                 var rows = ranking.Rows().Select(row =>
                 {

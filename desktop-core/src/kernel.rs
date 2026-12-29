@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use crate::events::EventHub;
-use crate::settings::SettingsStore;
+use crate::settings::{AppSettingsPatch, SettingsStore};
 
 pub(crate) fn is_release_tag(version: &str) -> bool {
     regex::Regex::new(r"^v\d+\.\d+\.\d+$")
@@ -263,11 +263,7 @@ impl KernelManagerService {
             .await
     }
 
-    /// Switch the version channel. `specific` is rejected with the
-    /// service-mode copy while the artifact pipeline is staged; preview/smart
-    /// attempt the install first and only persist the channel when it
-    /// succeeds (the staged installer fails with the same error copy shape
-    /// and leaves the previous channel in place).
+    /// Service-managed channels install before persisting the user's selection.
     pub async fn set_channel(&self, settings: &SettingsStore, channel: &str) -> Value {
         if !is_valid_channel(channel) {
             let mut transient = self.transient_guard();
@@ -282,17 +278,6 @@ impl KernelManagerService {
             drop(transient);
             return self.commit(settings);
         }
-        let previous = (current.kernel_channel.clone(), {
-            let raw = current.kernel_specific_version.trim();
-            if raw.is_empty() {
-                None
-            } else {
-                Some(raw.to_string())
-            }
-        });
-        // TS: preview/smart attempt the (service) install first — only when
-        // the service client dep exists; otherwise the channel persists
-        // straight away and the apply/verify step proves it.
         if matches!(channel, "preview" | "smart") {
             if let Some(install) = self.install_version.get() {
                 {
@@ -320,32 +305,15 @@ impl KernelManagerService {
                 }
             }
         }
-        settings.set(&crate::settings::AppSettingsPatch(serde_json::json!({
-            "kernelChannel": channel, "kernelEnabled": true
-        })));
-        let target_version = match channel {
-            "specific" => previous.1.clone(),
-            "stable" => Some(self.stable_version.clone()),
-            other => Some(other.to_string()),
-        };
-        if let Some(target) = target_version {
-            if let Some(apply) = &self.apply_installed_version {
-                if let Err(error) = apply(target, previous.0.clone(), previous.1.clone()).await {
-                    settings.set(&crate::settings::AppSettingsPatch(serde_json::json!({
-                        "kernelChannel": previous.0,
-                        "kernelSpecificVersion": previous.1.unwrap_or_default()
-                    })));
-                    let mut transient = self.transient_guard();
-                    transient["error"] = json!(error.0);
-                    drop(transient);
-                    return self.commit(settings);
-                }
-            }
-        }
-        {
-            let mut transient = self.transient_guard();
-            transient["error"] = Value::Null;
-        }
+        let result = self
+            .persist_and_apply(
+                settings,
+                AppSettingsPatch(json!({
+                    "kernelChannel": channel, "kernelEnabled": true
+                })),
+            )
+            .await;
+        self.transient_guard()["error"] = result.err().map_or(Value::Null, |error| json!(error.0));
         self.commit(settings)
     }
 
@@ -412,38 +380,53 @@ impl KernelManagerService {
         settings: &SettingsStore,
         version: &str,
     ) -> Result<(), crate::error::IpcError> {
-        let current = settings.get();
-        let previous = (current.kernel_channel.clone(), {
-            let raw = current.kernel_specific_version.trim();
-            if raw.is_empty() {
-                None
-            } else {
-                Some(raw.to_string())
-            }
-        });
-        // Resolve + verify the asset into its per-version workspace (the
-        // byte-level verification is unconditional); the channel is only
-        // persisted when the install succeeded.
         match self.install_version.get() {
             Some(install) => install(version.to_string()).await?,
             None => {
-                let workspace = self.version_workspace_dir(version);
-                self.resolve_version_asset(version, &workspace).await?;
+                self.ensure_version_binary(version).await?;
             }
         }
-        settings.set(&crate::settings::AppSettingsPatch(serde_json::json!({
-            "kernelChannel": "specific", "kernelSpecificVersion": version
-        })));
-        if let Some(apply) = &self.apply_installed_version {
-            if let Err(error) =
-                apply(version.to_string(), previous.0.clone(), previous.1.clone()).await
-            {
-                settings.set(&crate::settings::AppSettingsPatch(serde_json::json!({
-                    "kernelChannel": previous.0,
-                    "kernelSpecificVersion": previous.1.unwrap_or_default()
-                })));
-                return Err(error);
-            }
+        self.persist_and_apply(
+            settings,
+            AppSettingsPatch(json!({
+                "kernelChannel": "specific", "kernelSpecificVersion": version
+            })),
+        )
+        .await
+    }
+
+    async fn persist_and_apply(
+        &self,
+        settings: &SettingsStore,
+        patch: AppSettingsPatch,
+    ) -> Result<(), crate::error::IpcError> {
+        let (previous, saved) = settings.try_set(&patch).map_err(|error| {
+            crate::error::IpcError::internal(format!("保存内核版本设置失败：{error}"))
+        })?;
+        let Some(apply) = &self.apply_installed_version else {
+            return Ok(());
+        };
+        let target = match saved.kernel_channel.as_str() {
+            "specific" if saved.kernel_specific_version.trim().is_empty() => return Ok(()),
+            "specific" => saved.kernel_specific_version.trim(),
+            "stable" => &self.stable_version,
+            channel => channel,
+        };
+        let version = previous.kernel_specific_version.trim();
+        let specific = (!version.is_empty()).then(|| version.to_string());
+        if let Err(error) = apply(
+            target.to_string(),
+            previous.kernel_channel.clone(),
+            specific,
+        )
+        .await
+        {
+            // Restore runtime intent even if the disk becomes unwritable during apply.
+            settings.set(&AppSettingsPatch(json!({
+                "kernelChannel": previous.kernel_channel,
+                "kernelSpecificVersion": previous.kernel_specific_version
+            })));
+            return Err(error);
         }
         Ok(())
     }
@@ -486,49 +469,28 @@ impl KernelManagerService {
         workspace: &std::path::Path,
     ) -> Result<crate::mihomo_artifact::MihomoAsset, crate::error::IpcError> {
         let sidecar = workspace.join(".mihomo-asset.json");
-        if let Ok(text) = std::fs::read_to_string(&sidecar) {
-            if let Ok(cached) = serde_json::from_str::<Value>(&text) {
-                let valid = cached["filename"].as_str().is_some()
-                    && cached["sha256"]
-                        .as_str()
-                        .map(|sha| sha.len() == 64)
-                        .unwrap_or(false);
-                if valid {
-                    if let Ok(mut asset) =
-                        serde_json::from_value::<crate::mihomo_artifact::MihomoAsset>(cached)
-                    {
-                        asset.version = Some(version.to_string());
-                        return Ok(asset);
-                    }
+        let platform = crate::app_info::platform();
+        let arch = match crate::app_info::arch() {
+            "ia32" => "x86",
+            other => other,
+        };
+        if let Ok(bytes) = std::fs::read(&sidecar) {
+            if let Ok(asset) = serde_json::from_slice::<crate::mihomo_artifact::MihomoAsset>(&bytes)
+            {
+                if asset.matches_release(version, platform, arch) {
+                    return Ok(asset);
                 }
             }
         }
-        let platform: String = std::env::consts::OS
-            .replace("macos", "darwin")
-            .replace("windows", "win32");
-        let arch: String = match std::env::consts::ARCH {
-            "x86_64" => "x64".to_string(),
-            "aarch64" => "arm64".to_string(),
-            "x86" => "x86".to_string(),
-            other => other.to_string(),
-        };
         let assets = match &self.fetch_release_assets {
             Some(fetch) => fetch(version.to_string()).await?,
             None => crate::mihomo_artifact::fetch_github_release_assets(version).await?,
         };
-        let mut found: Option<crate::mihomo_artifact::MihomoAsset> = None;
-        for release_asset in &assets {
-            found = crate::mihomo_artifact::build_mihomo_asset_from_release(
-                version,
-                &platform,
-                &arch,
-                &serde_json::to_value(release_asset).expect("asset serializes"),
-            );
-            if found.is_some() {
-                break;
-            }
-        }
-        let Some(asset) = found else {
+        let Some(asset) = assets.iter().find_map(|release| {
+            crate::mihomo_artifact::build_mihomo_asset_from_release(
+                version, platform, arch, release,
+            )
+        }) else {
             return Err(crate::error::IpcError::code(
                 crate::error::code::ARTIFACT_DOWNLOAD_FAILED,
                 format!("未找到 {platform}/{arch} 的 mihomo {version} 资产"),
@@ -1220,6 +1182,7 @@ mod tests {
             Box::pin(async move {
                 // The sidecar the resolver caches for offline reuse.
                 assert!(workspace.starts_with(&workspace_base));
+                assert_eq!(asset.url, "https://example.invalid/mihomo.gz");
                 Ok(crate::mihomo_artifact::ResolvedMihomoBinary {
                     path: workspace.join("mihomo"),
                     version: asset.version.clone().unwrap_or_default(),
@@ -1248,17 +1211,73 @@ mod tests {
         assert_eq!(state["installing"], Value::Null);
         // The channel rolled back.
         assert_eq!(settings.get().kernel_channel, "stable");
-        // The sidecar was written (offline-reuse cache) inside the version
-        // workspace.
-        assert!(temp
-            .path()
-            .join("versions")
-            .join("1.19.31")
-            .join(".mihomo-asset.json")
-            .is_file());
+        let workspace = manager.version_workspace_dir("v1.19.31");
+        let sidecar = workspace.join(".mihomo-asset.json");
+        let mut stale: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(stale["url"], "https://example.invalid/mihomo.gz");
+        // Older builds serialized browserDownloadUrl and produced an empty URL.
+        stale["url"] = json!("");
+        std::fs::write(&sidecar, stale.to_string()).unwrap();
+        let repaired = manager
+            .resolve_version_asset("v1.19.31", &workspace)
+            .await
+            .unwrap();
+        assert_eq!(repaired.url, "https://example.invalid/mihomo.gz");
+        manager.fetch_release_assets =
+            Some(Arc::new(|_| panic!("valid sidecar must work offline")));
+        assert_eq!(
+            manager
+                .resolve_version_asset("v1.19.31", &workspace)
+                .await
+                .unwrap(),
+            repaired
+        );
+        manager.resolve_asset = Some(Arc::new(|_, _| {
+            Box::pin(async {
+                Err(crate::error::IpcError::code(
+                    crate::error::code::ARTIFACT_HASH_MISMATCH,
+                    "archive mismatch",
+                ))
+            })
+        }));
+        let state = manager.install(&settings, "v1.19.31").await;
+        assert!(state["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("archive mismatch"));
+        assert_eq!(settings.get().kernel_channel, "stable");
         // Invalid tags are rejected before any network work.
         let state = manager.install(&settings, "latest").await;
         assert_eq!(state["error"], "无效的版本号：latest");
+    }
+
+    #[tokio::test]
+    async fn failed_settings_commit_never_applies_or_publishes_kernel_changes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let settings = SettingsStore::new(Some(temp.path().to_path_buf()));
+        let before = settings.get();
+        std::fs::create_dir(temp.path().join(crate::settings::APP_SETTINGS_FILE)).unwrap();
+        let mut manager = KernelManagerService::for_workspace(temp.path().to_path_buf());
+        assert!(manager
+            .install_version
+            .set(Arc::new(|_| Box::pin(async { Ok(()) })))
+            .is_ok());
+        manager.apply_installed_version = Some(Arc::new(|_, _, _| {
+            panic!("must not apply on write failure")
+        }));
+        for state in [
+            manager.set_channel(&settings, "smart").await,
+            manager.install(&settings, "v1.19.31").await,
+        ] {
+            assert!(state["error"]
+                .as_str()
+                .unwrap()
+                .contains("保存内核版本设置失败"));
+            assert_eq!(state["installing"], Value::Null);
+            assert_eq!(state["channel"], "stable");
+            assert_eq!(state["specificVersion"], Value::Null);
+        }
+        assert_eq!(settings.get(), before);
     }
 
     #[tokio::test]

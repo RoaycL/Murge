@@ -268,7 +268,7 @@ internal static partial class Locale
         ["正在读取本机记录…"] = "Reading local records…",
         ["历史记录已清空。新流量将继续计入统计。"] = "History cleared. New traffic will continue to be recorded.",
         ["{0}流量"] = "{0} traffic",
-        ["总量和时段排行按 UTC 自然日统计，进程排行按最近的小时滚动统计。"] = "Totals and time rankings use UTC days. Process rankings use a rolling window of recent hours.",
+        ["总量、时段排行和进程排行均按 UTC 自然日统计。"] = "Totals, time rankings and process rankings use UTC calendar days.",
         ["{0} 条"] = "{0}",
         ["时段排行"] = "Top intervals",
         ["按{0}排序，显示当地起始时间"] = "Sorted by {0}. Start times are local.",

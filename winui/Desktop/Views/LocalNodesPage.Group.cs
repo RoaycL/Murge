@@ -45,8 +45,6 @@ internal sealed partial class LocalNodesPage
         private readonly string profile, original;
         private readonly HashSet<string> taken;
         private readonly bool creating, rename;
-        // Replace the page directly. ContentControl's entrance transition can
-        // slide the fields past the right edge as the wizard narrows from 860 to 700.
         private readonly Border body = new();
         private readonly TextBlock error = Hint("");
         private readonly Button back;
@@ -374,9 +372,13 @@ internal sealed partial class LocalNodesPage
                     Header = L("其他 mihomo 参数（JSON 对象）"), HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = extra
                 });
-            options.MaxWidth = 560;
             options.Spacing = 14;
-            return ScrollContent(options, double.PositiveInfinity);
+            // Center the viewport itself. A narrower child inside a wide
+            // ScrollViewer can be offset again when focus enters the name field.
+            var scroll = ScrollContent(options, double.PositiveInfinity);
+            scroll.MaxWidth = 560;
+            scroll.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            return scroll;
         }
 
         private ScrollViewer RenamePage(Border slot)
@@ -595,8 +597,10 @@ internal sealed partial class LocalNodesPage
             var window = Ui.Window;
             async Task Shot(GroupWizard form, string suffix)
             {
+                var scroll = form.pages[form.step];
                 await window.WaitForViewAsync(() => window.ActiveDialog == form.Dialog &&
                     form.Dialog.InitialFocus is { IsLoaded: true, ActualWidth: > 0 } && form.body.ActualHeight > 0 &&
+                    scroll.IsLoaded && scroll.ViewportWidth > 0 && scroll.ViewportHeight > 0 &&
                     form.Dialog.Accept.ActualWidth > 0 && form.Dialog.Accept.IsEnabled, $"Group {suffix} did not mount.");
                 var accept = form.Dialog.Accept;
                 var panel = form.Dialog.Panel;
@@ -604,15 +608,25 @@ internal sealed partial class LocalNodesPage
                 if (!owner.IsLoaded || !panel.IsLoaded || form.body.ActualHeight <= 0 || !accept.IsEnabled ||
                     edge.X > panel.ActualWidth || edge.Y > panel.ActualHeight || panel.ActualHeight > form.Dialog.ActualHeight)
                     throw new InvalidOperationException($"Group wizard has clipped actions on {suffix}.");
-                var scroll = form.pages[form.step];
                 if (suffix == "options")
                 {
+                    // SubmitAsync can switch steps synchronously, before queued
+                    // focus and the first rendered frame of the new viewport.
+                    var frame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    void OnFrame(object? sender, object args) => frame.TrySetResult();
+                    CompositionTarget.Rendering += OnFrame;
+                    try { await frame.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+                    finally { CompositionTarget.Rendering -= OnFrame; }
+                    panel.UpdateLayout();
+                    var origin = scroll.TransformToVisual(panel).TransformPoint(new(0, 0));
+                    if (Math.Abs(origin.X * 2 + scroll.ActualWidth - panel.ActualWidth) > 2)
+                        throw new InvalidOperationException($"Group options not centered at {origin.X} + {scroll.ActualWidth} in {panel.ActualWidth}.");
                     foreach (var field in new[] { form.name, form.icon, form.testUrl, form.interval, form.tolerance })
                     {
-                        double left = field.TransformToVisual(scroll).TransformPoint(new(0, 0)).X;
-                        if (!field.IsLoaded || field.ActualWidth <= 0 || left < -1 ||
-                            left + field.ActualWidth > scroll.ActualWidth + 1)
-                            throw new InvalidOperationException($"Clipped group field at {left} + {field.ActualWidth} in {scroll.ActualWidth}.");
+                        double left = field.TransformToVisual(panel).TransformPoint(new(0, 0)).X;
+                        if (!field.IsLoaded || field.ActualWidth <= 0 || left < origin.X - 1 ||
+                            left + field.ActualWidth > origin.X + scroll.ViewportWidth + 1)
+                            throw new InvalidOperationException($"Clipped group field at {left} + {field.ActualWidth} in viewport {origin.X} + {scroll.ViewportWidth}.");
                     }
                 }
                 await capture(suffix);

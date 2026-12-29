@@ -671,6 +671,8 @@ internal sealed partial class LocalNodesPage
         private FrameworkElement Form()
         {
             string protocol = Protocol(config)!;
+            var name = (TextBox)Input(new("name", L("名称"), Required: true));
+            dialog.InitialFocus = name;
             var options = NodeProtocols();
             var type = Identify(new ComboBox
             {
@@ -683,12 +685,11 @@ internal sealed partial class LocalNodesPage
                 var next = options[type.SelectedIndex].Id;
                 if (next == protocol) return;
                 config = NewConfig(next, config);
+                config["name"] = name.Text;
                 Display(false);
             };
             var left = new StackPanel { Spacing = 16 };
             var right = new StackPanel { Spacing = 16 };
-            var name = Input(new("name", L("名称"), Required: true));
-            dialog.InitialFocus = name;
             left.Children.Add(CardSection(L("基本信息"),
                 FieldRow(L("名称"), name), FieldRow(L("协议"), type)));
             if (HasServer(protocol))
@@ -773,8 +774,10 @@ internal sealed partial class LocalNodesPage
         selector.SelectedIndex = Array.FindIndex(NodeProtocols(), p => p.Id == "vless");
         await window.WaitForViewAsync(() => MainWindow.Descendants<TextBox>(dialog)
             .Any(c => AutomationProperties.GetAutomationId(c) == "node-uuid" && c.IsLoaded), "VLESS fields did not mount.");
-        if (ControlFor<TextBox>("name").Text != "Fixture" || !ControlFor<ToggleSwitch>("tls").IsOn)
-            throw new InvalidOperationException("Changing protocol lost the node name or TLS default.");
+        if (ControlFor<TextBox>("name").Text != "Fixture")
+            throw new InvalidOperationException("Changing protocol lost the last input in the name field.");
+        if (!ControlFor<ToggleSwitch>("tls").IsOn)
+            throw new InvalidOperationException("Changing to VLESS lost the TLS default.");
         ControlFor<ComboBox>("network").SelectedIndex = 1;
         await window.WaitForViewAsync(() => ControlFor<TextBox>("ws-opts.path").ActualWidth > 0,
             "WebSocket settings did not appear.");

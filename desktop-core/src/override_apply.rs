@@ -14,6 +14,8 @@
 //! rules; output may still differ byte-wise (no 80-column folding), which is
 //! semantically neutral for mihomo.
 
+mod preview;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -32,7 +34,11 @@ pub struct ApplyOverridesResult {
 /// Only local snapshots need provenance. No script or full config is retained.
 #[derive(PartialEq)]
 pub(crate) enum RuleOwner {
-    Override { id: String, name: String },
+    Override {
+        id: String,
+        name: String,
+        profile_id: Option<String>,
+    },
     Unconfirmed,
 }
 
@@ -42,6 +48,7 @@ fn owner(item: &OverrideItem) -> Arc<RuleOwner> {
     Arc::new(RuleOwner::Override {
         id: item.id.clone(),
         name: item.name.clone(),
+        profile_id: item.profile_id.clone(),
     })
 }
 
@@ -151,22 +158,24 @@ pub fn merge_override_object(base: &mut Map<String, Value>, r#override: &Map<Str
     merge_object(base, r#override, None);
 }
 
+fn merge_key(raw: &str) -> (&str, Option<&'static str>) {
+    if let Some(key) = raw.strip_suffix('+') {
+        (key, Some("append"))
+    } else if let Some(key) = raw.strip_prefix('+') {
+        (key, Some("prepend"))
+    } else {
+        (raw, None)
+    }
+}
+
 fn merge_object(
     base: &mut Map<String, Value>,
     r#override: &Map<String, Value>,
     mut trace: Option<(&mut RuleOwners, &OverrideItem)>,
 ) {
     for (raw_key, value) in r#override.iter() {
-        let mut key = raw_key.clone();
-        let mut mode: Option<&str> = None;
-        if key.ends_with('+') {
-            key.pop();
-            mode = Some("append");
-        } else if let Some(stripped) = raw_key.strip_prefix('+') {
-            key = stripped.to_string();
-            mode = Some("prepend");
-        }
-
+        let (key, mode) = merge_key(raw_key);
+        let key = key.to_owned();
         let source = trace.as_mut().filter(|_| key == "rules");
         if let Some(direction) = mode {
             let previous = base.get(&key).unwrap_or(&Value::Null);
@@ -251,7 +260,25 @@ pub fn apply_overrides_to_document(base: &str, items: &[OverrideItem]) -> ApplyO
 pub(crate) fn apply_with_rule_owners(
     base: &str,
     items: &[OverrideItem],
+    owners: Option<&mut RuleOwners>,
+) -> ApplyOverridesResult {
+    apply(base, items, owners, None)
+}
+
+pub(crate) fn preview_overrides(
+    base: &str,
+    items: &[OverrideItem],
+) -> (ApplyOverridesResult, Vec<Value>) {
+    let mut steps = Vec::new();
+    let result = apply(base, items, None, Some(&mut steps));
+    (result, steps)
+}
+
+fn apply(
+    base: &str,
+    items: &[OverrideItem],
     mut owners: Option<&mut RuleOwners>,
+    mut steps: Option<&mut Vec<Value>>,
 ) -> ApplyOverridesResult {
     let runnable: Vec<&OverrideItem> = items.iter().filter(|item| is_runnable(item)).collect();
     if runnable.is_empty() {
@@ -274,22 +301,72 @@ pub(crate) fn apply_with_rule_owners(
     let mut ordered: Vec<&OverrideItem> = runnable;
     ordered.sort_by_key(|item| item.order);
     for item in ordered {
+        let mut changes = preview::Changes::default();
+        let prior_warnings = warnings.len();
         if item.kind == KIND_YAML {
             let Some(r#override) = parse_yaml_to_object(&item.content) else {
-                warnings.push(format!("覆写「{}」YAML 解析失败，已跳过", item.name));
+                if let Some(steps) = steps.as_deref_mut() {
+                    steps.push(changes.finish(item, 1, true));
+                }
+                warnings.push(format!(
+                    "覆写「{}」YAML 解析失败，已跳过",
+                    preview::name(item)
+                ));
                 continue;
             };
+            let before = steps.as_ref().map(|_| {
+                r#override
+                    .keys()
+                    .map(|raw| merge_key(raw).0)
+                    .map(|key| (key, config.get(key).cloned()))
+                    .collect()
+            });
             merge_object(
                 &mut config,
                 &r#override,
                 owners.as_deref_mut().map(|v| (v, item)),
             );
+            if let Some(previous) = before {
+                changes.yaml(previous, &config);
+            }
         } else {
             // JS kind: the sealed sandbox (see module doc).
             let result =
                 crate::js_sandbox::run_js_override(&item.content, &Value::Object(config.clone()));
+            if let Some(steps) = steps.as_deref_mut() {
+                // Both exception text and console messages can contain the
+                // entire configuration. Only fixed diagnostics cross IPC.
+                if result.failed {
+                    warnings.push(format!(
+                        "覆写「{}」脚本执行失败，已跳过",
+                        preview::name(item)
+                    ));
+                    steps.push(changes.finish(item, 1, true));
+                    continue;
+                }
+                if !result.warnings.is_empty() {
+                    warnings.push(format!(
+                        "覆写「{}」产生 {} 条脚本消息，已隐藏内容",
+                        preview::name(item),
+                        result.warnings.len()
+                    ));
+                }
+            } else {
+                warnings.extend(
+                    result
+                        .warnings
+                        .into_iter()
+                        .map(|message| format!("覆写「{}」：{}", item.name, message)),
+                );
+                if result.failed {
+                    continue;
+                }
+            }
             config = match result.next {
                 Value::Object(map) => {
+                    if steps.is_some() {
+                        changes.script(&config, &map);
+                    }
                     if let Some(owners) = owners.as_deref_mut() {
                         trace_script(&config, &map, item, owners);
                     }
@@ -299,12 +376,9 @@ pub(crate) fn apply_with_rule_owners(
                 // keeps the merge chain object-typed regardless.
                 _ => continue,
             };
-            warnings.extend(
-                result
-                    .warnings
-                    .into_iter()
-                    .map(|message| format!("覆写「{}」：{}", item.name, message)),
-            );
+        }
+        if let Some(steps) = steps.as_deref_mut() {
+            steps.push(changes.finish(item, warnings.len() - prior_warnings, false));
         }
     }
 

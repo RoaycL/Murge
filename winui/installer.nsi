@@ -170,6 +170,13 @@ Section "Uninstall"
   DeleteRegKey HKLM "${NOTIFICATIONKEY}"
   DeleteRegKey HKLM "${UNINSTALLKEY}"
   DeleteRegKey HKLM "${MANUPRODUCTKEY}"
+  ; Only remove a per-user association owned by this installation.
+  ReadRegDWORD $0 HKCU "Software\Classes\murge" "MurgeSubscriptionHandler"
+  ReadRegStr $1 HKCU "Software\Classes\murge\shell\open\command" ""
+  ${If} $0 == 1
+  ${AndIf} $1 == '"$INSTDIR\${MAINBINARYNAME}.exe" --open-subscription "%1"'
+    DeleteRegKey HKCU "Software\Classes\murge"
+  ${EndIf}
   !insertmacro UninstallFiles
   Delete "$INSTDIR\uninstall.exe"
   SetOutPath "$TEMP"

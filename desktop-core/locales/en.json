@@ -28,6 +28,8 @@
   "tray.show": "Show main window",
   "tray.systemProxy": "System proxy",
   "tray.tun": "TUN mode",
+  "tray.clearTerminalProxy": "Clear {0} proxy",
+  "tray.updateFailures": "{0} of {1} subscriptions failed to update. Check Profiles to retry each one.",
   "tray.copyTerminalProxy": "Copy terminal proxy command",
   "tray.networkQuality": "Network quality · {0}",
   "tray.checkUpdate": "Check for updates",

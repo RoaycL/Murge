@@ -8,9 +8,14 @@ public partial class App : Application
 
     public App()
     {
-        if (Environment.GetCommandLineArgs().Skip(1).Contains("--restore-system-proxy"))
+        var args = Environment.GetCommandLineArgs();
+        if (args.ElementAtOrDefault(1) == SubscriptionLink.Flag &&
+            (args.Length != 3 || !args[2].StartsWith("murge://", StringComparison.OrdinalIgnoreCase)))
+            Environment.Exit(2);
+        if (args.ElementAtOrDefault(1) == "--restore-system-proxy")
             Environment.Exit(Core.Installer());
-        if (!Smoke.Enabled && !SingleInstance.Start()) Environment.Exit(0);
+        string? link = args.ElementAtOrDefault(1) == SubscriptionLink.Flag ? args[2] : null;
+        if (!Smoke.Enabled && !SingleInstance.Start(link)) Environment.Exit(0);
         if (Smoke.Enabled)
         {
             Smoke.Record("Loading App.xaml");

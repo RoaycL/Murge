@@ -396,6 +396,8 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.GeneralPage && theme == "light") await CheckShortcutsAsync(suffixName);
+                        if (page is Views.OverviewPage && suffixName.Length == 0) await CheckDiagnosticsAsync(overview);
                         if (page is Views.LocalNodesPage nodes) await CheckNestedEditorsAsync(nodes, suffixName);
                         if (page is Views.DevicesPage or Views.ProcessesPage)
                             await CheckGroupDrawerAsync((Page)page, suffixName);
@@ -843,7 +845,7 @@ public sealed partial class MainWindow
 
     private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)
     {
-        await CheckPolicyDrawerAsync(policy);
+        await CheckPolicyDrawerAsync(policy, suffix);
         var card = Descendants<Button>(policy).Single(b => AutomationProperties.GetName(b) == "Smoke");
         var overlay = Descendants<Border>(card).Single(border => border.Name == "HoverFill");
         var background = card.Background;
@@ -1036,8 +1038,71 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Dismissing the editor must not commit its content.");
     }
 
+    private async Task CheckShortcutsAsync(string suffix)
+    {
+        var open = EditShortcuts();
+        var dialog = ActiveDialog ?? throw new InvalidOperationException("No shortcut dialog.");
+        try
+        {
+            await WaitForViewAsync(() => dialog.Accept is { IsLoaded: true, ActualWidth: > 0 }, "Shortcut editor did not open.");
+            var fields = Descendants<TextBox>(dialog).ToList();
+            if (fields.Count != Shortcuts().Count) throw new InvalidOperationException("Missing shortcut field.");
+            fields[0].Text = "a";
+            fields[1].Text = "A";
+            await dialog.SubmitAsync();
+            if (open.IsCompleted || registered.Count != 0 || actions.Keys.Count != 0)
+                throw new InvalidOperationException("A duplicate shortcut was committed.");
+            dialog.UpdateLayout();
+            CheckButtonRows(dialog, "shortcut editor");
+            await CaptureAsync(Smoke.ScreenshotPath($"shortcuts{suffix}-modal"));
+        }
+        finally { dialog.Hide(); }
+        await open;
+        if (suffix.Length != 0) return;
+        // Real Windows registration, without writing preferences or generating keyboard input.
+        var binding = new Dictionary<string, string> { ["show"] = "9" };
+        RegisterShortcuts(binding, () => { });
+        try
+        {
+            try
+            {
+                RegisterShortcuts(new() { ["show"] = "8" }, () => throw new IOException("Simulated settings write failure"));
+                throw new InvalidOperationException("Shortcut settings write unexpectedly succeeded.");
+            }
+            catch (IOException) { }
+            if (!registered.SequenceEqual(ShortcutMap(binding)))
+                throw new InvalidOperationException("A failed settings write discarded the original shortcut.");
+            RegisterShortcuts(new() { ["show"] = "8" }, () => { });
+        }
+        finally { StopShortcuts(); }
+    }
+
+    private async Task CheckDiagnosticsAsync(Overview overview)
+    {
+        if (Views.NetworkHealth.Port(-1) == Views.NetworkHealth.Port(0) || overview.MixedPort <= 0)
+            throw new InvalidOperationException("The live port must distinguish unavailable, disabled and active.");
+        var open = Views.NetworkHealth.ShowAsync();
+        var dialog = ActiveDialog ?? throw new InvalidOperationException("No network diagnostics dialog.");
+        try
+        {
+            var ready = LF($"运行值 {overview.MixedPort}");
+            for (int i = 0; i < 140 && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)); ++i)
+                await Task.Delay(100);
+            var mixed = Descendants<TextBlock>(dialog).FirstOrDefault(t => t.Text.Contains(ready));
+            if (mixed == null || (!mixed.Text.Contains(L("内核正在监听")) &&
+                !mixed.Text.Contains("PID ")))
+                throw new InvalidOperationException($"Missing running mixed port or Windows listener: {mixed?.Text}");
+            dialog.UpdateLayout();
+            CheckButtonRows(dialog, "network diagnostics");
+            await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics-modal"));
+        }
+        finally { dialog.Hide(); }
+        await open;
+    }
+
     private static void CheckRuleSources()
     {
+        Views.RuleUsage.Check();
         const string domain = "DOMAIN,EXAMPLE.test,DIRECT";
         const string ip = "IP-CIDR6,2001:0DB8::/32,DIRECT,no-resolve";
         var state = JsonSerializer.SerializeToElement(new

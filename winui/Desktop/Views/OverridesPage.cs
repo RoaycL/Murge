@@ -204,14 +204,14 @@ internal sealed partial class OverridesPage : NativePage
         item.Bool("enabled") && (item.Str("scope") == "global" ||
             (item.Str("scope") == "profile" && item.Str("profileId") == profile));
 
-    internal static async Task EditById(FrameworkElement owner, string id, string profile)
+    internal static async Task EditById(FrameworkElement owner, string id, string profile, bool profileOnly = false)
     {
         var snapshot = await Call("overrides:list");
         var item = snapshot.Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
         if (id.Length == 0 || item.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException(L("这项覆写已不存在，请刷新规则列表。"));
         var profiles = (await Call("profiles:list")).Rows().ToArray();
-        if (!AppliesTo(item, profiles, profile))
+        if (!AppliesTo(item, profiles, profile) || (profileOnly && item.Str("scope") != "profile"))
             throw new InvalidOperationException(L("当前配置或覆写范围已变更，请刷新后再选择规则。"));
         if (owner.IsLoaded) await EditDocument(owner, item, profiles, profile);
     }
@@ -274,21 +274,89 @@ internal sealed partial class OverridesPage : NativePage
         await LoadAsync(default);
     }
 
+    private static string StepChange(JsonElement field)
+    {
+        string key = field.Str("key");
+        string Display(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.True => L("已启用"),
+            JsonValueKind.False => L("已停用"),
+            JsonValueKind.String => value.GetString()!,
+            JsonValueKind.Number when key == "rules" => LF($"{value} 条规则"),
+            JsonValueKind.Number => value.ToString(),
+            _ => "—"
+        };
+        string before = Display(field.Get("before")), after = Display(field.Get("after"));
+        return field.Str("action") switch
+        {
+            "add" => after == "—" ? L("新增") : LF($"新增 {after}"),
+            "remove" => before == "—" ? L("已删除") : LF($"已删除 {before}"),
+            _ when before == after => before == "—" ? L("内容已变更") : LF($"{after}（内容已变更）"),
+            _ => $"{before} → {after}"
+        };
+    }
+
+    private static StackPanel PreviewSteps(JsonElement steps)
+    {
+        var list = Stack();
+        int index = 0;
+        foreach (var step in steps.Rows())
+        {
+            string scope = step.Str("scope") == "profile" ? L("当前配置") : L("全局");
+            string kind = step.Str("kind") == "js" ? "JS" : "YAML";
+            var title = Dashboard.Heading($"{++index}. {step.Str("name")}");
+            title.TextWrapping = TextWrapping.Wrap;
+            var item = Stack(Dashboard.Line(title, Label($"{scope} · {kind}", true)));
+            item.Spacing = 5;
+            foreach (var field in step.Get("fields").Rows())
+            {
+                var key = field.Str("key") switch
+                {
+                    "external-controller" => L("控制器端口"), var other => other
+                };
+                item.Children.Add(Dashboard.Line(Label(key, true), Label(StepChange(field)), 360));
+            }
+            if (step.Int("otherChanges") is > 0 and var count)
+                item.Children.Add(Label(LF($"另有 {count} 个字段变更，详情见脱敏文档。"), true));
+            if (step.Bool("skipped"))
+                item.Children.Add(Label(kind == "JS" ? L("脚本执行失败，已跳过") : L("解析失败，已跳过")));
+            else if (item.Children.Count == 1) item.Children.Add(Label(L("无字段变更"), true));
+            list.Children.Add(new Border
+            {
+                Child = item, Padding = new Thickness(0, 4, 0, 12),
+                BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush")
+            });
+        }
+        if (index == 0) list.Children.Add(Label(L("没有可预演的覆写。"), true));
+        return list;
+    }
+
     private async Task Preview()
     {
         var result = await Call("overrides:preview");
         string warnings = string.Join("\n", Strings(result.Get("warnings")));
         if (result.Bool("unavailable")) { await Notice(L("无法预演"), warnings); return; }
-        var mode = Choice(L("查看文档"), new[] { L("应用覆写后"), L("应用覆写前") });
-        var content = Field("YAML", result.Str("appliedText"), 13);
+        if (XamlRoot == null) return;
+
+        var mode = Choice(L("查看文档"), [L("逐步对比"), L("应用覆写后"), L("应用覆写前")]);
+        var steps = PreviewSteps(result.Get("steps"));
+        var content = Field("YAML", "", 13);
         content.IsReadOnly = true;
-        mode.SelectionChanged += (_, _) => content.Text = result.Str(mode.SelectedIndex == 0 ? "appliedText" : "baseText");
-        if (XamlRoot != null)
+        var view = new Border { Child = steps };
+        var scroll = ScrollContent(view);
+        mode.SelectionChanged += (_, _) =>
         {
-            var panel = Stack(mode);
-            if (warnings.Length > 0) panel.Children.Add(Label(warnings));
-            panel.Children.Add(content);
-            await Dialog(L("覆写预演（已脱敏）"), ScrollContent(panel)).ShowAsync();
-        }
+            if (mode.SelectedIndex == 0) view.Child = steps;
+            else
+            {
+                content.Text = result.Str(mode.SelectedIndex == 1 ? "appliedText" : "baseText");
+                view.Child = content;
+            }
+            scroll.ChangeView(null, 0, null, true);
+        };
+        var panel = Stack(mode);
+        if (warnings.Length > 0) panel.Children.Add(Label(warnings));
+        panel.Children.Add(scroll);
+        await Dialog(L("覆写预演（已脱敏）"), panel).ShowAsync();
     }
 }

@@ -9,9 +9,9 @@ public sealed partial class MainWindow
     private async Task CheckTrafficHistoryAsync(Views.ActivityPage page, string suffix)
     {
         // Hold the original 24h response until a newer range has been painted.
-        var original = new TaskCompletionSource<(JsonElement, JsonElement)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = new List<string>();
-        Task<(JsonElement, JsonElement)> Read(string range)
+        Task<JsonElement> Read(string range)
         {
             calls.Add(range);
             if (range == "24h") return original.Task;
@@ -20,18 +20,24 @@ public sealed partial class MainWindow
             var buckets = Enumerable.Range(0, size).Select(i => new
             {
                 bucketStart = 1_735_689_600_000L + 86_400_000L * i,
-                up = i == 0 ? 1024 : 0, down = i == 1 ? 8192 : 0, count = i == 2 ? 17 : 0
+                up = i == 0 ? 1024 : 0, down = i == 1 ? 8192 : 0, count = i == 2 ? 17 : 0,
+                profiles = i == 1 ? new Dictionary<string, int> { ["work"] = 4096 } : [],
+                apps = new
+                {
+                    observedBytes = i == 1 ? 8192 : 0,
+                    entries = i == 1 ? new[] { new { name = "player.exe", up = 0, down = 8192, total = 8192 } } : []
+                }
             });
-            var snapshot = JsonSerializer.SerializeToElement(new
+            return Task.FromResult(JsonSerializer.SerializeToElement(new
             {
-                buckets, totals = new { up = 1024, down = 8192, total = 9216, count = 17 }
-            });
-            var processes = JsonSerializer.SerializeToElement(new
-            {
-                observedBytes = 9216,
-                entries = new[] { new { name = "browser.exe", up = 1024, down = 8192, total = 9216 } }
-            });
-            return Task.FromResult((snapshot, processes));
+                buckets, totals = new { up = 1024, down = 8192, total = 9216, count = 17 },
+                profiles = new { work = 4096 }, profileNames = new { work = "Work" },
+                apps = new
+                {
+                    observedBytes = 9216,
+                    entries = new[] { new { name = "browser.exe", up = 1024, down = 8192, total = 9216 } }
+                }
+            }));
         }
 
         var drawer = page.ReportDrawer;
@@ -56,8 +62,17 @@ public sealed partial class MainWindow
             if (!calls.SequenceEqual(new[] { "24h", "7d" }) || FirstRank() != "8 KB" || Chart()?.Children.Count != 7)
                 throw new InvalidOperationException("A late response replaced the selected history period or its ranking.");
             await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-drawer"));
+            InvokeSmokeButton(ButtonById("HistorySlot1"));
+            await WaitForViewAsync(() => Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe") &&
+                Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "Work") &&
+                Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == L("未归因")),
+                "Period drill-down did not show its own applications and mixed profile attribution.");
+            await CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-history-slot-drawer"));
+            InvokeSmokeButton(ButtonById("HistoryReturn"));
+            await WaitForViewAsync(() => !Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "player.exe"),
+                "The period drill-down did not return to the full view.");
             InvokeSmokeButton(ButtonById("HistoryMetric3"));
-            await WaitForViewAsync(() => FirstRank() == LF($"{17:N0} 个") && Chart()?.Children[2] is Border { Height: 88 },
+            await WaitForViewAsync(() => FirstRank() == LF($"{17:N0} 个") && Chart()?.Children[2] is Button { Content: Border { Height: 88 } },
                 "Selecting connections did not update the chart and ranking together.");
             if (calls.Count != 2 || !drawer.IsPaneOpen)
                 throw new InvalidOperationException("Changing a metric reloaded the source or dismissed history.");

@@ -147,6 +147,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid>
                         <TextBox x:Name="Filter" Padding="34,5,10,6" VerticalAlignment="Center"
@@ -154,8 +155,12 @@
                         <BitmapIcon UriSource="ms-appx:///Assets/Icons/Search.png" Width="15" Height="15" HorizontalAlignment="Left" Margin="12,0,0,0"
                                   IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
-                    <ComboBox x:Name="Order" Grid.Column="1" Width="132" FontSize="{ThemeResource DetailFontSize}" AutomationProperties.Name="{lang:Local Text='连接排序'}" />
-                    <Button x:Name="BulkClose" Grid.Column="2" Click="BulkClicked" IsEnabled="False" MinWidth="118" MinHeight="32"
+                    <Button Grid.Column="1" Click="FilterClicked" Width="32" Padding="0" Style="{StaticResource SubtleButtonStyle}"
+                            AutomationProperties.Name="{lang:Local Text='筛选连接'}" ToolTipService.ToolTip="{lang:Local Text='筛选连接'}">
+                        <BitmapIcon UriSource="ms-appx:///Assets/Icons/SlidersHorizontal.png" Width="16" Height="16" />
+                    </Button>
+                    <ComboBox x:Name="Order" Grid.Column="2" Width="132" FontSize="{ThemeResource DetailFontSize}" AutomationProperties.Name="{lang:Local Text='连接排序'}" />
+                    <Button x:Name="BulkClose" Grid.Column="3" Click="BulkClicked" IsEnabled="False" MinWidth="118" MinHeight="32"
                             Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}"
                             Foreground="{ThemeResource SystemFillColorCriticalBrush}">
                         <StackPanel Orientation="Horizontal" Spacing="6">

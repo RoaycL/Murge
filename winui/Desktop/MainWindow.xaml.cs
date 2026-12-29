@@ -74,6 +74,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Closed += (_, _) =>
         {
             _closed = true;
+            StopShortcuts();
             Activity.Reset();
             trayPopup?.DisposeWindow();
             _timer.Stop();
@@ -194,6 +195,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             else if (!AppWindow.IsVisible) Activate();
             SyncPresentation();
             Navigate(_items.ContainsKey("activity") ? "activity" : _items.Keys.First());
+            StartActions();
         }
         catch (Exception error)
         {
@@ -283,9 +285,17 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             OnTrayError(new InvalidOperationException(message["tray-error:".Length..]));
             return;
         }
+        if (message is "cleanup-warning:node" or "cleanup-warning:profile")
+        {
+            if (!IsPresenting) Reveal();
+            Report(new InvalidOperationException(L("未能确认旧连接已全部关闭。可在连接页核对，详情见应用日志。")),
+                message == "cleanup-warning:node" ? L("节点已切换，连接清理未完成") : L("配置已切换，连接清理未完成"));
+            return;
+        }
         if (message is "tray-mode-changed" or "network-changed" or "route-changed")
         {
             Activity.Reset();
+            if (message == "network-changed") ScheduleScene();
             if ((message == "tray-mode-changed" || _page is ActivityPage) &&
                 IsPresenting && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
                 _ = RefreshAsync();
@@ -333,6 +343,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             }
         }
         PresentationChanged?.Invoke();
+        if (visible && pendingScene) ScheduleScene();
         if (_presenting && _refreshOnReturn && _request == null) _ = RefreshAsync();
     }
 
@@ -380,7 +391,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         finally { _discardPrompt = null; }
     }
 
-    internal async void Navigate(string route)
+    internal async void Navigate(string route, string? filter = null)
     {
         var id = route.TrimStart('/').Split('?', '#')[0];
         if (id == "config") id = "profiles";
@@ -392,7 +403,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         if (!_items.ContainsKey(id) && _current != null) _history.Push(_current);
         else _history.Clear();
-        await NavigateAsync(id);
+        await NavigateAsync(id, filter);
     }
 
     private async void BackClicked(object sender, RoutedEventArgs args)
@@ -454,7 +465,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         return (IRefreshPage)page;
     }
 
-    private async Task NavigateAsync(string id)
+    private async Task NavigateAsync(string id, string? filter = null)
     {
         _timer.Stop();
         _request?.Cancel();
@@ -464,6 +475,12 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         try
         {
             _page = ShowPage(id);
+            ResumePendingScene();
+            if (filter != null)
+            {
+                if (_page is RulesPage rules) rules.SetFilter(filter);
+                if (_page is ConnectionsPage connections) connections.SetFilter(filter);
+            }
             await RefreshAsync();
         }
         catch (Exception error) { Report(error); }

@@ -1012,11 +1012,13 @@ fn initialize(app: &desktop::AppHandle) {
     let recovery_app = app.clone();
     let kernel_services = app.state::<std::sync::Arc<crate::kernel::KernelServices>>();
     let accounting = app.state::<std::sync::Arc<usage::UsageHistoryService>>();
+    let accounting_profiles = app.state::<std::sync::Arc<profile_service::ProfilesService>>();
     kernel_services
         .status_listeners()
         .subscribe(std::sync::Arc::new(move |value| {
             accounting.kernel_status(value);
             if value["phase"].as_str() == Some("running") {
+                accounting.set_profile(accounting_profiles.active_id().ok().flatten().as_deref());
                 startup_timeline::mark("kernel-ready");
                 // The push streams follow the controller the core runs on
                 // now: the port/secret are read per start, not per launch.

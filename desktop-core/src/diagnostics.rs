@@ -199,37 +199,11 @@ fn normalize_host(raw: &Value, ports: &Value) -> Value {
         .as_u64()
         .filter(|p| (1..=65535).contains(p))
         .map_or(Value::Null, |n| json!(n));
-    if let Some(items) = host["ports"].as_array_mut() {
-        for port in items {
-            if let Some(source) = raw["ports"].as_array().and_then(|rows| {
-                rows.iter()
-                    .find(|r| r["label"] == port["label"] && r["port"] == port["port"])
-            }) {
-                port["ownerPids"] = Value::Array(
-                    source["ownerPids"]
-                        .as_array()
-                        .map(|ids| {
-                            ids.iter()
-                                .filter_map(|id| {
-                                    id.as_u64()
-                                        .filter(|n| *n <= u32::MAX as u64)
-                                        .map(|n| json!(n))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                );
-                port["ownedByKernel"] = source["ownedByKernel"]
-                    .as_bool()
-                    .map_or(Value::Null, |b| json!(b));
-            }
-        }
-    }
     host
 }
 
 #[cfg(windows)]
-async fn host(device: &str, ports: &Value, pid: &Value) -> Value {
+async fn host(device: &str, ports: &Value) -> Value {
     use tokio::io::AsyncReadExt;
     // All executable/script text is fixed. Untrusted device/brand strings are
     // environment values, never executable PowerShell interpolation.
@@ -239,9 +213,7 @@ try {$task=Get-ScheduledTask -TaskName $env:MURGE_DIAG_TASK -ErrorAction Stop;$t
 $service='missing';try{$service=(Get-Service -Name $env:MURGE_DIAG_SERVICE -ErrorAction Stop).Status.ToString().ToLowerInvariant()}catch{$service=if($_.FullyQualifiedErrorId -like '*NoServiceFoundForGivenName*'){'missing'}else{'unavailable'}}
 $adapter=$null;try{if($env:MURGE_DIAG_DEVICE){$null=Get-NetAdapter -Name $env:MURGE_DIAG_DEVICE -ErrorAction Stop;$adapter=$true}}catch{$adapter=if($_.FullyQualifiedErrorId -like '*NoMatching*' -or $_.FullyQualifiedErrorId -like '*NotFound*'){$false}else{$null}}
 $registry=@{enabled=$null;target='unavailable';port=$null};try{$p=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop;$enabled=$p.ProxyEnable -eq 1;$target='none';$port=$null;if($enabled){$target='external';if($p.ProxyServer -match '^(?:http=|https=)?127\.0\.0\.1:(\d{1,5})$'){$port=[int]$Matches[1];if($port -gt 0 -and $port -le 65535){$target='loopback'}else{$port=$null}}};$registry=@{enabled=$enabled;target=$target;port=$port}}catch{}
-$ports=@($env:MURGE_DIAG_PORTS|ConvertFrom-Json);$owners=$null;try{$owners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop)}catch{}
-$result=@();foreach($item in $ports){$pids=@();if($null -ne $owners){$pids=@($owners|Where-Object {$_.LocalPort -eq $item.port}|Select-Object -ExpandProperty OwningProcess -Unique)};$owned=$null;if($null -ne $owners -and $env:MURGE_DIAG_PID){$owned=$pids -contains [int]$env:MURGE_DIAG_PID};$result+=@{label=$item.label;port=$item.port;ownerPids=$pids;ownedByKernel=$owned}}
-@{startupTask=@{state=$taskState;lastRunAt=$lastRun;lastResult=$lastResult};coreService=$service;tunAdapterPresent=$adapter;systemProxyRegistry=$registry;ports=$result}|ConvertTo-Json -Depth 6 -Compress
+@{startupTask=@{state=$taskState;lastRunAt=$lastRun;lastResult=$lastResult};coreService=$service;tunAdapterPresent=$adapter;systemProxyRegistry=$registry}|ConvertTo-Json -Depth 6 -Compress
 "#;
     let Ok(brand) = crate::brand::load_brand() else {
         return unavailable_host(ports);
@@ -253,11 +225,6 @@ $result=@();foreach($item in $ports){$pids=@();if($null -ne $owners){$pids=@($ow
             .env("MURGE_DIAG_TASK", brand.app_id)
             .env("MURGE_DIAG_SERVICE", service)
             .env("MURGE_DIAG_DEVICE", device)
-            .env("MURGE_DIAG_PORTS", ports.to_string())
-            .env(
-                "MURGE_DIAG_PID",
-                pid.as_u64().map(|p| p.to_string()).unwrap_or_default(),
-            )
             .creation_flags(0x08000000)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -286,8 +253,155 @@ $result=@();foreach($item in $ports){$pids=@();if($null -ne $owners){$pids=@($ow
 }
 
 #[cfg(not(windows))]
-async fn host(_: &str, ports: &Value, _: &Value) -> Value {
+async fn host(_: &str, ports: &Value) -> Value {
     unavailable_host(ports)
+}
+
+/// Only selectors with a single reported target have a meaningful current path.
+/// Never infer a route from the first child, the group's name or a latency sample.
+pub(crate) fn global_route(proxies: &Value) -> Value {
+    let mut path = Vec::new();
+    let mut name = "GLOBAL";
+    let mut outcome = "unknown";
+    while path.len() < 32 && !path.contains(&name) {
+        path.push(name);
+        let proxy = &proxies[name];
+        let Some(kind) = proxy["type"].as_str() else {
+            break;
+        };
+        match kind.to_ascii_lowercase().as_str() {
+            "selector" | "urltest" | "fallback" | "smart" => {
+                let Some(next) = proxy["now"].as_str().filter(|s| !s.is_empty()) else {
+                    break;
+                };
+                name = next;
+            }
+            "loadbalance" | "relay" | "pass" | "" => break,
+            _ if proxy["all"].is_array() || name == "GLOBAL" => break,
+            kind => {
+                outcome = match kind {
+                    "direct" => "direct",
+                    "reject" | "rejectdrop" => "reject",
+                    _ => "node",
+                };
+                break;
+            }
+        }
+    }
+    json!({"path":path,"outcome":outcome})
+}
+
+/// Read the native TCP listener tables independently of PowerShell, which
+/// can time out or fail to load the NetTCPIP provider. Export only port
+/// numbers already requested by diagnostics and their owning PIDs.
+#[cfg(windows)]
+fn with_listeners(mut ports: Value, kernel_pid: Option<u64>) -> Value {
+    use std::mem::{offset_of, size_of};
+    use windows::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+            TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6},
+    };
+
+    fn table(family: u16) -> Option<Vec<u32>> {
+        let mut size = 16 * 1024u32;
+        for _ in 0..4 {
+            // Both MIB tables are a DWORD count followed by DWORD-aligned rows.
+            let mut data = vec![0u32; (size as usize).div_ceil(4)];
+            // SAFETY: the aligned, initialized buffer holds at least size bytes.
+            // The API only writes into it during this call.
+            let rc = unsafe {
+                GetExtendedTcpTable(
+                    Some(data.as_mut_ptr().cast()),
+                    &mut size,
+                    false,
+                    u32::from(family),
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if rc == NO_ERROR.0 {
+                return Some(data);
+            }
+            if rc != ERROR_INSUFFICIENT_BUFFER.0 || size > 16 * 1024 * 1024 {
+                break;
+            }
+        }
+        None
+    }
+
+    let mut owners = std::collections::BTreeMap::<u16, std::collections::BTreeSet<u32>>::new();
+    let mut complete = true;
+    for (family, stride, port, pid) in [
+        (
+            AF_INET,
+            size_of::<MIB_TCPROW_OWNER_PID>(),
+            offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort),
+            offset_of!(MIB_TCPROW_OWNER_PID, dwOwningPid),
+        ),
+        (
+            AF_INET6,
+            size_of::<MIB_TCP6ROW_OWNER_PID>(),
+            offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort),
+            offset_of!(MIB_TCP6ROW_OWNER_PID, dwOwningPid),
+        ),
+    ] {
+        let Some(data) = table(family.0) else {
+            complete = false;
+            continue;
+        };
+        let count = data[0] as usize;
+        let rows = data[1..].chunks_exact(stride / 4);
+        if count > rows.len() {
+            complete = false;
+            continue;
+        }
+        for row in rows.take(count) {
+            let number = u16::from_be(row[port / 4] as u16);
+            owners.entry(number).or_default().insert(row[pid / 4]);
+        }
+    }
+    if let Some(items) = ports.as_array_mut() {
+        for item in items {
+            let number = item["port"].as_u64().unwrap_or_default() as u16;
+            let ids = owners.get(&number);
+            if let Some(ids) = ids {
+                item["ownerPids"] = json!(ids);
+            }
+            if let Some(pid) = kernel_pid {
+                let owned = ids.is_some_and(|ids| ids.contains(&(pid as u32)));
+                if owned || complete {
+                    item["ownedByKernel"] = json!(owned);
+                }
+            }
+        }
+    }
+    ports
+}
+
+fn diagnostic_ports(core: &Value, live: &Value) -> Value {
+    let mut ports = vec![];
+    for (label, key, upstream) in [
+        ("mixed", "mixedPort", "mixed-port"),
+        ("http", "httpPort", "port"),
+        ("socks", "socksPort", "socks-port"),
+        ("controller", "controllerPort", "external-controller"),
+    ] {
+        let saved = core[key].as_u64();
+        let running = live[upstream].as_u64();
+        for port in [saved, running.filter(|p| Some(*p) != saved)]
+            .into_iter()
+            .flatten()
+        {
+            if (1..=65535).contains(&port) {
+                ports.push(json!({"label":label,"port":port,"ownerPids":[],"ownedByKernel":null}));
+            }
+        }
+    }
+    Value::Array(ports)
 }
 
 pub async fn collect(
@@ -304,30 +418,38 @@ pub async fn collect(
     let settings = settings.get();
     let core = crate::enhancements::coerce_core_settings(&models.core.get());
     let config = crate::enhancements::coerce_tun_config(&models.tun_config.get());
-    let ports = Value::Array(
-        [
-            ("mixed", "mixedPort"),
-            ("http", "httpPort"),
-            ("socks", "socksPort"),
-            ("controller", "controllerPort"),
-        ]
-        .iter()
-        .filter_map(|(label, key)| {
-            let port = core[*key].as_u64()?;
-            if !(1..=65535).contains(&port) {
-                return None;
+    let live = if kernel["phase"] == "running" {
+        match crate::mihomo::MihomoClient::new(
+            core["controllerPort"].as_i64().unwrap_or(9090),
+            core["controllerSecret"].as_str().unwrap_or_default(),
+        ) {
+            Ok(client) => {
+                tokio::time::timeout(std::time::Duration::from_secs(2), client.get_config())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
             }
-            Some(json!({"label":label,"port":port,"ownerPids":[],"ownedByKernel":null}))
-        })
-        .collect(),
-    );
+            Err(_) => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let ports = diagnostic_ports(&core, &live);
+    #[cfg(windows)]
+    let ports = with_listeners(ports, kernel["pid"].as_u64());
     let host = host(
-        config["device"].as_str().unwrap_or_default(),
+        live["tun"]["device"]
+            .as_str()
+            .or_else(|| config["device"].as_str())
+            .unwrap_or_default(),
         &ports,
-        &kernel["pid"],
     )
     .await;
     let mut warnings = Vec::new();
+    if kernel["phase"] == "running" && !live.is_object() {
+        warnings.push("controller-readback-unavailable");
+    }
     if host["coreService"] == "unavailable"
         || host["startupTask"]["state"] == "unavailable"
         || host["systemProxyRegistry"]["target"] == "unavailable"
@@ -347,6 +469,14 @@ pub async fn collect(
         "arch":if cfg!(target_arch="x86_64"){"x64"}else if cfg!(target_arch="aarch64"){"arm64"}else{std::env::consts::ARCH}},
         "startup":crate::startup_timeline::snapshot(),
         "runtime":{"kernel":{"phase":kernel["phase"],"pid":kernel["pid"]},
+        "mode":live["mode"].as_str().filter(|m| matches!(*m, "global"|"rule"|"direct")),
+        "findProcessMode":live["find-process-mode"].as_str().filter(|m| crate::enhancements::FIND_PROCESS_MODES.contains(m)),
+        "saved":{"enabled":core["enabled"].as_bool(),"mixedPort":core["mixedPort"].as_u64(),
+            "httpPort":core["httpPort"].as_u64(),"socksPort":core["socksPort"].as_u64(),
+            "controllerPort":core["controllerPort"].as_u64()},
+        "ports":{"mixed":live["mixed-port"].as_u64(),"http":live["port"].as_u64(),
+            "socks":live["socks-port"].as_u64(),
+            "controller":if live.is_object() { core["controllerPort"].as_u64() } else { None }},
         "systemProxy":{"desired":settings.system_proxy_desired,"phase":proxy["phase"],"port":proxy["port"]},
         "tun":{"desired":settings.tun_desired,"phase":tun["phase"]}},"host":host,
         "recentErrors":errors,"collectionWarnings":warnings,"logWriteFailure":failure,
@@ -356,6 +486,55 @@ pub async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_each_listener_even_when_the_saved_port_differs() {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let saved = first.local_addr().unwrap().port();
+        let running = second.local_addr().unwrap().port();
+        let ports = diagnostic_ports(&json!({"mixedPort":saved}), &json!({"mixed-port":running}));
+        let pid = json!(std::process::id());
+        let ports = with_listeners(ports, pid.as_u64());
+        // Optional PowerShell fields can be unavailable without losing
+        // listener ownership obtained from the native table.
+        let report = normalize_host(&Value::Null, &ports);
+        for (index, port) in [saved, running].iter().enumerate() {
+            let row = &report["ports"][index];
+            assert_eq!(row["port"], *port);
+            assert_eq!(row["ownedByKernel"], true, "{row}");
+            assert!(row["ownerPids"].as_array().unwrap().contains(&pid));
+        }
+    }
+
+    #[test]
+    fn inspection_tracks_both_ports_and_never_exposes_controller_address() {
+        let rows = diagnostic_ports(
+            &json!({"mixedPort":7890,"controllerPort":9090}),
+            &json!({"mixed-port":7900,"port":0,"socks-port":65536,"external-controller":"private:123"}),
+        );
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["port"], 7900);
+        assert!(!rows.to_string().contains("private"));
+    }
+
+    #[test]
+    fn exit_follows_nested_groups_but_never_guesses_dynamic_or_cyclic_routes() {
+        let mut data = json!({"GLOBAL":{"type":"Selector","now":"A"},
+            "A":{"type":"URLTest","now":"leaf"},"leaf":{"type":"Direct"}});
+        assert_eq!(
+            global_route(&data),
+            json!({"path":["GLOBAL","A","leaf"],"outcome":"direct"})
+        );
+        data["A"]["type"] = json!("LoadBalance");
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+        data["A"] = json!({"type":"Selector","now":"GLOBAL"});
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+        data["A"]["now"] = json!("MISSING");
+        assert_eq!(global_route(&data)["outcome"], "unknown");
+    }
+
     #[test]
     fn error_summary_preserves_categories_and_never_exposes_raw_log_data() {
         let root = tempfile::tempdir().unwrap();

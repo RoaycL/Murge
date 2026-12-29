@@ -72,7 +72,22 @@ public sealed partial class RulesPage : Page, IRefreshPage
     private bool _editing;
     private readonly SolidColorBrush _editedTint = new();
     private readonly SolidColorBrush _localTint = new();
-    private readonly string[] Columns = ["ID", L("类型"), L("值"), L("策略"), L("使用计数")];
+    private readonly string[] Columns = ["ID", L("类型"), L("值"), L("策略"), L("命中 · 活动")];
+
+    internal void SetFilter(string value) => Filter.Text = value;
+
+    private async void InspectRule(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: RuleRow row }) return;
+        try
+        {
+            var details = Stack(Label($"#{row.Index}  {row.Type} {row.Payload} → {row.Proxy}"), Label(row.UsageTip),
+                Label(L("按命中条件查看连接。已有连接可能仍使用之前的策略。"), true));
+            if (await Dialog(L("规则命中详情"), ScrollContent(details), L("查看连接")).ShowAsync() && IsLoaded)
+                Ui.Window.Navigate("connections", RuleUsage.Query(row.Type, row.Payload));
+        }
+        catch (Exception error) { if (IsLoaded) Ui.Window.Report(error); }
+    }
 
     public RulesPage()
     {
@@ -281,7 +296,12 @@ public sealed partial class RulesPage : Page, IRefreshPage
         var previous = new Dictionary<(bool, bool, bool), int>();
         foreach (var rule in all)
         {
-            if (query.Length > 0 && !rule.Line.Contains(query, StringComparison.OrdinalIgnoreCase)
+            if (query.StartsWith("rule=", StringComparison.Ordinal))
+            {
+                var (fields, target) = LocalRulesPage.SplitRule(rule.Line);
+                if (fields.Length <= target || !RuleUsage.MatchesQuery(query, fields[0], fields[1])) continue;
+            }
+            else if (query.Length > 0 && !rule.Line.Contains(query, StringComparison.OrdinalIgnoreCase)
                 && !rule.Caption.Contains(query, StringComparison.OrdinalIgnoreCase)
                 && !rule.Line.Split(',', 2)[0].Replace("-", "").Contains(query, StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -428,6 +448,11 @@ public sealed partial class RulesPage : Page, IRefreshPage
             var refresh = Core.IsStandalone && (savedLocally || _sources == null || Environment.TickCount64 >= _nextLocalRead ||
                 rows.Length != _rows.Length || rows.Where((r, i) => !LocalRulesPage.SameRule(r, _rows[i])).Any());
             if (refresh && !savedLocally && !await ReadSources(revision, cancellationToken)) return;
+            ConnectionRow[]? live = null;
+            try { live = await Core.ConnectionsAsync(cancellationToken); }
+            catch (CoreException) when (!cancellationToken.IsCancellationRequested) { /* Keep the rule counters available. */ }
+            if (cancellationToken.IsCancellationRequested || revision != _revision) return;
+            RuleUsage.Attach(rows, live);
             _rows = rows;
             _hits = rows.Length > 0 && rows.All(r => r.Hits is >= 0)
                 ? rows.Sum(r => (decimal)r.Hits.GetValueOrDefault()) : null;
@@ -453,7 +478,8 @@ public sealed partial class RulesPage : Page, IRefreshPage
         var query = Filter.Text.Trim();
         DisplayInline(query);
         bool Match(string? value) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
-        var matches = query.Length == 0 ? _rows : _rows.Where(row =>
+        var matches = query.Length == 0 ? _rows : query.StartsWith("rule=", StringComparison.Ordinal)
+            ? _rows.Where(row => RuleUsage.MatchesQuery(query, row.Type, row.Payload)).ToArray() : _rows.Where(row =>
             Match(row.Type) || Match(row.Payload) || Match(row.Proxy) || _sources?.MatchesSource(row, query) == true).ToArray();
         RuleRow[] Ordered<T>(Func<RuleRow, T> key) =>
             (_descending ? matches.OrderByDescending(key) : matches.OrderBy(key)).ToArray();

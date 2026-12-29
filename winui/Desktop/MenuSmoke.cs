@@ -48,7 +48,7 @@ public sealed partial class MainWindow
         _timer.Stop();
     }
 
-    private static async Task CheckPolicyDrawerAsync(Views.PoliciesPage policy)
+    private async Task CheckPolicyDrawerAsync(Views.PoliciesPage policy, string suffix)
     {
         var drawer = policy.MemberDrawer;
         var test = Descendants<Button>(drawer.Pane).Single(b => b.Name == "MemberTools");
@@ -58,6 +58,7 @@ public sealed partial class MainWindow
             !OutsideDrawer(drawer, drawer.ActualWidth - drawer.OpenPaneLength - 1))
             throw new InvalidOperationException("The test button and its gutters must be outside the group dismissal zone.");
 
+        await policy.CheckMembersAsync(this, () => CaptureAsync(Smoke.ScreenshotPath($"policies{suffix}-members-drawer")));
         var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var probe = policy.SmokeProbeAsync(_ => pending.Task);
         try

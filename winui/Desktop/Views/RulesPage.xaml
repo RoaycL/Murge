@@ -143,14 +143,14 @@
                         <ColumnDefinition Width="3*" MaxWidth="120" />
                         <ColumnDefinition Width="5*" />
                         <ColumnDefinition Width="3*" MaxWidth="150" />
-                        <ColumnDefinition Width="82" />
+                        <ColumnDefinition Width="106" />
                         <ColumnDefinition Width="96" />
                     </Grid.ColumnDefinitions>
                     <Button Style="{StaticResource RuleHeading}" Content="ID" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按内核匹配顺序排列'}" />
                     <Button Grid.Column="1" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='类型'}" Click="SortColumn" />
                     <Button Grid.Column="2" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='值'}" Click="SortColumn" />
                     <Button Grid.Column="3" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='策略'}" Click="SortColumn" />
-                    <Button Grid.Column="4" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='使用计数'}" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按命中次数排序'}" />
+                    <Button Grid.Column="4" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='命中 · 活动'}" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按命中次数排序'}" />
                     <TextBlock Grid.Column="5" Style="{StaticResource RuleCell}" FontWeight="Medium"
                                HorizontalAlignment="Center" Text="{lang:Local Text='来源'}" />
                 </Grid>
@@ -173,7 +173,7 @@
                                     <ColumnDefinition Width="3*" MaxWidth="120" />
                                     <ColumnDefinition Width="5*" />
                                     <ColumnDefinition Width="3*" MaxWidth="150" />
-                                    <ColumnDefinition Width="82" />
+                                    <ColumnDefinition Width="106" />
                                     <ColumnDefinition Width="96" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding Index}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource RuleCell}" ToolTipService.ToolTip="{Binding Index}" />
@@ -181,8 +181,10 @@
                                 <TextBlock Grid.Column="2" Style="{StaticResource RuleCell}" Text="{Binding Payload}"
                                            ToolTipService.ToolTip="{Binding Payload}" IsTextSelectionEnabled="True" />
                                 <TextBlock Grid.Column="3" Style="{StaticResource RuleCell}" Text="{Binding Proxy}" ToolTipService.ToolTip="{Binding Proxy}" />
-                                <TextBlock Grid.Column="4" Style="{StaticResource RuleCell}" Text="{Binding Hits, TargetNullValue=—}" TextTrimming="CharacterEllipsis"
-                                           ToolTipService.ToolTip="{Binding Hits}" />
+                                <Button Grid.Column="4" Style="{StaticResource RuleHeading}" Click="InspectRule"
+                                        ToolTipService.ToolTip="{Binding UsageTip}" AutomationProperties.Name="{Binding UsageTip}">
+                                    <TextBlock Text="{Binding Usage}" FontSize="{ThemeResource CaptionFontSize}" TextTrimming="CharacterEllipsis" />
+                                </Button>
                                 <Button x:Name="RowAction" Grid.Column="5" FontSize="{ThemeResource CaptionFontSize}" MinHeight="20" MinWidth="0" Padding="5,0" CornerRadius="5"
                                         Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Center"
                                         GotFocus="ActionFocus" LostFocus="ActionFocus"

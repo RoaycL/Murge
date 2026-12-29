@@ -284,21 +284,41 @@ internal sealed partial class LocalRulesPage : NativePage
         return skipped ? L("规则已保存。当前配置缺少所选策略，内核已跳过这条规则。") : "";
     }
 
-    private static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
+    internal static string TypeKey(string type) => type.Replace("-", "").Replace("_", "").ToUpperInvariant() switch
     {
         "IPCIDR6" => "IPCIDR", "SRCIPCIDR6" => "SRCIPCIDR", "FINAL" => "MATCH",
         "SUBRULE" => "SUBRULES", var key => key
     };
 
-    internal static async Task<string> CheckRuntime(string line, JsonElement saved)
+    internal static async Task<(string Id, string Warning)> SaveProfileRule(string profile, string line)
     {
-        // The connection drawer always inserts first. Confirm that specific
-        // local row, not an identical line from the subscription or an override.
+        CheckRule(line);
+        var state = await Call("local:get-state");
+        if (profile.Length == 0 || state.Get("profile").Str("id") != profile)
+            throw new InvalidOperationException(L("当前配置已变更，请重新打开规则列表。"));
+        if (state.Get("ruleSources").Rows().Any(r => r.Str("kind") == "override" && r.Str("rule") == line))
+            throw new InvalidOperationException(L("该覆写规则已存在，请检查规则顺序。"));
+        var content = "+rules:\n  - " + JsonSerializer.Serialize(line);
+        var result = await Call("overrides:create", new
+        {
+            name = LF($"连接分流 · {SplitRule(line).Parts[1]}"), scope = "profile", profileId = profile, kind = "yaml", content
+        });
+        var item = result.Get("items").Rows().LastOrDefault();
+        if (item.Str("id").Length == 0 || !item.Bool("enabled") || item.Str("scope") != "profile"
+            || item.Str("profileId") != profile || item.Str("content") != content)
+            throw new InvalidOperationException(L("未确认覆写保存结果，请先检查覆写列表。"));
+        return (item.Str("id"), result.Str("reloadError"));
+    }
+
+    internal static async Task<string> CheckRuntime(string line, JsonElement saved, string? overrideId,
+        Action<RuleRow> loaded)
+    {
+        // Confirm the source ID, not an identical line from another source.
         var rules = await Core.RulesAsync(default);
-        var id = saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
+        var id = overrideId ?? saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
         var match = new RuntimeSources(saved, rules).Inline.FirstOrDefault(r =>
-            !r.IsOverride && r.Source.Str("id") == id && r.Line == line);
-        if (match?.Position is not int index) return L("尚未在内核中确认这条本地规则。请重载配置后核对。");
+            r.IsOverride == (overrideId != null) && r.Source.Str("id") == id && r.Line == line);
+        if (match?.Position is not int index) return L("尚未在内核中确认这条规则。请重载配置后核对。");
         var config = await Call("mihomo:get-config");
         var position = LF($"内核已加载，顺序为第 {index} 条。");
         if (!config.Str("mode").Equals("rule", StringComparison.OrdinalIgnoreCase))
@@ -312,8 +332,14 @@ internal sealed partial class LocalRulesPage : NativePage
                 !r.Disabled && TypeKey(r.Type) == "DOMAINKEYWORD" && r.Payload.Length != 0 &&
                 rules[index - 1].Payload.Contains(r.Payload, StringComparison.OrdinalIgnoreCase)) ?? earlier;
         }
-        return earlier == null ? position :
-            position + "\n" + LF($"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。");
+        if (earlier != null)
+            return position + "\n" + LF($"第 {earlier.Index} 条 {earlier.Type} {earlier.Payload} → {earlier.Proxy} 在它之前匹配。");
+        var confirmed = rules[index - 1];
+        var query = RuleUsage.Query(confirmed.Type, confirmed.Payload);
+        if (rules.Any(r => r.Index != index && RuleUsage.MatchesQuery(query, r.Type, r.Payload)))
+            return position + "\n" + L("有多条同条件规则，无法确认新连接命中了哪一条。");
+        loaded(confirmed);
+        return position;
     }
 
     internal enum Origin { Managed, Local, Tailnet, Edited, Override, Subscription, Fixed, Unconfirmed }

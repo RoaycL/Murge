@@ -5,6 +5,7 @@ use crate::{
     error::{code, IpcError},
     lifecycle,
     mihomo::{self, MihomoClient},
+    profile_service::ProfilesService,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -29,6 +30,7 @@ enum Request {
     Connections {},
     ConnectionSnapshot {},
     Policies {},
+    PolicySnapshot {},
     Rules {},
     Close {
         id: String,
@@ -36,11 +38,20 @@ enum Request {
     Select {
         group: String,
         member: String,
+        profile: Option<PolicyContext>,
     },
     Pin {
         group: String,
         member: String,
+        profile: Option<PolicyContext>,
     },
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyContext {
+    id: String,
+    revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +136,7 @@ fn connection_row(connection: &Value) -> Result<Value, IpcError> {
         "id": id, "host": if host.is_empty() { ip } else { host }, "address": address,
         "process": text(meta, "process"), "processPath": text(meta, "processPath"), "network": text(meta, "network"),
         "rule": format!("{} {}",text(connection, "rule"),text(connection, "rulePayload")).trim(),
+        "ruleType": text(connection, "rule"), "rulePayload": text(connection, "rulePayload"),
         "chain": hops.join(" → "), "hops": hops, "start": text(connection,"start"),
         "upload": connection["upload"].as_i64().ok_or_else(invalid_response)?,
         "download": connection["download"].as_i64().ok_or_else(invalid_response)?,
@@ -153,6 +165,53 @@ fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
     Ok(Value::Array(groups))
 }
 
+async fn policy_snapshot(
+    client: &MihomoClient,
+    profiles: Option<&ProfilesService>,
+) -> Result<Value, IpcError> {
+    // A reload writes the pointer before applying the controller configuration.
+    // Wait for that transaction, but never block a switch behind GET /proxies.
+    for _ in 0..2 {
+        let profile = if let Some(service) = profiles {
+            let _gate = lifecycle::runtime_update_guard().await?;
+            PolicyContext {
+                id: service.active_id()?.unwrap_or_default(),
+                revision: service.repository.activation(),
+            }
+        } else {
+            PolicyContext {
+                id: String::new(),
+                revision: 0,
+            }
+        };
+        let response = client.get_proxies().await;
+        if profiles.is_some_and(|p| p.repository.activation() != profile.revision) {
+            continue;
+        }
+        let snapshot = response?;
+        let groups = policy_groups(&snapshot)?;
+        // Share one bounded history per proxy, even for nodes used by many groups.
+        let mut history = serde_json::Map::new();
+        for (name, proxy) in snapshot["proxies"]
+            .as_object()
+            .ok_or_else(invalid_response)?
+        {
+            let Some(samples) = proxy["history"].as_array() else {
+                continue;
+            };
+            let delays: Vec<_> = samples[samples.len().saturating_sub(10)..]
+                .iter()
+                .filter_map(|sample| sample["delay"].as_i64())
+                .collect();
+            if !delays.is_empty() {
+                history.insert(name.clone(), json!(delays));
+            }
+        }
+        return Ok(json!({ "groups": groups, "history": history, "profile": profile }));
+    }
+    Err(IpcError::invalid_argument("当前配置已切换，请刷新后重试。"))
+}
+
 async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError> {
     let port = settings.controller_port;
     let client = MihomoClient::new(port.into(), &settings.controller_secret)?;
@@ -173,7 +232,9 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
             )?;
             Ok(json!({
                 "version": version["version"], "mode": config["mode"].as_str().ok_or_else(invalid_response)?,
-                "mixedPort": config["mixed-port"].as_u64().unwrap_or(0), "controllerPort": port,
+                "httpPort": config["port"].as_i64().unwrap_or(-1),
+                "socksPort": config["socks-port"].as_i64().unwrap_or(-1),
+                "mixedPort": config["mixed-port"].as_i64().unwrap_or(-1), "controllerPort": port,
                 "tun": config["tun"]["enable"].as_bool().unwrap_or(false),
                 "connections": stats["connections"].as_array().ok_or_else(invalid_response)?.len(),
                 "upload": stats["uploadTotal"], "download":stats["downloadTotal"], "memory":stats["memory"]
@@ -208,6 +269,7 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                         json!({
                             "index": index + 1, "type": r["type"], "payload":r["payload"],
                             "proxy":r["proxy"], "hits": r["extra"]["hitCount"],
+                            "lastHit": r["extra"]["hitAt"].as_str(),
                             "disabled": r["extra"]["disabled"].as_bool().unwrap_or(false)
                         })
                     })
@@ -215,7 +277,22 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
             ))
         }
         Request::Policies {} => policy_groups(&client.get_proxies().await?),
-        Request::Select { group, member } | Request::Pin { group, member } => {
+        Request::PolicySnapshot {} => {
+            let profiles = APP
+                .get()
+                .map(|app| app.state::<Arc<ProfilesService>>().as_ref());
+            policy_snapshot(&client, profiles).await
+        }
+        Request::Select {
+            group,
+            member,
+            profile,
+        }
+        | Request::Pin {
+            group,
+            member,
+            profile,
+        } => {
             let (group, member) = mihomo::parse_proxy_selection(&json!(group), &json!(member))?;
             let proxies = client.get_proxies().await?;
             let selected = &proxies["proxies"][&group];
@@ -243,7 +320,7 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                 crate::ipc::dispatch_from_app(
                     app,
                     "mihomo:select-proxy".into(),
-                    json!([group, member]),
+                    json!([group, member, profile]),
                 )
                 .await?;
             } else {

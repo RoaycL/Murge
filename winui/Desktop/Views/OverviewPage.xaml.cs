@@ -48,7 +48,7 @@ public sealed partial class OverviewPage : Page, IRefreshPage
         {
             if (request != _refresh || cancellationToken.IsCancellationRequested) return;
             UploadValue.Text = DownloadValue.Text = ConnectionsValue.Text = MemoryValue.Text = "—";
-            VersionValue.Text = ModeValue.Text = TunValue.Text = MixedValue.Text = ControllerValue.Text = "—";
+            VersionValue.Text = ModeValue.Text = TunValue.Text = MixedValue.Text = HttpValue.Text = SocksValue.Text = ControllerValue.Text = "—";
             TrafficSplit.Visibility = Visibility.Collapsed;
             return;
         }
@@ -75,7 +75,9 @@ public sealed partial class OverviewPage : Page, IRefreshPage
             _ => data.Mode
         };
         TunValue.Text = data.Tun ? L("已启用") : L("未启用");
-        MixedValue.Text = data.MixedPort > 0 ? data.MixedPort.ToString() : L("未启用");
+        MixedValue.Text = NetworkHealth.Port(data.MixedPort);
+        HttpValue.Text = NetworkHealth.Port(data.HttpPort);
+        SocksValue.Text = NetworkHealth.Port(data.SocksPort);
         ControllerValue.Text = data.ControllerPort > 0 ? data.ControllerPort.ToString() : "—";
     }
 }
@@ -406,7 +408,7 @@ internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? h
             "/network", () => Execute(tunOn ? "tun:disable" : "tun:enable", null),
             tunSupported && tunPhase is ("conflict" or "restore-failed" or "starting" or "restoring")
                 ? Command(L("还原 TUN"), "tun:disable", true) : null);
-        var commands = Row();
+        var commands = Row(ActionButton(L("网络诊断"), NetworkHealth.ShowAsync));
         if (!running) commands.Children.Add(Command(L("重试启动"), "core-recovery:retry", ready));
         var repair = Command(L("修复服务"), "core-recovery:repair", ready,
             L("系统将请求管理员权限，重新安装核心服务并尝试启动内核。连接可能短暂中断。"));
@@ -517,7 +519,7 @@ internal sealed class RuntimePanel(StackPanel? monitor = null, ContentControl? h
         }
     }
 
-    private static string Phase(string value) => value switch
+    internal static string Phase(string value) => value switch
     {
         "running" => L("运行中"), "stopped" => L("已停止"), "starting" => L("启动中"), "stopping" => L("停止中"),
         "enabling" => L("开启中"), "enabled" or "active" => L("已启用"), "configured" or "disabled" => L("未启用"),

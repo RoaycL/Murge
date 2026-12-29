@@ -157,6 +157,13 @@ internal sealed partial class ProfilesPage : NativePage
         string id = profile.Str("id"), name = profile.Str("name");
         var active = profile.Bool("active");
         var remote = source.Str("type") == "url";
+        var quota = Quota.Read(source);
+        var failure = RefreshFailure(profile);
+        async Task Refresh()
+        {
+            try { await Call("profiles:update-from-source", id); }
+            finally { if (IsLoaded) await LoadAsync(default); }
+        }
         menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         var actions = menu.Items;
         var kind = Kind(profile);
@@ -211,6 +218,7 @@ internal sealed partial class ProfilesPage : NativePage
             Detail(L("更新时间"), updated.Relative);
             ToolTipService.SetToolTip(contents.Children.Last(), details);
             Detail(L("状态"), active ? L("使用中") : L("未启用"));
+            if (remote) SubscriptionDetails(profile, quota, failure, Refresh);
             var share = SettingsLayout.Switch(L("用作机场"), airport, false);
             share.Toggled += async (_, _) =>
             {
@@ -227,17 +235,6 @@ internal sealed partial class ProfilesPage : NativePage
             sharing.Margin = new Thickness(0, 12, 0, 10);
             contents.Children.Add(sharing);
             if (active) contents.Children.Add(Label(L("正在使用的订阅还能用 use: [当前订阅] 引用，切换订阅后自动指向新的那个。"), true));
-            var usage = source.Get("usage");
-            if (usage.ValueKind == JsonValueKind.Object)
-            {
-                var used = usage.Int("download") + usage.Int("upload");
-                var total = usage.Int("total");
-                if (total > 0) contents.Children.Add(new ProgressBar { Maximum = total, Value = Math.Min(used, total) });
-                contents.Children.Add(Label(total > 0 ? LF($"已用 {Format.Bytes(used)} / {Format.Bytes(total)}")
-                    : LF($"已用 {Format.Bytes(used)}，总量未知"), true));
-            }
-            var expires = source.Int("expire");
-            if (expires > 0) contents.Children.Add(Label(LF($"到期时间 {(expires <= 253402300799 ? Time(expires * 1000) : "—")}"), true));
             var use = ActionButton(active ? L("正在使用") : L("使用此配置"), Activate, true);
             use.HorizontalAlignment = HorizontalAlignment.Stretch;
             var edit = remote ? ActionButton(L("查看配置"), ViewProfile) : ActionButton(L("编辑配置"), EditProfile);
@@ -288,6 +285,7 @@ internal sealed partial class ProfilesPage : NativePage
         }));
         if (remote)
         {
+            actions.Add(Option(L("订阅更新"), () => EditRefresh(profile)));
             actions.Add(Option(L("订阅地址"), async () =>
             {
                 var old = await Call("profiles:get-source-url", id);
@@ -309,7 +307,7 @@ internal sealed partial class ProfilesPage : NativePage
         ToolTipService.SetToolTip(more, LF($"{name} 的更多操作"));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         var primary = remote
-            ? Dashboard.Quiet(L("更新订阅"), () => Mutate("profiles:update-from-source", id))
+            ? Dashboard.Quiet(failure.Length == 0 ? L("更新订阅") : L("重试"), Refresh)
             : Dashboard.Quiet(active ? L("重新应用") : L("使用此配置"), Activate);
         var help = (string)primary.Content;
         AutomationProperties.SetName(primary, help);
@@ -346,6 +344,23 @@ internal sealed partial class ProfilesPage : NativePage
         footer.ColumnSpacing = 6;
         var info = Stack(header, footer);
         info.Spacing = 14;
+        if (remote)
+        {
+            var summary = quota.Summary(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                profile.Get("refresh").Bool("remind", true), out var warning);
+            void AddNote(string text, string? brush)
+            {
+                if (text.Length == 0) return;
+                var note = Label(text, true);
+                note.IsHitTestVisible = false;
+                note.FontSize = Ui.Scale(11);
+                if (brush != null) note.Foreground = BrushFor(brush);
+                info.Children.Add(note);
+                details += $"\n{text}";
+            }
+            AddNote(summary, warning ? "SystemFillColorCautionBrush" : null);
+            AddNote(failure, "SystemFillColorCriticalBrush");
+        }
         title.IsHitTestVisible = footer.IsHitTestVisible = false;
         open = Dashboard.Quiet(L("配置详情"), ShowDetails);
         open.Content = null;
@@ -398,6 +413,30 @@ internal sealed partial class ProfilesPage : NativePage
         }, name, url, activate)) await FinishImport(imported, activate.IsChecked == true);
     }
 
+    internal static async Task ConfirmWebImportAsync(SubscriptionLink link)
+    {
+        var name = Field(L("名称（可选）"), link.Name);
+        var origin = Stack(Label(L("订阅来源"), true), Label(link.Origin));
+        origin.Spacing = 4;
+        var note = Label(L("只导入你信任的订阅。确认后才会下载并校验，当前配置保持不变。"), true);
+        if (!await Edit(Ui.Window.Overlays, L("网页订阅导入"), L("导入"), async () =>
+        {
+            if (!SubscriptionLinks.Enabled) throw new InvalidOperationException(L("网页订阅导入未启用。"));
+            try { await Call("profiles:import-from-url", name.Text.Trim(), link.Url, false); }
+            catch (CoreException error)
+            {
+                throw new InvalidOperationException(LF($"导入失败（{error.Code}），请检查订阅来源、名称和网络。"));
+            }
+        }, origin, name, note)) return;
+        var page = MainWindow.Descendants<ProfilesPage>(Ui.Window.Content).FirstOrDefault(p => p.IsLoaded);
+        if (page != null)
+        {
+            page.search.Text = "";
+            await page.LoadAsync(default);
+        }
+        else Ui.Navigate("/profiles");
+    }
+
     // A failed kernel reload restores the active pointer but keeps the new profile.
     // Close the import dialog before activation so a retry cannot duplicate it.
     private async Task FinishImport(JsonElement imported, bool activate)
@@ -433,10 +472,25 @@ internal sealed partial class ProfilesPage : NativePage
     {
         var id = (await Call("profiles:list")).Rows().Single(p => p.Str("name") == "WinUI").Str("id");
         var profile = await Call("profiles:get", id);
+        var quota = Quota.Read(JsonSerializer.SerializeToElement(new { usage = new { upload = 11, download = 80, total = 100 }, expire = 1000 }));
+        if (quota.Remaining != 9 || quota.Summary(999, true, out var warn).Length == 0 || !warn ||
+            new Quota(-1, 80, 100, 0).Remaining != -1 || new Quota(long.MaxValue, 1, 100, 0).Remaining != -1)
+            throw new InvalidOperationException("Incorrect subscription quota or expiry warning.");
+        quota.Summary(1001, false, out warn);
+        if (warn) throw new InvalidOperationException("Subscription reminders should be off.");
+        const string prefix = "murge://install-config?url=";
+        var link = SubscriptionLink.Parse(prefix + "https%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dx%252By%26a%3D1&name=My+Profile");
+        if (link is not { Name: "My Profile", Origin: "https://example.com", Url: "https://example.com/sub?token=x%2By&a=1" } ||
+            SubscriptionLink.Parse(prefix + "https://example.com/&activate=1") != null ||
+            SubscriptionLink.Parse(prefix + "https://example.com/&url=https://other.example/") != null ||
+            SubscriptionLink.Parse(prefix + "https://example.com/&name=%0A--hidden") != null ||
+            SubscriptionLink.Parse(prefix + "file:///invalid") != null ||
+            SubscriptionLink.Parse(prefix + "https://user@example.com") != null)
+            throw new InvalidOperationException("Subscription activation accepted an unsafe link or changed a token.");
         var subscription = JsonSerializer.SerializeToElement(new { id, name = "Fixture", source = new { type = "url" }, active = true });
         ProfileActions(subscription, false, out var menu);
         var commands = menu.Items.OfType<MenuFlyoutItem>().Select(entry => entry.Text).ToHashSet();
-        if (!commands.IsSupersetOf([L("查看配置"), L("另存为本地副本"), L("订阅地址")]) ||
+        if (!commands.IsSupersetOf([L("查看配置"), L("另存为本地副本"), L("订阅地址"), L("订阅更新")]) ||
             commands.Overlaps([L("编辑 YAML"), L("外部编辑"), L("读取工作副本"), L("模式与端口")]))
             throw new InvalidOperationException("A subscription exposes a document write or lacks its read-only actions.");
         var window = Ui.Window;

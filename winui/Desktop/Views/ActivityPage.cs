@@ -10,6 +10,10 @@ internal sealed partial class ActivityPage : NativePage
     private readonly TextBlock network = Label(L("正在检查内核状态…"));
     private readonly Grid live = new() { ColumnSpacing = 15, RowSpacing = 15, Visibility = Visibility.Collapsed };
     private readonly Grid context;
+    private readonly TextBlock globalPath = Label("");
+    private readonly Grid routeLine;
+    private long nextRoute;
+    private int routeRequest;
     private readonly StackPanel offline;
     private readonly TextBlock networkName = Dashboard.Heading("");
     private readonly TextBlock profile = Dashboard.Heading("");
@@ -112,6 +116,9 @@ internal sealed partial class ActivityPage : NativePage
         Body.Spacing = 6;
         Body.Children.Add(offline);
         Body.Children.Add(context);
+        routeLine = Dashboard.Line(globalPath, Link(L("选择策略"), "/policies"), 350);
+        routeLine.Visibility = Visibility.Collapsed;
+        Body.Children.Add(routeLine);
         Body.Children.Add(live);
         BuildDashboard();
         Body.ContextFlyout = ActivityMenu();
@@ -316,7 +323,8 @@ internal sealed partial class ActivityPage : NativePage
         if (Unavailable(kernel) is { } message)
         {
             if (!EditingCards) live.Visibility = Visibility.Collapsed;
-            context.Visibility = Visibility.Collapsed;
+            routeLine.Visibility = context.Visibility = Visibility.Collapsed;
+            ++routeRequest;
             UpdatePulse();
             offline.Visibility = Visibility.Visible;
             network.Text = message;
@@ -352,6 +360,14 @@ internal sealed partial class ActivityPage : NativePage
         networkName.Text = summary.Str("networkName", L("未识别网络"));
         profile.Text = summary.Str("profileName", L("管理配置"));
         modeName.Text = ModeLabel(mode);
+        routeLine.Visibility = mode == "global" && !EditingCards ? Visibility.Visible : Visibility.Collapsed;
+        if (mode == "global" && !EditingCards &&
+            (displayedVersion != session.Version || Environment.TickCount64 >= nextRoute))
+        {
+            if (displayedVersion != session.Version) globalPath.Text = L("正在读取当前策略…");
+            nextRoute = Environment.TickCount64 + 15000;
+            _ = ReadGlobalRoute(++routeRequest, session.Version);
+        }
         if (displayedVersion != session.Version)
         {
             ++probeVersion;
@@ -381,6 +397,15 @@ internal sealed partial class ActivityPage : NativePage
         ShowRanking();
         UpdateWidgets(upSpeed, downSpeed);
         await RefreshCards(token);
+    }
+
+    private async Task ReadGlobalRoute(int request, int version)
+    {
+        string label;
+        try { label = NetworkHealth.Route(await Call("mihomo:global-route")); }
+        catch (Exception e) { label = LF($"全局出口未确认 · {e.Message}"); }
+        if (IsLoaded && request == routeRequest && mode == "global" && version == Ui.Window.Activity.Version)
+            globalPath.Text = label;
     }
 
     private static string ModeLabel(string key) => key switch

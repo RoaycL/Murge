@@ -118,18 +118,18 @@ pub(crate) async fn verify_startup(
 pub(crate) async fn apply_config_patch(
     client: &crate::mihomo::MihomoClient,
     models: &enhancements::ModelStores,
+    current: &Value,
     patch: &Value,
 ) -> Result<bool, IpcError> {
-    let current = client.get_config().await?;
     let Some(requested) = patch.get("mode") else {
-        client.patch_config_from(&current, patch).await?;
+        client.patch_config_from(current, patch).await?;
         return Ok(false);
     };
     let mode = enhancements::outbound_mode(requested)
         .ok_or_else(|| IpcError::invalid_argument("invalid outbound mode"))?;
     let changed = current["mode"] != mode;
     if changed || patch.as_object().is_some_and(|object| object.len() > 1) {
-        client.patch_config_from(&current, patch).await?;
+        client.patch_config_from(current, patch).await?;
     }
     // Even an explicit re-selection is intent. Never remember an unsolicited
     // mode from GET, even if an unrelated PATCH carries it for preservation.
@@ -1218,13 +1218,22 @@ mod tests {
             });
         let client = crate::mihomo::MihomoClient::new(server.port, "s3cret").unwrap();
         let patch = json!({"mode":"direct"});
-        assert!(apply_config_patch(&client, &models, &patch).await.unwrap());
-        assert!(!apply_config_patch(&client, &models, &patch).await.unwrap());
-        assert!(
-            !apply_config_patch(&client, &models, &json!({"mode":"direct", "ipv6": true}))
-                .await
-                .unwrap()
-        );
+        let current = client.get_config().await.unwrap();
+        assert!(apply_config_patch(&client, &models, &current, &patch)
+            .await
+            .unwrap());
+        let current = client.get_config().await.unwrap();
+        assert!(!apply_config_patch(&client, &models, &current, &patch)
+            .await
+            .unwrap());
+        assert!(!apply_config_patch(
+            &client,
+            &models,
+            &current,
+            &json!({"mode":"direct", "ipv6": true})
+        )
+        .await
+        .unwrap());
         assert_eq!(
             *patches.lock().unwrap(),
             [
@@ -1234,7 +1243,7 @@ mod tests {
         );
         // A successful HTTP response alone cannot change durable intent.
         assert!(
-            apply_config_patch(&client, &models, &json!({"mode":"rule"}))
+            apply_config_patch(&client, &models, &current, &json!({"mode":"rule"}))
                 .await
                 .is_err()
         );

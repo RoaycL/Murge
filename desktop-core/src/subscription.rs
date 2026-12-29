@@ -35,6 +35,7 @@ const DEFAULT_MAX_REDIRECTS: usize = 5;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// Longest auto-derived profile name; anything longer is a URL/abuse, not a name.
 pub const MAX_SUGGESTED_NAME_LENGTH: usize = 48;
+pub const MAX_UPDATE_HOURS: u64 = 168;
 
 const SUBSCRIPTION_USER_AGENT: &str = "ClashforWindows/0.20.39";
 const SUBSCRIPTION_ACCEPT: &str =
@@ -799,6 +800,19 @@ impl SubscriptionFetcher {
         // character split at a chunk boundary.
         let document = String::from_utf8_lossy(&raw).to_string();
 
+        let headers = response.headers();
+        let (usage, expire) = subscription_info(
+            headers
+                .get("subscription-userinfo")
+                .or_else(|| headers.get("x-amz-meta-subscription-userinfo"))
+                .and_then(|header| header.to_str().ok())
+                .unwrap_or_default(),
+        );
+        let hours = headers
+            .get("profile-update-interval")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .filter(|hours| (1..=MAX_UPDATE_HOURS).contains(hours));
         Ok(FetchSubscriptionResult {
             suggested_name: parse_disposition_filename(content_disposition.as_deref())
                 .or_else(|| derive_fallback_subscription_name(&redacted_url)),
@@ -807,11 +821,59 @@ impl SubscriptionFetcher {
                 "type": "url",
                 // Only store redacted URL for security.
                 "url": redacted_url,
-                "expire": Value::Null,
-                "usage": Value::Null,
+                "expire": expire,
+                "usage": usage,
+                "serverUpdateHours": hours,
+                "fetchedAt": crate::profiles::epoch_millis_now(),
             }),
         })
     }
+}
+
+/// Optional provider hints. Do not store a raw header or treat a missing
+/// counter as zero. Some providers send byte counters with a decimal part.
+fn subscription_info(header: &str) -> (Value, Option<u64>) {
+    let mut values = serde_json::Map::new();
+    for (name, raw) in header.split(';').filter_map(|item| item.split_once('=')) {
+        let name = name.trim().to_ascii_lowercase();
+        if !matches!(name.as_str(), "upload" | "download" | "total" | "expire") {
+            continue;
+        }
+        let raw = raw.trim();
+        let max = if name == "expire" {
+            253_402_300_799
+        } else {
+            i64::MAX as u64
+        };
+        let integer = match raw.split_once('.') {
+            Some((integer, fraction))
+                if name != "expire"
+                    && !fraction.is_empty()
+                    && fraction.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                integer
+            }
+            _ => raw,
+        };
+        let value = integer
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n <= max && !integer.starts_with('+'));
+        values
+            .entry(name)
+            .and_modify(|old| *old = Value::Null)
+            .or_insert(json!(value));
+    }
+    let expire = values.remove("expire").and_then(|time| time.as_u64());
+    values.retain(|_, value| !value.is_null());
+    (
+        if values.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(values)
+        },
+        expire,
+    )
 }
 
 /// One completed subscription sweep.
@@ -1212,6 +1274,43 @@ mod tests {
         // segment is `x`, so the derived name is `x` (the host fallback only
         // applies when the segment is token-like).
         assert_eq!(result.suggested_name.as_deref(), Some("x"));
+    }
+
+    #[tokio::test]
+    async fn imports_quota_and_interval_from_subscription_response() {
+        let (base, _server) = test_support::start_http_stub(
+            200,
+            vec![
+                (
+                    "Subscription-Userinfo",
+                    "Upload = 3; download=500.25; total=9007199254740993; expire=2012345678".into(),
+                ),
+                ("Profile-Update-Interval", "12".into()),
+            ],
+            VALID_DOC.to_string(),
+        );
+        let result = loopback_fetcher(5000, 1024 * 1024)
+            .fetch(&format!("{base}/sub"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.source["usage"],
+            json!({"upload":3,"download":500,"total":9007199254740993_u64})
+        );
+        assert_eq!(result.source["expire"], 2012345678);
+        assert_eq!(result.source["serverUpdateHours"], 12);
+        assert!(result.source["fetchedAt"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn malformed_quota_is_unknown_without_losing_valid_fields() {
+        let (usage, expiry) = subscription_info("upload=-1; download=400; total=99999999999999999999999999; expire=2012345678000; token=secret");
+        assert_eq!(usage, json!({"download":400}));
+        assert_eq!(expiry, None);
+        assert_eq!(
+            subscription_info("upload=1; upload=2; expire=0"),
+            (Value::Null, Some(0))
+        );
     }
 
     #[tokio::test]

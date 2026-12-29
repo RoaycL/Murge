@@ -956,6 +956,7 @@ impl MihomoClient {
         models: &crate::enhancements::ModelStores,
         patch: &Value,
         source: &str,
+        close_stale: bool,
     ) -> Result<(), IpcError> {
         let _gate = crate::lifecycle::runtime_update_guard().await?;
         if patch_changes_mode(patch) {
@@ -965,7 +966,18 @@ impl MihomoClient {
                 &format!("action=mode source={source} requested={}", patch["mode"]),
             );
         }
-        if !crate::live_config::apply_config_patch(self, models, patch).await? {
+        let current = self.get_config().await?;
+        let previous =
+            if close_stale && patch_changes_mode(patch) && current["mode"] != patch["mode"] {
+                Some(if current["mode"].is_string() {
+                    self.connection_starts(None).await
+                } else {
+                    Err(invalid_upstream("configs", "unknown previous mode"))
+                })
+            } else {
+                None
+            };
+        if !crate::live_config::apply_config_patch(self, models, &current, patch).await? {
             return Ok(());
         }
         if source == "tray" {
@@ -973,7 +985,10 @@ impl MihomoClient {
         } else {
             crate::winui::notify("route-changed");
         }
-        self.close_all_connections().await.map_err(|error| {
+        let Some(previous) = previous else {
+            return Ok(());
+        };
+        self.close_previous(previous).await.map_err(|error| {
             let message = match crate::i18n::current() {
                 crate::i18n::Locale::ZhCn => "出站模式已切换，但未能清理旧连接。",
                 crate::i18n::Locale::En => {
@@ -1331,49 +1346,119 @@ impl MihomoClient {
         Ok(Value::Null)
     }
 
-    /// Close the live connections whose chain runs through `group`, so they
-    /// reconnect over the group's new member. mihomo never re-routes an
-    /// established connection after a switch: without this a long-lived one
-    /// (WebSocket, push channel, game session) stays on the old node, which
-    /// looks like a hang once that node is gone. Best-effort per connection;
-    /// returns how many were closed.
-    pub async fn close_connections_through(&self, group: &str) -> Result<usize, IpcError> {
-        let raw = self
-            .request("GET", "/connections", None, DEFAULT_TIMEOUT_MS, false)
-            .await?
-            .unwrap_or(Value::Null);
-        let ids = connection_ids_through(&raw, group);
-        let mut closed = 0usize;
+    pub(crate) async fn connection_starts(
+        &self,
+        group: Option<&str>,
+    ) -> Result<HashMap<String, String>, IpcError> {
+        connection_starts(&self.get_connections().await?, group)
+    }
+
+    // Capture before the switch and intersect again after it succeeds. An ID
+    // can be reused, and an old connection may already have ended by itself.
+    pub(crate) async fn close_previous(
+        &self,
+        previous: Result<HashMap<String, String>, IpcError>,
+    ) -> Result<(), IpcError> {
+        let previous = previous?;
+        if previous.is_empty() {
+            return Ok(());
+        }
+        // The switch holds the runtime guard. Bound the entire cleanup,
+        // including both snapshots, instead of spending one timeout per batch.
+        tokio::time::timeout(
+            std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS),
+            self.close_matching_connections(&previous),
+        )
+        .await
+        .map_err(|_| {
+            IpcError::code(
+                code::UPSTREAM_TIMEOUT,
+                format!("Closing previous connections timed out after {DEFAULT_TIMEOUT_MS}ms"),
+            )
+        })?
+    }
+
+    async fn close_matching_connections(
+        &self,
+        previous: &HashMap<String, String>,
+    ) -> Result<(), IpcError> {
+        let current = self.connection_starts(None).await?;
+        let ids: Vec<_> = previous
+            .iter()
+            .filter(|(id, start)| current.get(*id) == Some(*start))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut failed = 0;
         for chunk in ids.chunks(16) {
             let results =
                 futures_util::future::join_all(chunk.iter().map(|id| self.close_connection(id)))
                     .await;
-            closed += results.iter().filter(|result| result.is_ok()).count();
+            failed += results.iter().filter(|result| result.is_err()).count();
         }
-        Ok(closed)
+        // A 204 can precede the actual close, and a failed DELETE may concern a
+        // connection that ended on its own. Verify only the same lifetimes.
+        let verified = self.connection_starts(None).await?;
+        let remaining = ids
+            .iter()
+            .filter(|id| verified.get(**id) == previous.get(**id))
+            .count();
+        if remaining > 0 {
+            return Err(IpcError::internal(format!(
+                "{remaining}/{} previous connections remain, delete_errors={failed}",
+                ids.len()
+            )));
+        }
+        Ok(())
     }
 }
 
-/// Ids of the connections in a raw `/connections` snapshot whose `chains`
-/// contain `group` (mihomo lists the chain node-first, rule target last).
-pub fn connection_ids_through(snapshot: &Value, group: &str) -> Vec<String> {
-    snapshot
-        .get("connections")
-        .and_then(Value::as_array)
-        .map(|connections| {
-            connections
-                .iter()
-                .filter(|connection| {
-                    connection
-                        .get("chains")
-                        .and_then(Value::as_array)
-                        .is_some_and(|chains| chains.iter().any(|hop| hop.as_str() == Some(group)))
-                })
-                .filter_map(|connection| connection.get("id").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+// Selection and activation have already committed. Warn without prompting
+// the caller to retry the mutation or rolling the profile pointer back.
+pub(crate) fn cleanup_warning(scope: &str, error: &IpcError) {
+    crate::file_log::app_log(
+        crate::file_log::FileLogLevel::Warn,
+        "kernel",
+        &format!(
+            "action=cleanup-connections switch={scope} code={} err={}",
+            error.parts().0,
+            crate::file_log::detail(error.parts().1)
+        ),
+    );
+    crate::winui::notify(&format!("cleanup-warning:{scope}"));
+}
+
+/// Fail closed if the controller cannot identify a connection's lifetime.
+fn connection_starts(
+    snapshot: &Value,
+    group: Option<&str>,
+) -> Result<HashMap<String, String>, IpcError> {
+    let rows = snapshot["connections"]
+        .as_array()
+        .ok_or_else(|| invalid_upstream("connections", "missing connections"))?;
+    let mut starts = HashMap::new();
+    for row in rows {
+        if let Some(group) = group {
+            if !row["chains"]
+                .as_array()
+                .is_some_and(|chain| chain.iter().any(|hop| hop == group))
+            {
+                continue;
+            }
+        }
+        let id = row["id"].as_str().unwrap_or_default();
+        let start = row["start"].as_str().unwrap_or_default();
+        if id.is_empty() || start.trim().is_empty() {
+            return Err(invalid_upstream(
+                "connections",
+                "missing connection id or start",
+            ));
+        }
+        starts.insert(id.to_owned(), start.to_owned());
+    }
+    Ok(starts)
 }
 
 fn config_error_message(body: &[u8]) -> String {
@@ -1512,8 +1597,8 @@ pub struct MihomoServices {
     pub logs: Arc<MihomoLogBuffer>,
     pub selections: ProxySelectionStore,
     mutation: tokio::sync::Mutex<()>,
-    provider_owners: Mutex<Option<(Instant, ProviderOwners)>>,
-    group_test_urls: Mutex<Option<(Instant, Value)>>,
+    provider_owners: Mutex<Option<(u64, Instant, ProviderOwners)>>,
+    group_test_urls: Mutex<Option<(u64, Instant, Value)>>,
 }
 
 impl MihomoServices {
@@ -1545,17 +1630,18 @@ impl MihomoServices {
     /// it (first-seen order; duplicates across subscriptions are routine).
     async fn get_provider_owners(
         &self,
+        revision: u64,
         client: &MihomoClient,
         node: &str,
     ) -> Result<Vec<Value>, IpcError> {
         // A group test asks once per member. Copy only that member's owners.
-        if let Some((at, cached)) = self
+        if let Some((source, at, cached)) = self
             .provider_owners
             .lock()
             .expect("owners mutex poisoned")
             .as_ref()
         {
-            if at.elapsed() < Duration::from_millis(1000) {
+            if *source == revision && at.elapsed() < Duration::from_millis(1000) {
                 return Ok(cached.get(node).cloned().unwrap_or_default());
             }
         }
@@ -1587,28 +1673,28 @@ impl MihomoServices {
         }
         let selected = owners.get(node).cloned().unwrap_or_default();
         *self.provider_owners.lock().expect("owners mutex poisoned") =
-            Some((Instant::now(), owners));
+            Some((revision, Instant::now(), owners));
         Ok(selected)
     }
 
     /// Group -> explicit probe URL from the ACTIVE profile document (bounded
     /// 1s cache; the resolver itself fails open to `{}`).
-    fn get_group_test_urls(&self, resolver: impl FnOnce() -> Value) -> Value {
-        if let Some((at, cached)) = self
+    fn get_group_test_urls(&self, revision: u64, resolver: impl FnOnce() -> Value) -> Value {
+        if let Some((source, at, cached)) = self
             .group_test_urls
             .lock()
             .expect("group urls mutex poisoned")
-            .clone()
+            .as_ref()
         {
-            if at.elapsed() < Duration::from_millis(1000) {
-                return cached;
+            if *source == revision && at.elapsed() < Duration::from_millis(1000) {
+                return cached.clone();
             }
         }
         let urls = resolver();
         *self
             .group_test_urls
             .lock()
-            .expect("group urls mutex poisoned") = Some((Instant::now(), urls.clone()));
+            .expect("group urls mutex poisoned") = Some((revision, Instant::now(), urls.clone()));
         urls
     }
 
@@ -1620,6 +1706,7 @@ impl MihomoServices {
     #[allow(clippy::too_many_arguments)] // Mirrors the existing delay-test contract.
     pub async fn group_member_delay_test(
         &self,
+        revision: u64,
         client: &MihomoClient,
         explicit_urls: &Value,
         group_providers: &Value,
@@ -1651,7 +1738,7 @@ impl MihomoServices {
                 .filter(|s| !s.is_empty()),
         };
         if !proxies[name]["all"].is_array() {
-            let mut candidates = match self.get_provider_owners(client, name).await {
+            let mut candidates = match self.get_provider_owners(revision, client, name).await {
                 Ok(owners) => owners,
                 Err(error) => {
                     // A controller/provider-list failure must not make a globally
@@ -1742,6 +1829,11 @@ impl MihomoServices {
         } else {
             None
         };
+        let pending = if previous.as_deref().is_some_and(|old| old != name) {
+            Some(client.connection_starts(Some(group)).await)
+        } else {
+            None
+        };
         client.select_proxy(group, name).await?;
         if previous.as_deref() != Some(name) {
             crate::winui::notify("route-changed");
@@ -1759,10 +1851,19 @@ impl MihomoServices {
                 ));
             }
         }
-        // Re-selecting the current member changes nothing, so nothing is
-        // closed. A failed cleanup never fails the accepted switch.
-        if close_stale && previous.as_deref() != Some(name) {
-            let _ = client.close_connections_through(group).await;
+        // An automatic group's fixed member may not be its live route.
+        if let Some(pending) = pending {
+            match client.current_member(group).await {
+                Some(current) if current == name => {
+                    if let Err(error) = client.close_previous(pending).await {
+                        cleanup_warning("node", &error);
+                    }
+                }
+                None => cleanup_warning("node", &IpcError::internal("unknown new member")),
+                _ => {}
+            }
+        } else if close_stale && previous.is_none() {
+            cleanup_warning("node", &IpcError::internal("unknown previous member"));
         }
         Ok(Value::Null)
     }
@@ -1836,9 +1937,10 @@ impl Default for MihomoServices {
 /// Bounded 1s group-test-url cache wrapper for the dispatch layer.
 pub fn get_group_test_urls_cached(
     services: &MihomoServices,
+    revision: u64,
     resolver: impl FnOnce() -> Value,
 ) -> Value {
-    services.get_group_test_urls(resolver)
+    services.get_group_test_urls(revision, resolver)
 }
 
 /// The selection-gateway composition (ProxySelectionGateway::selectProxy):
@@ -1860,6 +1962,7 @@ pub async fn select_proxy_gateway(
 #[allow(clippy::too_many_arguments)]
 pub async fn group_member_delay_test_gateway(
     services: &MihomoServices,
+    revision: u64,
     client: &MihomoClient,
     explicit_urls: &Value,
     group_providers: &Value,
@@ -1871,6 +1974,7 @@ pub async fn group_member_delay_test_gateway(
 ) -> Result<Value, IpcError> {
     services
         .group_member_delay_test(
+            revision,
             client,
             explicit_urls,
             group_providers,
@@ -2433,6 +2537,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn policy_member_uses_new_provider_and_test_url_immediately_after_switch() {
+        let count = std::sync::atomic::AtomicU64::new(0);
+        let server = MockServer::start("s3cret", move |_, path, _| {
+            assert_eq!(path, "/providers/proxies");
+            let calls = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let provider = format!("P{calls}");
+            (
+                200,
+                json!({"providers":{(provider.clone()): {
+                    "name":provider, "type":"HTTP", "proxies":[{"name":"A"}]
+                }}})
+                .to_string(),
+            )
+        });
+        let client = client(server.port);
+        let services = MihomoServices::new(None);
+        for revision in [1, 2] {
+            let urls = services.get_group_test_urls(revision, || json!({"route":revision}));
+            assert_eq!(urls["route"], revision);
+            let owners = services
+                .get_provider_owners(revision, &client, "A")
+                .await
+                .unwrap();
+            assert_eq!(owners[0]["name"], format!("P{revision}"));
+        }
+    }
+
+    #[tokio::test]
     async fn group_member_test_rejects_missing_members_verbatim() {
         let server = MockServer::start("s3cret", |_method, path, _body| {
             if path == "/proxies" {
@@ -2449,6 +2581,7 @@ mod tests {
         let client = client(server.port);
         let error = services
             .group_member_delay_test(
+                0,
                 &client,
                 &json!({}),
                 &json!({}),
@@ -2493,6 +2626,7 @@ mod tests {
         let client = client(server.port);
         let result = services
             .group_member_delay_test(
+                0,
                 &client,
                 &json!({}),
                 &json!({}),
@@ -2553,6 +2687,7 @@ mod tests {
         let client = client(server.port);
         let result = services
             .group_member_delay_test(
+                0,
                 &client,
                 &json!({}),
                 &json!({"VMISS": ["VMISS"]}),
@@ -2592,6 +2727,7 @@ mod tests {
         let client = client(server.port);
         let result = services
             .group_member_delay_test(
+                0,
                 &client,
                 &json!({}),
                 &json!({}),
@@ -2626,6 +2762,7 @@ mod tests {
         let client = client(server.port);
         let result = services
             .group_member_delay_test(
+                0,
                 &client,
                 &json!({}),
                 &json!({}),
@@ -2676,42 +2813,102 @@ mod tests {
     }
 
     #[test]
-    fn connection_ids_through_matches_any_hop_of_the_chain() {
+    fn connection_starts_matches_any_hop_but_requires_a_lifetime() {
         let snapshot = json!({"connections": [
-            {"id": "a", "chains": ["Node-A", "香港", "Proxy"]},
+            {"id": "a", "start": "first", "chains": ["Node-A", "香港", "Proxy"]},
             {"id": "b", "chains": ["DIRECT"]},
             {"id": "c", "chains": ["Node-B", "日本"]},
             {"id": "d"},
         ]});
-        assert_eq!(connection_ids_through(&snapshot, "香港"), vec!["a"]);
-        assert_eq!(connection_ids_through(&snapshot, "Proxy"), vec!["a"]);
-        assert!(connection_ids_through(&snapshot, "美国").is_empty());
-        assert!(connection_ids_through(&Value::Null, "香港").is_empty());
+        let first = HashMap::from([("a".to_owned(), "first".to_owned())]);
+        assert_eq!(connection_starts(&snapshot, Some("香港")).unwrap(), first);
+        assert_eq!(connection_starts(&snapshot, Some("Proxy")).unwrap(), first);
+        assert!(connection_starts(&snapshot, Some("美国"))
+            .unwrap()
+            .is_empty());
+        assert!(connection_starts(&snapshot, Some("日本")).is_err());
+        assert!(connection_starts(&snapshot, None).is_err());
+        assert!(connection_starts(&Value::Null, None).is_err());
         assert!(patch_changes_mode(&json!({"mode": "global"})));
         assert!(!patch_changes_mode(&json!({"log-level": "info"})));
+    }
+
+    #[tokio::test]
+    async fn previous_connection_cleanup_verifies_the_batch_after_delete() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = MockServer::start("s3cret", move |method, path, _| match (method, path) {
+            ("DELETE", _) => {
+                tx.send(path.to_string()).unwrap();
+                (204, String::new())
+            }
+            ("GET", "/connections") => (
+                200,
+                json!({"uploadTotal":0,"downloadTotal":0,"memory":0,"connections":[
+                    {"id":"old","start":"first","upload":0,"download":0},
+                    {"id":"reused","start":"second","upload":0,"download":0},
+                    {"id":"new","start":"second","upload":0,"download":0}
+                ]})
+                .to_string(),
+            ),
+            _ => (404, String::new()),
+        });
+        let client = client(server.port);
+        let mut previous = HashMap::from([
+            ("old".to_owned(), "first".to_owned()),
+            ("gone".to_owned(), "first".to_owned()),
+            ("reused".to_owned(), "first".to_owned()),
+        ]);
+        let error = client
+            .close_previous(Ok(previous.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.extract_message().contains("1/1"));
+        previous.remove("old");
+        client.close_previous(Ok(previous)).await.unwrap();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["/connections/old"]);
     }
 
     #[tokio::test]
     async fn select_proxy_with_close_stale_closes_only_the_group_connections() {
         let deleted = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = deleted.clone();
-        let server = MockServer::start("s3cret", move |method, path, _body| {
-            match (method, path) {
-            ("GET", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => {
-                (200, r#"{"name":"香港","type":"Selector","now":"Node-A"}"#.to_string())
-            }
-            ("PUT", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => (204, String::new()),
-            ("GET", p) if p.starts_with("/connections") => (
+        let active = std::cell::Cell::new("Node-A");
+        let server = MockServer::start("s3cret", move |method, path, body| match (method, path) {
+            ("GET", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => (
                 200,
-                r#"{"connections":[{"id":"a","chains":["Node-A","香港"]},{"id":"b","chains":["DIRECT"]}]}"#
-                    .to_string(),
+                json!({"name":"香港","type":"Selector","now":active.get()}).to_string(),
             ),
+            ("PUT", p) if p.starts_with("/proxies/%E9%A6%99%E6%B8%AF") => {
+                active.set(if body.contains("Node-A") {
+                    "Node-A"
+                } else {
+                    "Node-B"
+                });
+                (204, String::new())
+            }
+            ("GET", p) if p.starts_with("/connections") => {
+                let mut rows = vec![
+                    json!({"id":"b","start":"first","chains":["DIRECT"],"upload":0,"download":0}),
+                ];
+                if seen.lock().unwrap().is_empty() {
+                    rows.push(json!({"id":"a","start":"first","chains":["Node-B","香港"],"upload":1,"download":1}));
+                }
+                if active.get() == "Node-A" {
+                    rows.push(json!({"id":"new","start":"second","chains":["Node-A","香港"],"upload":1,"download":1}));
+                }
+                (
+                    200,
+                    json!({"uploadTotal":1,"downloadTotal":1,"memory":0,"connections":rows})
+                        .to_string(),
+                )
+            }
             ("DELETE", p) if p.starts_with("/connections/") => {
-                seen.lock().unwrap().push(p.trim_start_matches("/connections/").to_string());
+                seen.lock()
+                    .unwrap()
+                    .push(p.trim_start_matches("/connections/").to_string());
                 (204, String::new())
             }
             _ => (404, String::new()),
-        }
         });
         let services = MihomoServices::new(None);
         let client = client(server.port);
@@ -2728,7 +2925,7 @@ mod tests {
             .unwrap();
         assert!(deleted.lock().unwrap().is_empty());
         services
-            .select_proxy_with(&client, None, "香港", "Node-B", true)
+            .select_proxy_with(&client, None, "香港", "Node-A", true)
             .await
             .unwrap();
         let closed: Vec<String> = deleted

@@ -109,7 +109,7 @@ internal sealed partial class TrayPanel : Grid
                 reset = true;
                 break;
             }
-            title = Split(parent.Str("label")).Text;
+            title = Split(parent).Text;
             page = parent.Get("children");
         }
 
@@ -172,8 +172,17 @@ internal sealed partial class TrayPanel : Grid
         }
     }
 
-    private static (string Text, string Detail) Split(string label)
+    private static (string Text, string Detail) Split(JsonElement item)
     {
+        var id = item.Str("id");
+        var label = item.Str("label");
+        if (id.StartsWith("group:", StringComparison.Ordinal))
+        {
+            // Both group names and member names can themselves contain " · ".
+            if (item.Str("kind") != "submenu") return (label, "");
+            string name = id["group:".Length..];
+            return (name, label.StartsWith(name + " · ", StringComparison.Ordinal) ? label[(name.Length + 3)..] : "");
+        }
         int split = label.IndexOf(" · ", StringComparison.Ordinal);
         return split < 0 ? (label, "") : (label[..split], label[(split + 3)..]);
     }
@@ -246,7 +255,7 @@ internal sealed partial class TrayPanel : Grid
     {
         var group = new Grid { Height = RowHeight, Padding = new Thickness(10, 3, 8, 3), ColumnSpacing = 2 };
         AutomationProperties.SetAutomationId(group, item.Str("id"));
-        AutomationProperties.SetName(group, Split(item.Str("label")).Text);
+        AutomationProperties.SetName(group, Split(item).Text);
         var icon = TrayGlyph("\uE8F9");
         icon.Margin = new Thickness(0, 0, 7, 0);
         icon.Foreground = item.Bool("enabled") ? muted : faint;
@@ -334,7 +343,7 @@ internal sealed partial class TrayPanel : Grid
         if (!plain && id.StartsWith("group:", StringComparison.Ordinal))
             Add(layout, GroupIcon(id["group:".Length..], item.Str("icon"), out layers));
         else if (leading != null) Add(layout, leading);
-        var (text, detail) = Split(label);
+        var (text, detail) = Split(item);
         var caption = Text(text, ink, bold: on && kind == "radio");
         Add(layout, caption, true);
         var suffix = detail.Length > 0 ? Text(detail, muted, 12) : null;

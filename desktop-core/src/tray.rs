@@ -1621,6 +1621,13 @@ mod tests {
         assert!(menu[1..].iter().all(|item| item.icon.is_none()));
         assert!(menu[0].children[0].icon.is_none());
         assert_eq!(menu[0].children[0].id, "group:A · B\0JP");
+        let view = NativeTrayView::default();
+        view.set_menu("App".to_string(), menu);
+        let model = view.model();
+        let items = model["items"].as_array().unwrap();
+        assert_eq!(items[0]["icon"], "https://example.test/icon.png");
+        assert!(items[0]["children"][0].get("icon").is_none());
+        assert!(items[1..].iter().all(|item| item.get("icon").is_none()));
     }
 
     #[test]

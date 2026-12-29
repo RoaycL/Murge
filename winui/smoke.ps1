@@ -132,7 +132,7 @@ try {
         foreach ($page in @($pages | Where-Object { $_.BaseName.EndsWith('-compact') })) {
             if ("$($page.BaseName)-en" -notin $shots.BaseName) { throw "Missing English view for $($page.BaseName)" }
         }
-        foreach ($shot in @('tray-english-popup', 'activity-english-modal', 'tray-group-popup')) {
+        foreach ($shot in @('tray-english-popup', 'activity-english-modal', 'tray-group-popup', 'tray-group-dark-popup')) {
             if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
         }
         foreach ($variant in @('', '-compact', '-dark', '-compact-dark', '-compact-en')) {
@@ -152,7 +152,8 @@ try {
                     "profiles${suffix}-modal", "profiles${suffix}-editor", "profiles${suffix}-viewer", "processes${suffix}-drawer",
                     "resources${suffix}-health", "resources${suffix}-pending",
                     "resources${suffix}-actions", "network${suffix}-actions", "dns-sniffer${suffix}-actions",
-                    "kernel-settings${suffix}-actions", "devices${suffix}-drawer")) {
+                    "kernel-settings${suffix}-actions", "devices${suffix}-drawer",
+                    "devices${suffix}-drawer-bottom", "processes${suffix}-drawer-bottom")) {
                     if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
                 }
             }

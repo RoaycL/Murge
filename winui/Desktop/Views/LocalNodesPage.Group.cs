@@ -436,7 +436,10 @@ internal sealed partial class LocalNodesPage
             }
             Control focus = rename || step == 2 ? name : members ? search : types[type];
             Dialog.InitialFocus = focus;
-            if (Dialog.IsLoaded) focus.Focus(FocusState.Programmatic);
+            if (Dialog.IsLoaded) Dialog.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (focus.IsLoaded && Dialog.InitialFocus == focus) focus.Focus(FocusState.Programmatic);
+            });
         }
 
 
@@ -593,7 +596,8 @@ internal sealed partial class LocalNodesPage
             var window = Ui.Window;
             async Task Shot(GroupWizard form, string suffix)
             {
-                await window.WaitForViewAsync(() => window.ActiveDialog == form.Dialog && form.body.ActualHeight > 0 &&
+                await window.WaitForViewAsync(() => window.ActiveDialog == form.Dialog &&
+                    form.Dialog.InitialFocus is { IsLoaded: true, ActualWidth: > 0 } && form.body.ActualHeight > 0 &&
                     form.Dialog.Accept.ActualWidth > 0 && form.Dialog.Accept.IsEnabled, $"Group {suffix} did not mount.");
                 var accept = form.Dialog.Accept;
                 var panel = form.Dialog.Panel;
@@ -602,6 +606,13 @@ internal sealed partial class LocalNodesPage
                     edge.X > panel.ActualWidth || edge.Y > panel.ActualHeight || panel.ActualHeight > form.Dialog.ActualHeight)
                     throw new InvalidOperationException($"Group wizard has clipped actions on {suffix}.");
                 await capture(suffix);
+                if (suffix == "members" && form.body.Content is ScrollViewer { ScrollableHeight: > 1 } scroll)
+                {
+                    scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+                    await window.WaitForViewAsync(() => scroll.VerticalOffset >= scroll.ScrollableHeight - 1,
+                        "Cannot reach member filters in a narrow group editor.");
+                    await capture("members-bottom");
+                }
             }
             var form = new GroupWizard(state, default, default, smart: true, rename: false);
             form.Dialog.Apply = () => form.step < 2 ? form.Advance() : throw new InvalidOperationException("Unexpected save in group smoke.");

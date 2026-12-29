@@ -601,7 +601,10 @@ internal sealed partial class LocalNodesPage
             input.PlaceholderText = hint;
             input.MinHeight = 28;
             input.Padding = new Thickness(8, 3, 6, 3);
-            input.TextChanged += (_, _) => Edit(field, () => ReadInput(field, multiline ? Document(input) : input.Text, initial));
+            // TextChanged can arrive after the selector has replaced this form.
+            // Commit the value as soon as the text property changes.
+            input.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) =>
+                Edit(field, () => ReadInput(field, multiline ? Document(input) : input.Text, initial)));
             return input;
         }
 
@@ -684,8 +687,10 @@ internal sealed partial class LocalNodesPage
             };
             var left = new StackPanel { Spacing = 16 };
             var right = new StackPanel { Spacing = 16 };
+            var name = Input(new("name", L("名称"), Required: true));
+            dialog.InitialFocus = name;
             left.Children.Add(CardSection(L("基本信息"),
-                FieldRow(L("名称"), Input(new("name", L("名称"), Required: true))), FieldRow(L("协议"), type)));
+                FieldRow(L("名称"), name), FieldRow(L("协议"), type)));
             if (HasServer(protocol))
             {
                 var host = Input(new("server", L("服务器地址"), Placeholder: L("地址")));
@@ -739,6 +744,7 @@ internal sealed partial class LocalNodesPage
             if (text)
             {
                 string hint = L("mihomo 的 proxies 格式支持内核的全部协议和参数。") + (Creating ? " " + L("粘贴多个节点会一次全部添加，并加入下面勾选的策略组。") : "");
+                dialog.InitialFocus = source;
                 scroll.Content = Stack(source, SettingsLayout.Hint(hint), Membership());
             }
             else scroll.Content = Form();

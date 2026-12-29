@@ -140,11 +140,11 @@
                 <Grid x:Name="ColumnHeaders" Background="{ThemeResource ButtonBackground}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="52" />
-                        <ColumnDefinition Width="120" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="3*" MaxWidth="120" />
+                        <ColumnDefinition Width="5*" />
+                        <ColumnDefinition Width="3*" MaxWidth="150" />
                         <ColumnDefinition Width="82" />
-                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="96" />
                     </Grid.ColumnDefinitions>
                     <Button Style="{StaticResource RuleHeading}" Content="ID" Click="SortColumn" ToolTipService.ToolTip="{lang:Local Text='按内核匹配顺序排列'}" />
                     <Button Grid.Column="1" Style="{StaticResource RuleHeading}" Content="{lang:Local Text='类型'}" Click="SortColumn" />
@@ -170,11 +170,11 @@
                                   Background="Transparent" PointerEntered="RevealAction" PointerExited="HideAction">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="52" />
-                                    <ColumnDefinition Width="120" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="3*" MaxWidth="120" />
+                                    <ColumnDefinition Width="5*" />
+                                    <ColumnDefinition Width="3*" MaxWidth="150" />
                                     <ColumnDefinition Width="82" />
-                                    <ColumnDefinition Width="64" />
+                                    <ColumnDefinition Width="96" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding Index}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource RuleCell}" ToolTipService.ToolTip="{Binding Index}" />
                                 <TextBlock Grid.Column="1" Style="{StaticResource RuleCell}" Text="{Binding Type}" ToolTipService.ToolTip="{Binding Type}" />

@@ -74,7 +74,7 @@ internal sealed partial class AppearancePage : EditorPage
         Block(154, 29, 70, 34, 6, 0xf2f5f9, 0x1b1f27, true);
         Block(84, 37, 28, 5, 2.5, 0x1587f8, 0x3d9bff);
         Block(162, 37, 34, 5, 2.5, 0xc9d3df, 0x3a414e);
-        return new Viewbox { Child = canvas, Height = 75, Stretch = Stretch.UniformToFill, IsHitTestVisible = false };
+        return new Viewbox { Child = canvas, Stretch = Stretch.Fill, IsHitTestVisible = false };
     }
 
     private static Grid Preference(string name, TextBlock description, FrameworkElement control)
@@ -85,8 +85,6 @@ internal sealed partial class AppearancePage : EditorPage
         if (control is ToggleSwitch toggle)
         {
             toggle.OnContent = toggle.OffContent = "";
-            toggle.MinWidth = 0;
-            toggle.Width = 42;
         }
         AutomationProperties.SetName(control, name);
         var row = Dashboard.Line(new StackPanel { Spacing = 4, Children = { title, description } }, control,
@@ -125,7 +123,8 @@ internal sealed partial class AppearancePage : EditorPage
             ticks[theme] = tick;
             var name = Dashboard.Heading(title);
             name.FontSize = Ui.Scale(13);
-            name.Margin = new Thickness(0, 6, 0, 0);
+            var caption = Dashboard.Line(name, tick);
+            caption.Margin = new Thickness(0, 6, 0, 0);
             var illustration = new Border { Height = 75, CornerRadius = new CornerRadius(7), Child = PreviewWindow(theme),
                 BorderThickness = new Thickness(1), BorderBrush = BrushFor("DividerStrokeColorDefaultBrush") };
             var button = new Button
@@ -135,7 +134,7 @@ internal sealed partial class AppearancePage : EditorPage
                 VerticalContentAlignment = VerticalAlignment.Top, MinHeight = 157,
                 Background = BrushFor("CardBackgroundFillColorDefaultBrush"), Tag = theme,
                 Content = new StackPanel { IsHitTestVisible = false, Spacing = 3, Children =
-                    { illustration, Dashboard.Line(name, tick),
+                    { illustration, caption,
                         new TextBlock { Text = hint, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(10), TextWrapping = TextWrapping.Wrap } } }
             };
             AutomationProperties.SetName(button, title);
@@ -352,7 +351,7 @@ internal sealed partial class AppearancePage : EditorPage
                     }
                     var toggle = new ToggleSwitch
                     {
-                        IsOn = entry.Visible, MinWidth = 0, Width = 42, OnContent = "", OffContent = ""
+                        IsOn = entry.Visible, OnContent = "", OffContent = ""
                     };
                     AutomationProperties.SetName(toggle, LF($"在侧边栏显示{route.Title}"));
                     toggle.Toggled += (_, _) =>

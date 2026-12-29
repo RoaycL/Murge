@@ -126,6 +126,7 @@ internal sealed partial class SubStorePage : NativePage
         ShowService(true);
         switchView.Visibility = Visibility.Collapsed;
         loadError.Message = LF($"本地页面加载失败（{reason}）。请刷新重试，或在浏览器中打开。");
+        if (!Body.Children.Contains(loadError)) Body.Children.Insert(0, loadError);
         loadError.IsOpen = true;
     }
 
@@ -267,7 +268,6 @@ internal sealed partial class SubStorePage : NativePage
 
         Body.Children.Clear();
         loadError.IsOpen = false;
-        if (running) Body.Children.Add(loadError);
         if (state.Str("error").Length > 0)
             Body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Error, Message = state.Str("error"), IsOpen = true });
         var status = Dashboard.Heading(phase);

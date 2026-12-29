@@ -9,6 +9,44 @@ namespace Client;
 
 public sealed partial class MainWindow
 {
+    private async Task CheckEnglishMenusAsync()
+    {
+        if (_page is not Views.ActivityPage page || Locale.LanguageTag != "en-US")
+            throw new InvalidOperationException("Expected the compact English activity page.");
+        await CheckActivityMenusAsync(page);
+        const string title = "Review changes to the North America and Europe regional routing policy for the production profile before switching outbound mode";
+        var body = Views.LocalForms.Field("", string.Join('\n', Enumerable.Range(1, 80)
+            .Select(i => $"DOMAIN,service-{i}.example.com,DIRECT")), 40);
+        body.IsReadOnly = true;
+        var dialog = Ui.Dialog(title, body, L("确认"), 420);
+        var pending = dialog.ShowAsync();
+        try
+        {
+            await WaitForViewAsync(() => dialog.Accept is { IsLoaded: true, ActualWidth: > 0 },
+                "English dialog did not open.");
+            var heading = Descendants<TextBlock>(dialog).Single(t => t.Text == title);
+            var edge = dialog.Accept.TransformToVisual(dialog.Panel)
+                .TransformPoint(new(dialog.Accept.ActualWidth, dialog.Accept.ActualHeight));
+            var right = dialog.Panel.ActualWidth - dialog.Panel.Padding.Right - dialog.Panel.BorderThickness.Right;
+            var foot = dialog.Panel.ActualHeight - dialog.Panel.Padding.Bottom - dialog.Panel.BorderThickness.Bottom;
+            var bottom = body.TransformToVisual(dialog.Accept).TransformPoint(new(0, body.ActualHeight)).Y;
+            if (!heading.IsTextTrimmed || AutomationProperties.GetName(dialog.Panel) != title ||
+                body.ActualHeight <= 0 || bottom > 0 || dialog.Panel.ActualHeight > dialog.ActualHeight ||
+                Math.Abs(edge.X - right) > 2 || Math.Abs(edge.Y - foot) > 2)
+                throw new InvalidOperationException($"Dialog title or body displaced its actions: {edge}, body bottom {bottom}.");
+            CheckButtonRows(dialog, "English dialog");
+            await CaptureAsync(Smoke.ScreenshotPath("activity-english-modal"));
+        }
+        finally
+        {
+            dialog.Hide();
+            await pending;
+        }
+        await CheckTrayAsync("-english");
+        await WaitForViewAsync(() => IsPresenting && _request == null, "Dashboard did not resume after tray dismissal.");
+        _timer.Stop();
+    }
+
     private static async Task CheckPolicyDrawerAsync(Views.PoliciesPage policy)
     {
         var drawer = policy.MemberDrawer;

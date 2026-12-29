@@ -29,6 +29,8 @@ internal sealed partial class ProfilesPage : NativePage
         var close = Dashboard.Quiet(L("关闭"), () => { Details.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
         close.Content = AppIcons.Create("PanelRightClose", 18);
         drawerTitle.FontSize = Ui.Scale(20);
+        drawerTitle.MaxLines = 2;
+        drawerTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         drawerScroll.Content = contents;
         var heading = Stack(drawerTitle, drawerSubtitle);
         heading.Spacing = 2;
@@ -191,13 +193,7 @@ internal sealed partial class ProfilesPage : NativePage
             await Notice(L("编辑工作副本"), (opened.Bool("keptUnapplied") ? L("保留了此前尚未应用的工作副本。\n") : "") +
                 L("在外部编辑器中保存后，点击“读取工作副本”核对并应用更改。"));
         }
-        async Task ViewProfile()
-        {
-            var viewer = new ProfileYamlEditor((await Call("profiles:get", id)).Str("document"), id, readOnly: true);
-            var dialog = Dialog(name, viewer, width: 1480);
-            dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
-            await dialog.ShowAsync();
-        }
+        async Task ViewProfile() => await ViewDocument(await Call("profiles:get", id));
         async Task SaveCopy()
         {
             var document = (await Call("profiles:get", id)).Str("document");
@@ -226,6 +222,7 @@ internal sealed partial class ProfilesPage : NativePage
         {
             _origin = open;
             drawerTitle.Text = name;
+            ToolTipService.SetToolTip(drawerTitle, name);
             drawerSubtitle.Text = $"{kind.Badge} · {updated.Relative}";
             contents.Children.Clear();
             Detail(L("来源"), kind.Badge);
@@ -349,7 +346,11 @@ internal sealed partial class ProfilesPage : NativePage
         var status = Row(Badge(kind.Badge));
         if (active) status.Children.Add(Badge(L("使用中"), selection));
         if (airport) status.Children.Add(Badge(L("机场")));
-        var age = new TextBlock { Text = updated.Relative, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
+        var age = new TextBlock
+        {
+            Text = updated.Relative, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11),
+            MaxWidth = Ui.Scale(96), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right
+        };
         ToolTipService.SetToolTip(age, details);
         var footer = Dashboard.Line(status, age);
         footer.ColumnSpacing = 6;
@@ -376,7 +377,10 @@ internal sealed partial class ProfilesPage : NativePage
 
     private static Border Badge(string text, Brush? accent = null)
     {
-        var label = new TextBlock { Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11) };
+        var label = new TextBlock
+        {
+            Text = text, Style = StyleFor("ColumnLabel"), FontSize = Ui.Scale(11), TextWrapping = TextWrapping.Wrap
+        };
         if (accent != null) label.Foreground = accent;
         return new Border
         {
@@ -424,6 +428,34 @@ internal sealed partial class ProfilesPage : NativePage
     {
         var file = await PickConfigFile();
         if (file != null) await DocumentEditor(default, await Windows.Storage.FileIO.ReadTextAsync(file), file.Path);
+    }
+
+    private static async Task ViewDocument(JsonElement profile)
+    {
+        var meta = profile.Get("meta");
+        var viewer = new ProfileYamlEditor(profile.Str("document"), meta.Str("id"), readOnly: true);
+        var dialog = Dialog(meta.Str("name"), viewer, width: 1480);
+        dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
+        await dialog.ShowAsync();
+    }
+
+    internal async Task CheckEditorAsync(Func<string, Task> capture)
+    {
+        var id = (await Call("profiles:list")).Rows().Single(p => p.Str("name") == "WinUI").Str("id");
+        var profile = await Call("profiles:get", id);
+        var window = Ui.Window;
+        foreach (bool readOnly in new[] { false, true })
+        {
+            var pending = readOnly ? ViewDocument(profile) : DocumentEditor(profile);
+            await window.WaitForViewAsync(() => window.ActiveDialog is { IsLoaded: true, Panel.ActualWidth: > 0 },
+                "The profile document dialog did not open.");
+            var dialog = window.ActiveDialog!;
+            var editor = MainWindow.Descendants<ProfileYamlEditor>(dialog).Single();
+            await editor.CheckMountedAsync(dialog, readOnly, profile.Str("document"), capture);
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            if (window.ActiveDialog != null || !IsLoaded || (await Call("profiles:get", id)).Str("document") != profile.Str("document"))
+                throw new InvalidOperationException("Closing the profile dialog changed the source or left the dialog attached.");
+        }
     }
 
     private async Task DocumentEditor(JsonElement profile, string? initial = null, string? file = null)

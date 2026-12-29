@@ -424,7 +424,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         {
             var icon = AppIcons.Create(route.Icon, 22);
             icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["UploadBrush"];
-            icon.Margin = new Thickness(0, 16, 3, 0);
+            icon.Margin = new Thickness(0, 0, 3, 0);
             SetHeaderAccessory(icon);
         }
         else SetHeaderAccessory(null);

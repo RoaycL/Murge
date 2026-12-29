@@ -226,7 +226,7 @@
                         <ColumnDefinition Width="Auto" MinWidth="60" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Time}" Style="{StaticResource ColumnLabel}" />
+                    <TextBlock Text="{Binding Time}" Style="{StaticResource ColumnLabel}" VerticalAlignment="Top" />
                     <TextBlock Grid.Column="1" Text="{Binding Severity}" FontSize="{ThemeResource CaptionFontSize}"
                                Foreground="{Binding LevelBrush}" />
                     <TextBlock Grid.Column="2" Text="{Binding Message}" FontFamily="Consolas"

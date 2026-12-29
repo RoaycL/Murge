@@ -96,6 +96,8 @@ internal sealed partial class ResourcesPage : EditorPage
         Body.Children.Add(Dashboard.Line(SectionIntro(L("地理数据设置"),
             L("管理 GeoIP、GeoSite 与 ASN 数据库的匹配方式、加载方式和下载地址。保存后立即应用，订阅文件保持不变。")), reset, 480));
         Body.Children.Add(FieldGroup(L("启用"), enabled));
+        // Align the tracks with the input boxes, excluding their headers.
+        dat.VerticalAlignment = auto.VerticalAlignment = VerticalAlignment.Bottom;
         Body.Children.Add(FieldGroup(L("匹配模式"), Dashboard.Pair(dat, loader, 460)));
         Body.Children.Add(FieldGroup(L("自动更新"), Dashboard.Pair(auto, hours, 460)));
         var upgrade = ActionButton(L("立即更新"), async () =>

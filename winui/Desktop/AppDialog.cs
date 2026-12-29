@@ -32,6 +32,12 @@ internal sealed partial class AppDialog : Grid
 
         var heading = Views.Dashboard.Heading(title);
         heading.FontSize = Ui.Scale(20);
+        // A user-supplied profile name may span the entire compact window.
+        // Keep both the body and the commands reachable without losing the name.
+        heading.MaxLines = 2;
+        heading.TextTrimming = TextTrimming.CharacterEllipsis;
+        heading.IsTextTrimmedChanged += (_, _) =>
+            ToolTipService.SetToolTip(heading, heading.IsTextTrimmed ? title : null);
         close = Views.Dashboard.Quiet(L("关闭"), Cancel, "\uE711");
         close.Width = close.Height = 28;
         close.MinWidth = close.MinHeight = 0;
@@ -40,6 +46,11 @@ internal sealed partial class AppDialog : Grid
         Accept = ActionButton(action, SubmitAsync, true);
         Accept.Visibility = action.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var footer = ActionRow(cancel, Accept);
+        if (content is TextBox { AcceptsReturn: true, Height: > 0 } text)
+        {
+            text.MaxHeight = text.Height;
+            text.Height = double.NaN;
+        }
         var layout = new Grid
         {
             RowSpacing = 18,

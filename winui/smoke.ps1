@@ -125,9 +125,15 @@ try {
         $data = $work.CreateSubdirectory('host')
         Invoke-DesktopSmoke '--smoke-host' $data.FullName
         $shots = @(Get-ChildItem -LiteralPath $data.FullName -Filter '*.png' -File)
-        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|latency|health|popup|resume|pending|actions|local)$' })
+        $pages = @($shots | Where-Object { $_.BaseName -notmatch '-(drawer|bottom|modal|editor|viewer|latency|health|popup|resume|pending|actions|local|en)$' })
         if ('activity-resume' -notin $shots.BaseName) { throw "Missing activity navigation evidence" }
         if ($pages.Count -ne 108) { throw "Expected all 27 WinUI pages in both themes and window sizes, got $($pages.Count) images" }
+        foreach ($page in @($pages | Where-Object { $_.BaseName.EndsWith('-compact') })) {
+            if ("$($page.BaseName)-en" -notin $shots.BaseName) { throw "Missing English view for $($page.BaseName)" }
+        }
+        foreach ($shot in @('tray-english-popup', 'activity-english-modal')) {
+            if ($shot -notin $shots.BaseName) { throw "Missing English view for $shot" }
+        }
         foreach ($theme in @('', '-dark')) {
             foreach ($shot in @("appearance-compact${theme}-bottom", "tray${theme}-popup", "tray-modules${theme}-popup")) {
                 if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
@@ -136,7 +142,8 @@ try {
                 $suffix = "${size}${theme}"
                 foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "profile-proxy${suffix}",
                     "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
-                    "profiles${suffix}-modal", "resources${suffix}-health", "resources${suffix}-pending",
+                    "profiles${suffix}-modal", "profiles${suffix}-editor", "profiles${suffix}-viewer", "processes${suffix}-drawer",
+                    "resources${suffix}-health", "resources${suffix}-pending",
                     "resources${suffix}-actions", "network${suffix}-actions", "dns-sniffer${suffix}-actions",
                     "kernel-settings${suffix}-actions", "devices${suffix}-drawer")) {
                     if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
@@ -146,6 +153,7 @@ try {
         if ($EvidenceDirectory) {
             [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
             $shots | Copy-Item -Destination $EvidenceDirectory
+            Copy-Item -LiteralPath (Join-Path $data.FullName 'layout.tsv') -Destination $EvidenceDirectory
         }
         return
     }

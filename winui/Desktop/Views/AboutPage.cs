@@ -12,7 +12,7 @@ internal sealed partial class AboutPage : NativePage
     private readonly TextBlock status = Caption("");
     private readonly TextBlock notes = Label("", true);
     private readonly Button check, download, install;
-    private readonly ToggleSwitch beta = new() { MinWidth = 0, Width = 40, OnContent = "", OffContent = "" };
+    private readonly ToggleSwitch beta = new() { OnContent = "", OffContent = "" };
     private readonly Grid channel;
     private readonly ContentControl actions = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private bool includeBeta, busy;

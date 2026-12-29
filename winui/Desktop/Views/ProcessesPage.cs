@@ -100,7 +100,12 @@ internal sealed class ActiveConnections
             await run(group);
         });
         command.Content = button;
-        if (byProcess) details = Card("", detail, command, history);
+        if (byProcess)
+        {
+            AutomationProperties.SetAutomationId(list, "ProcessList");
+            AutomationProperties.SetAutomationId(button, "ProcessRule");
+            details = Card("", detail, history);
+        }
         else
         {
             AutomationProperties.SetAutomationId(list, "DeviceList");
@@ -208,12 +213,10 @@ internal sealed class ActiveConnections
         layout.Children.Add(heading);
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
-        if (!byProcess)
-        {
-            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(command, 2);
-            layout.Children.Add(command);
-        }
+        // Keep the action accessible even when paths and hosts fill the viewport.
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(command, 2);
+        layout.Children.Add(command);
         var pane = new Border
         {
             Style = StyleFor("PanelCard"),

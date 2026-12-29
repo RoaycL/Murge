@@ -356,16 +356,17 @@ internal sealed partial class ProvidersPage : NativePage
                 var total = Cell(entry.Count, true);
                 total.FontSize = Ui.Scale(10);
                 var title = Dashboard.Line(caption, total);
-                title.ColumnDefinitions[0].Width = GridLength.Auto;
-                title.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
-                title.ColumnSpacing = 8;
+                title.ColumnSpacing = entry.Count.Length == 0 ? 0 : 8;
                 name.Content = title;
                 name.Padding = new Thickness(0);
                 name.BorderThickness = new Thickness(0);
-                name.HorizontalAlignment = name.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                name.HorizontalAlignment = HorizontalAlignment.Stretch;
+                name.HorizontalContentAlignment = HorizontalAlignment.Left;
                 name.MinWidth = 0;
                 name.MinHeight = 26;
-                name.SizeChanged += (_, e) => caption.MaxWidth = Math.Max(40, e.NewSize.Width - Ui.Scale(43));
+                // Let real counts take their natural width before trimming the name.
+                // Script sources can be arbitrarily long, so leave room for both.
+                name.SizeChanged += (_, e) => total.MaxWidth = e.NewSize.Width / 2;
                 var (origin, tail) = entry.PathParts;
                 string hint = $"{entry.Name}  {entry.Count}  {origin}{tail}";
                 AutomationProperties.SetName(name, hint);

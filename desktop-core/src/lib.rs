@@ -468,7 +468,7 @@ fn initialize(app: &desktop::AppHandle) {
             let selection = version_selection.clone();
             let workspace = kernel_workspace.clone();
             profiles.set_semantic_validator(std::sync::Arc::new(
-                move |document, profile_id: Option<String>| {
+                move |document, target: profile_service::ValidationTarget| {
                     let resolver = resolver.clone();
                     let service_client = service_client.clone();
                     let handle = validate_handle.clone();
@@ -484,11 +484,10 @@ fn initialize(app: &desktop::AppHandle) {
                             .ok_or_else(|| error::IpcError::internal("配置校验服务未就绪"))?
                             .clone();
                         let effective = live_config::build_validation_profile(
-                            &document,
-                            profile_id.as_deref(),
-                            &overrides,
-                            &models,
+                            &document, &target, &overrides, &models,
                         )?;
+                        let explain =
+                            |error| profile_check::explain_rule_error(error, &effective, &target);
                         let (channel, specific) = selection();
                         let version = match channel.as_str() {
                             "specific" => specific,
@@ -502,7 +501,7 @@ fn initialize(app: &desktop::AppHandle) {
                             {
                                 Ok(()) => return Ok(()),
                                 Err(error) if error.parts().0 == error::code::INVALID_ARGUMENT => {
-                                    return Err(error)
+                                    return Err(explain(error))
                                 }
                                 Err(error) => {
                                     crate::diag!(
@@ -533,6 +532,7 @@ fn initialize(app: &desktop::AppHandle) {
                             &effective,
                         )
                         .await
+                        .map_err(explain)
                     })
                 },
             ));
@@ -547,8 +547,7 @@ fn initialize(app: &desktop::AppHandle) {
     // Push-stream transports + event forwarders. The endpoint binds
     // the coerced core-settings controller (rebuilt on kernel
     // transitions by the Phase 3D slice), exactly like the REST client.
-    let streams = events::MihomoStreams::new(mihomo.logs.clone());
-    events::record_logs(&streams, file_logs.clone());
+    let streams = events::MihomoStreams::new(mihomo.logs.clone(), Some(file_logs.clone()));
     // Bind before opening the sockets. Capturing just the service avoids an
     // AppHandle -> streams -> AppHandle cycle and cannot drop the first sample.
     let usage = std::sync::Arc::new(usage);

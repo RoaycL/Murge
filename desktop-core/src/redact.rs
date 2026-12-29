@@ -266,66 +266,73 @@ mod tests {
 // Log redaction — the `shared/log-redaction.ts` port (disk-log + export mask)
 // ---------------------------------------------------------------------------
 
-static SENSITIVE_KEY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+use std::sync::LazyLock;
 
-/// The `SENSITIVE_KEY` regex (`/(access[_-]?token|api[_-]?key|authorization|cookie|password|secret|token)/i`).
 fn is_sensitive_query_key(name: &str) -> bool {
-    SENSITIVE_KEY
-        .get_or_init(|| {
-            regex::Regex::new(
-                r"(access[_-]?token|api[_-]?key|authorization|cookie|password|secret|token)",
-            )
-            .expect("sensitive-key regex compiles")
-        })
-        .is_match(name)
+    static SENSITIVE_KEY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(access[_-]?token|api[_-]?key|authorization|cookie|password|secret|token)",
+        )
+        .expect("sensitive-key regex compiles")
+    });
+    SENSITIVE_KEY.is_match(name)
 }
 
 /// Best-effort credential masking shared by renderer exports and disk logs.
-/// The five ordered passes of the TS implementation, byte-comparable.
+/// Compile the fixed patterns once. Unmatched stages borrow their input and
+/// only the final string outlives this call, even on a busy controller stream.
 pub fn redact_log_text(input: &str) -> String {
     // 1. Bearer/Basic credentials.
-    let bearer = regex::Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
-        .expect("bearer regex compiles");
-    let text = bearer.replace_all(input, "${1} [REDACTED]").to_string();
+    static BEARER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+            .expect("bearer regex compiles")
+    });
+    let text = BEARER.replace_all(input, "${1} [REDACTED]");
 
     // 2. Secret-looking query parameters.
-    let query = regex::Regex::new(r"([?&])([^=&\s]+)=([^&\s]*)").expect("query regex compiles");
-    let text = query
-        .replace_all(&text, |captures: &regex::Captures| {
-            let separator = captures.get(1).map(|m| m.as_str()).unwrap_or("");
-            let key = captures.get(2).map(|m| m.as_str()).unwrap_or("");
-            if is_sensitive_query_key(key) {
-                format!("{separator}{key}=[REDACTED]")
-            } else {
-                captures
-                    .get(0)
-                    .map(|m| m.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            }
-        })
-        .to_string();
+    static QUERY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"([?&])([^=&\s]+)=([^&\s]*)").expect("query regex compiles")
+    });
+    let text = QUERY.replace_all(&text, |captures: &regex::Captures| {
+        let separator = captures.get(1).map(|m| m.as_str()).unwrap_or("");
+        let key = captures.get(2).map(|m| m.as_str()).unwrap_or("");
+        if is_sensitive_query_key(key) {
+            format!("{separator}{key}=[REDACTED]")
+        } else {
+            captures
+                .get(0)
+                .map(|m| m.as_str())
+                .unwrap_or("")
+                .to_string()
+        }
+    });
 
     // 3. Key/value pairs whose key looks secret-bearing.
-    let kv = regex::Regex::new(
+    static KV: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
         r"(?i)\b((?:authorization|cookie)|[\w-]*(?:token|secret|password|api[_-]?key|private[_-]?key|pre[_-]?shared[_-]?key|auth[_-]?key)[\w-]*)\s*[:=]\s*([^&\s,;]+)",
     )
-    .expect("kv regex compiles");
-    let text = kv.replace_all(&text, "${1}=[REDACTED]").to_string();
+    .expect("kv regex compiles")
+    });
+    let text = KV.replace_all(&text, "${1}=[REDACTED]");
 
     // 3b. Tailscale auth / API keys appear without a key name.
-    let tskey = regex::Regex::new(r"\btskey-[A-Za-z0-9-]+").expect("tskey regex compiles");
-    let text = tskey.replace_all(&text, "tskey-[REDACTED]").to_string();
+    static TSKEY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\btskey-[A-Za-z0-9-]+").expect("tskey regex compiles")
+    });
+    let text = TSKEY.replace_all(&text, "tskey-[REDACTED]");
 
     // 4. Inline userinfo (`https://user:pass@host`).
-    let userinfo =
-        regex::Regex::new(r"(?i)\b(https?://)([^/@\s]+)@").expect("userinfo regex compiles");
-    let text = userinfo.replace_all(&text, "${1}[REDACTED]@").to_string();
+    static USERINFO: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(https?://)([^/@\s]+)@").expect("userinfo regex compiles")
+    });
+    let text = USERINFO.replace_all(&text, "${1}[REDACTED]@");
 
     // 5. Generated mihomo controller secrets are fixed-width lowercase hex.
     // Mask them even when an upstream error omitted the key name.
-    let hex64 = regex::Regex::new(r"(?i)\b[0-9a-f]{64}\b").expect("hex regex compiles");
-    hex64.replace_all(&text, "[REDACTED]").to_string()
+    static HEX64: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b[0-9a-f]{64}\b").expect("hex regex compiles"));
+    HEX64.replace_all(&text, "[REDACTED]").into_owned()
 }
 
 #[cfg(test)]

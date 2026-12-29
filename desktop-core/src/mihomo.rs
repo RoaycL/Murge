@@ -375,11 +375,11 @@ pub fn parse_mihomo_traffic(input: Value) -> Result<Value, IpcError> {
 }
 
 /// Log stream frame: every field optional; `type` restricted to the 4 levels.
-pub fn parse_mihomo_log(input: &Value) -> Result<Value, IpcError> {
+pub fn parse_mihomo_log(input: Value) -> Result<Value, IpcError> {
     if !input.is_object() {
         return Err(invalid_upstream(
             "log",
-            format!("Expected object, received {}", type_of(input)),
+            format!("Expected object, received {}", type_of(&input)),
         ));
     }
     if let Some(kind) = input.get("type") {
@@ -391,7 +391,7 @@ pub fn parse_mihomo_log(input: &Value) -> Result<Value, IpcError> {
             ));
         }
     }
-    Ok(input.clone())
+    Ok(input)
 }
 
 // ---------------------------------------------------------------------------

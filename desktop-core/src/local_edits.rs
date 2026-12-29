@@ -45,7 +45,7 @@ pub const TAILNET_DOMAIN: &str = "ts.net";
 const MAGIC_DNS: &str = "100.100.100.100";
 
 /// Policies every config can target without defining them.
-const BUILTIN_TARGETS: [&str; 6] = [
+pub(crate) const BUILTIN_TARGETS: [&str; 6] = [
     "DIRECT",
     "REJECT",
     "REJECT-DROP",
@@ -1567,6 +1567,28 @@ mod tests {
         assert_eq!(rules[0], "DOMAIN-SUFFIX,home.lan,家里WG");
         assert_eq!(rules.len(), 5);
         assert_eq!(report.skipped_rules, vec!["r-DOMAIN,x.com,Nope"]);
+    }
+
+    #[test]
+    fn local_rule_is_skipped_only_while_its_target_is_unavailable() {
+        let settings = LocalSettings {
+            rules: vec![rule("DOMAIN,x.invalid,CloudCone")],
+            ..LocalSettings::default()
+        };
+        let absent = "rules:\n  - MATCH,DIRECT\n";
+        let (text, report) = apply_to_document(absent, &settings, Some("first"));
+        assert!(!text.contains("CloudCone"));
+        assert_eq!(report.skipped_rules, [settings.rules[0].id.clone()]);
+        assert!(report.warnings[0].contains("CloudCone"));
+        let present = format!(
+            "proxy-groups: [{{name: CloudCone, type: select, proxies: [DIRECT]}}]\n{absent}"
+        );
+        let (text, report) = apply_to_document(&present, &settings, Some("second"));
+        assert!(report.skipped_rules.is_empty());
+        assert_eq!(
+            parse_yaml_to_object(&text).unwrap()["rules"][0],
+            settings.rules[0].rule
+        );
     }
 
     #[test]

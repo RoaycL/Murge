@@ -18,7 +18,7 @@ use crate::mihomo;
 use crate::network_metadata::NetworkMetadataService;
 use crate::override_service::OverrideService;
 use crate::paths::AppPaths;
-use crate::profile_service::ProfilesService;
+use crate::profile_service::{ProfilesService, ValidationTarget};
 use crate::settings::{AppSettingsPatch, SettingsStore};
 use crate::startup::StartupService;
 use crate::usage;
@@ -577,16 +577,18 @@ pub async fn dispatch(
             let request = arg(payload, 0).ok_or_else(|| {
                 IpcError::invalid_argument("profiles:import requires a request object")
             })?;
-            if let Some(document) = request.get("document").and_then(Value::as_str) {
-                profiles.check_semantics(document, None).await?;
-            }
-            let previous_active = active_profile_id(profiles)?;
-            let meta = profiles.import(request)?;
-            if request
+            let activate = request
                 .get("activate")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            if let Some(document) = request.get("document").and_then(Value::as_str) {
+                profiles
+                    .check_semantics(document, ValidationTarget::import(activate))
+                    .await?;
+            }
+            let previous_active = profiles.active_id()?;
+            let meta = profiles.import(request)?;
+            if activate {
                 let result = profile_reload_step(
                     profiles,
                     overrides,
@@ -626,7 +628,7 @@ pub async fn dispatch(
                 let _gate = runtime_update_guard().await?;
                 return profiles.commit_import(fetched, false).await;
             }
-            let previous_active = active_profile_id(profiles)?;
+            let previous_active = profiles.active_id()?;
             let meta = profiles.commit_import(download.await?, true).await?;
             if let Err(error) = profile_reload_step(
                 profiles,
@@ -662,9 +664,11 @@ pub async fn dispatch(
             let _gate = runtime_update_guard().await?;
             let id = required_string(payload, 0, "profiles:activate id")?;
             if let Some(document) = profiles.get(&id)?["document"].as_str() {
-                profiles.check_semantics(document, Some(&id)).await?;
+                profiles
+                    .check_semantics(document, ValidationTarget::Live(Some(id.clone())))
+                    .await?;
             }
-            let previous_active = active_profile_id(profiles)?;
+            let previous_active = profiles.active_id()?;
             let meta = profiles.activate(&id)?;
             let result = profile_reload_step(
                 profiles,
@@ -749,9 +753,12 @@ pub async fn dispatch(
                 .collect();
             let id = required_string(payload, 0, "profiles:edit-document id")?;
             profiles
-                .check_semantics(&profiles.preview_edit(&id, &edits)?, Some(&id))
+                .check_semantics(
+                    &profiles.preview_edit(&id, &edits)?,
+                    ValidationTarget::Live(Some(id.clone())),
+                )
                 .await?;
-            let previous_active = active_profile_id(profiles)?;
+            let previous_active = profiles.active_id()?;
             let previous_document = profiles.get(&id)?["document"]
                 .as_str()
                 .unwrap_or_default()
@@ -790,20 +797,20 @@ pub async fn dispatch(
         "profiles:replace-document" => {
             let _gate = runtime_update_guard().await?;
             let id = required_string(payload, 0, "profiles:replace-document id")?;
-            profiles
-                .check_semantics(&string_arg(payload, 1).unwrap_or_default(), Some(&id))
-                .await?;
-            let previous_active = active_profile_id(profiles)?;
+            let document = required_string(payload, 1, "profiles:replace-document YAML")?;
+            let previous_active = profiles.active_id()?;
+            let target = ValidationTarget::save(&id, previous_active.as_deref());
+            let is_live = target != ValidationTarget::Source;
+            profiles.check_semantics(&document, target).await?;
             let previous_document = profiles.get(&id)?["document"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            let meta =
-                profiles.replace_document(&id, &string_arg(payload, 1).unwrap_or_default())?;
+            let meta = profiles.replace_document(&id, &document)?;
             // The active profile, or a 机场 whose nodes the active config carries.
             // The active profile may be an airport too: re-checked like any other.
             let is_airport = previous_active.is_some() && airport_in_use(&id);
-            if previous_active.as_deref() == Some(id.as_str()) || is_airport {
+            if is_live || is_airport {
                 if is_airport {
                     check_airport_consumer(profiles, &id, &previous_document).await?;
                 }
@@ -828,9 +835,8 @@ pub async fn dispatch(
             // base, so a later broken save there is kept for fixing on reopen.
             if let Some(stored) = profiles.get(&id)?["document"].as_str() {
                 let root = crate::external_editor::staging_root(_paths.app_data_root.as_deref());
-                let submitted = string_arg(payload, 1).unwrap_or_default();
                 if let Err(error) =
-                    crate::external_editor::note_applied(&root, &id, &submitted, stored)
+                    crate::external_editor::note_applied(&root, &id, &document, stored)
                 {
                     crate::diag!("[profiles] working copy base for {id} not updated: {error}");
                 }
@@ -845,9 +851,21 @@ pub async fn dispatch(
             &string_arg(payload, 1).unwrap_or_default(),
         ),
         "profiles:validate" => {
-            let document = string_arg(payload, 0).unwrap_or_default();
+            let document = required_string(payload, 0, "profiles:validate YAML")?;
+            let target = match arg(payload, 1) {
+                None | Some(Value::Null) => ValidationTarget::Source,
+                Some(Value::String(id)) => {
+                    crate::profiles::sanitize_id(id)?;
+                    ValidationTarget::save(id, profiles.active_id()?.as_deref())
+                }
+                _ => {
+                    return Err(IpcError::invalid_argument(
+                        "profiles:validate id must be a string",
+                    ))
+                }
+            };
             let mut result = profiles.validate(&document)?;
-            if let Some(message) = profiles.semantic_error(&document, None).await? {
+            if let Some(message) = profiles.semantic_error(&document, target).await? {
                 result["ok"] = Value::Bool(false);
                 if let Some(issues) = result["issues"].as_array_mut() {
                     issues.push(serde_json::json!({ "severity": "error", "message": message }));
@@ -1567,19 +1585,6 @@ fn resolve_group_test_urls(
     })
 }
 
-/// `ProfileAutoReloadGateway.currentActiveId`: the active meta id.
-fn active_profile_id(profiles: &ProfilesService) -> Result<Option<String>, IpcError> {
-    let list = profiles.list()?;
-    Ok(list
-        .as_array()
-        .and_then(|metas| {
-            metas
-                .iter()
-                .find(|meta| meta["active"].as_bool() == Some(true))
-        })
-        .and_then(|meta| meta["id"].as_str().map(str::to_string)))
-}
-
 /// Restore the active pointer (the `restoreActive` rollback).
 fn restore_active(profiles: &ProfilesService, previous: &Option<String>) {
     match previous {
@@ -1662,15 +1667,17 @@ pub(crate) async fn refresh_subscription(
     let _refresh = SUBSCRIPTION_REFRESH.lock().await;
     let fetched = profiles.fetch_from_source(id).await?;
     let _gate = runtime_update_guard().await?;
-    let previous_active = active_profile_id(profiles)?;
-    let (meta, previous_document) = profiles.commit_fetched(id, fetched)?;
+    let previous_active = profiles.active_id()?;
+    let target = ValidationTarget::save(id, previous_active.as_deref());
+    let is_live = target != ValidationTarget::Source;
+    let (meta, previous_document) = profiles.commit_fetched(id, fetched, target).await?;
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
     // The active profile may be an airport too: its stored nodes feed the
     // provider named after it, so it is re-checked like any other airport.
     let is_airport = previous_active.is_some() && airport_in_use(id);
-    if (previous_active.as_deref() == Some(id) || is_airport)
+    if (is_live || is_airport)
         && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
     {
         if is_airport {
@@ -2949,7 +2956,7 @@ mod tests {
     async fn a_document_the_core_rejects_is_never_imported() {
         let f = fixtures();
         f.profiles
-            .set_semantic_validator(Arc::new(|_document: String, _id: Option<String>| {
+            .set_semantic_validator(Arc::new(|_document, _target| {
                 Box::pin(async { Err(IpcError::invalid_argument("proxy group [A] not found")) })
             }));
         let call = |channel: &'static str, payload: Value| {
@@ -3645,6 +3652,94 @@ mod tests {
         assert!(
             mihomo::parse_config_patch(&serde_json::json!({ "bind-address": "0.0.0.0" })).is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn inactive_refresh_and_save_validate_the_source_but_activation_validates_layers() {
+        use serde_json::json;
+        let source = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let (url, _server) =
+            crate::subscription::test_support::start_http_stub(200, vec![], source.into());
+        let mut f = fixtures();
+        Arc::get_mut(&mut f.profiles).unwrap().set_fetcher(
+            crate::subscription::SubscriptionFetcher::for_testing(
+                Arc::new(|_| Vec::new()),
+                5000,
+                1024 * 1024,
+            ),
+        );
+        let active = f
+            .profiles
+            .import(&json!({"name":"primary","document":source,"activate":true}))
+            .unwrap();
+        let overrides = OverrideService::new(None);
+        overrides
+            .create(&json!({"name":"route","kind":"yaml","scope":"global",
+            "content":"+rules:\n  - DOMAIN,example.invalid,Telegram\n"}))
+            .unwrap();
+        let models = enhancements::ModelStores::new(None);
+        models
+            .core
+            .set(
+                &json!({"controllerSecret":"a".repeat(64)}),
+                enhancements::coerce_core_settings,
+            )
+            .unwrap();
+        // Exercise production composition. Only the external -t subprocess is simulated.
+        f.profiles
+            .set_semantic_validator(Arc::new(move |yaml, target| {
+                let result =
+                    live_config::build_validation_profile(&yaml, &target, &overrides, &models)
+                        .and_then(|effective| {
+                            if effective.contains("Telegram") || effective.contains("BadGroup") {
+                                return Err(crate::profile_check::explain_rule_error(
+                                    IpcError::invalid_argument("stdout: proxy rules[0] not found"),
+                                    &effective,
+                                    &target,
+                                ));
+                            }
+                            Ok(())
+                        });
+                Box::pin(async move { result })
+            }));
+        let meta = call_dispatch(&f, "profiles:import-from-url", json!(["other", url, false]))
+            .await
+            .unwrap();
+        let id = meta["id"].as_str().unwrap();
+        let validate = |id: &str| call_dispatch(&f, "profiles:validate", json!([source, id]));
+        assert_eq!(validate(id).await.unwrap()["ok"], true);
+        assert_eq!(
+            validate(active["id"].as_str().unwrap()).await.unwrap()["ok"],
+            false
+        );
+        let invalid = call_dispatch(
+            &f,
+            "profiles:replace-document",
+            json!([id, "rules:\n  - MATCH,BadGroup\n"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(invalid.0.contains("BadGroup") && invalid.0.contains("原始配置"));
+        call_dispatch(
+            &f,
+            "profiles:replace-document",
+            json!([id, "rules:\n  - MATCH,REJECT\n"]),
+        )
+        .await
+        .unwrap();
+        call_dispatch(&f, "profiles:update-from-source", json!([id]))
+            .await
+            .unwrap();
+        assert_eq!(f.profiles.get(id).unwrap()["document"], source);
+        let error = call_dispatch(&f, "profiles:activate", json!([id]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.0.contains("Telegram") && error.0.contains("全局覆写"),
+            "{}",
+            error.0
+        );
+        assert_eq!(f.profiles.get_active().unwrap()["meta"]["id"], active["id"]);
     }
 
     #[tokio::test]

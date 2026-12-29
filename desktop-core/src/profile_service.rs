@@ -30,15 +30,37 @@ use crate::redact::{is_redacted_url, redact_credentials};
 use crate::subscription::SubscriptionFetcher;
 use crate::validate::{throw_if_invalid, validate_document};
 
-/// The mihomo `-t` gate (`setSemanticValidator`): resolves `Err` with
-/// mihomo's own message when the real core rejects a document. It is handed
-/// the profile document plus the profile id it belongs to (`None` for a
-/// profile that does not exist yet), and checks the document as the core
-/// would load it: overrides, local nodes/rules/groups and HTTPS 解密 layered
-/// on top. A check that could not run at all answers with any OTHER error
-/// code, and the gate treats that as "no opinion" — see `semantic_error`.
+/// A new profile can be activated before it has an ID. Never infer the
+/// validation scope from the presence or absence of an ID.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ValidationTarget {
+    Source,
+    Live(Option<String>),
+}
+
+impl ValidationTarget {
+    pub fn import(activate: bool) -> Self {
+        if activate {
+            Self::Live(None)
+        } else {
+            Self::Source
+        }
+    }
+
+    pub fn save(id: &str, active: Option<&str>) -> Self {
+        match active {
+            Some(active) if active.eq_ignore_ascii_case(id) => Self::Live(Some(active.to_owned())),
+            _ => Self::Source,
+        }
+    }
+}
+
+/// Both targets run the real core's `-t` check when available.
 pub type SemanticValidator = std::sync::Arc<
-    dyn Fn(String, Option<String>) -> futures_util::future::BoxFuture<'static, Result<(), IpcError>>
+    dyn Fn(
+            String,
+            ValidationTarget,
+        ) -> futures_util::future::BoxFuture<'static, Result<(), IpcError>>
         + Send
         + Sync,
 >;
@@ -56,6 +78,7 @@ pub struct FetchedSource {
     refresh_url: String,
     previous_document: String,
     fetched: crate::subscription::FetchSubscriptionResult,
+    checked_source: bool,
 }
 
 pub struct ProfilesService {
@@ -127,9 +150,9 @@ impl ProfilesService {
     pub async fn check_semantics(
         &self,
         document: &str,
-        profile_id: Option<&str>,
+        target: ValidationTarget,
     ) -> ProfileResult<()> {
-        match self.semantic_error(document, profile_id).await? {
+        match self.semantic_error(document, target).await? {
             Some(message) => Err(IpcError::invalid_argument(format!(
                 "配置校验失败：{message}"
             ))),
@@ -147,7 +170,8 @@ impl ProfilesService {
             return Ok(());
         };
         let id = active["meta"]["id"].as_str().filter(|id| !id.is_empty());
-        self.check_semantics(document, id).await
+        self.check_semantics(document, ValidationTarget::Live(id.map(str::to_owned)))
+            .await
     }
 
     /// The core's rejection message, if any (`None` without a gate or when
@@ -161,7 +185,7 @@ impl ProfilesService {
     pub async fn semantic_error(
         &self,
         document: &str,
-        profile_id: Option<&str>,
+        target: ValidationTarget,
     ) -> ProfileResult<Option<String>> {
         let Some(validator) = self.semantic.get().cloned() else {
             return Ok(None);
@@ -169,8 +193,7 @@ impl ProfilesService {
         if !validate_document(document)?.ok {
             return Ok(None);
         }
-        let Err(error) = validator(document.to_string(), profile_id.map(str::to_string)).await
-        else {
+        let Err(error) = validator(document.to_string(), target).await else {
             return Ok(None);
         };
         let (code, message) = error.parts();
@@ -194,6 +217,11 @@ impl ProfilesService {
     pub fn list(&self) -> ProfileResult<Value> {
         let _guard = self.guard();
         Ok(json!(self.repository.list()?))
+    }
+
+    pub fn active_id(&self) -> ProfileResult<Option<String>> {
+        let _guard = self.guard();
+        self.repository.checked_active_id()
     }
 
     pub fn get(&self, id: &str) -> ProfileResult<Value> {
@@ -261,7 +289,8 @@ impl ProfilesService {
         activate: bool,
     ) -> ProfileResult<Value> {
         let FetchedImport { name, url, fetched } = import;
-        self.check_semantics(&fetched.document, None).await?;
+        self.check_semantics(&fetched.document, ValidationTarget::import(activate))
+            .await?;
         let guard = self.guard();
         let meta = self
             .repository
@@ -296,22 +325,37 @@ impl ProfilesService {
         let fetched = crate::subscription::fetch_with_fallback(&self.fetcher, &refresh_url).await?;
         // Validate BEFORE writing so a failed update cannot corrupt the doc.
         throw_if_invalid(&validate_document(&fetched.document)?)?;
-        self.check_semantics(&fetched.document, Some(id)).await?;
+        // An inactive refresh can run its source-only core check without
+        // delaying unrelated mode changes. Live layers need the runtime gate.
+        let checked_source =
+            ValidationTarget::save(id, self.active_id()?.as_deref()) == ValidationTarget::Source;
+        if checked_source {
+            self.check_semantics(&fetched.document, ValidationTarget::Source)
+                .await?;
+        }
         Ok(FetchedSource {
             refresh_url,
             previous_document,
             fetched,
+            checked_source,
         })
     }
 
     /// The write half: re-resolves the source so a profile edited or
     /// re-pointed while the fetch was in flight is never overwritten with the
     /// old subscription's content.
-    pub fn commit_fetched(
+    pub async fn commit_fetched(
         &self,
         id: &str,
         fetched: FetchedSource,
+        target: ValidationTarget,
     ) -> ProfileResult<(Value, String)> {
+        // Re-evaluate against the active pointer held by the runtime gate.
+        // A stored-only check never authorizes a live reload.
+        if !fetched.checked_source || target != ValidationTarget::Source {
+            self.check_semantics(&fetched.fetched.document, target)
+                .await?;
+        }
         // Address edits do not take the runtime queue. Compare and write under
         // the same lock they use, and return the exact document for rollback.
         let _guard = self.guard();
@@ -367,12 +411,7 @@ impl ProfilesService {
         throw_if_invalid(&validate_document(document)?)?;
         // Compensate a failed pointer write by restoring the prior active
         // profile — the app never points at a half-activated profile.
-        let previous_active = self
-            .repository
-            .list()?
-            .into_iter()
-            .find(|meta| meta["active"] == Value::Bool(true))
-            .and_then(|meta| meta["id"].as_str().map(str::to_string));
+        let previous_active = self.repository.checked_active_id()?;
         match self.repository.activate(id) {
             Ok(meta) => Ok(meta),
             Err(error) => {
@@ -534,19 +573,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_import_must_pass_the_current_layers_not_the_download_time_layers() {
+    async fn an_immediately_activated_import_must_pass_the_current_layers() {
         let (_temp, service, id) = remote_fixture().await;
         let url = service.get_source_url(&id).unwrap();
         let fetched = service
             .fetch_import("next".into(), url.as_str().unwrap().into())
             .await
             .unwrap();
-        service.set_semantic_validator(std::sync::Arc::new(|_, _| {
+        service.set_semantic_validator(std::sync::Arc::new(|_, target| {
+            assert_eq!(target, ValidationTarget::Live(None));
             Box::pin(async { Err(IpcError::invalid_argument("incompatible override")) })
         }));
-        let error = service.commit_import(fetched, false).await.unwrap_err();
+        let error = service.commit_import(fetched, true).await.unwrap_err();
         assert!(error.parts().1.contains("incompatible override"));
         assert_eq!(service.list().unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_cannot_use_a_source_check_after_activation() {
+        let (_temp, service, id) = remote_fixture().await;
+        let old = "proxies: []\nrules:\n  - MATCH,REJECT\n";
+        service.replace_document(&id, old).unwrap();
+        service.set_semantic_validator(std::sync::Arc::new(|_, target| {
+            Box::pin(async move {
+                match target {
+                    ValidationTarget::Source => Ok(()),
+                    ValidationTarget::Live(_) => Err(IpcError::invalid_argument("missing target")),
+                }
+            })
+        }));
+        let fetched = service.fetch_from_source(&id).await.unwrap();
+        service.activate(&id).unwrap();
+        let target = ValidationTarget::save(&id, service.active_id().unwrap().as_deref());
+        let error = service
+            .commit_fetched(&id, fetched, target)
+            .await
+            .unwrap_err();
+        assert!(error.0.contains("missing target"));
+        assert_eq!(service.get_active().unwrap()["document"], old);
     }
 
     #[tokio::test]
@@ -554,7 +618,10 @@ mod tests {
         let (_temp, service, id) = remote_fixture().await;
         let fetched = service.fetch_from_source(&id).await.unwrap();
         service.delete(&id).unwrap();
-        assert!(service.commit_fetched(&id, fetched).is_err());
+        assert!(service
+            .commit_fetched(&id, fetched, ValidationTarget::Source)
+            .await
+            .is_err());
         assert!(service.list().unwrap().as_array().unwrap().is_empty());
     }
 
@@ -565,11 +632,17 @@ mod tests {
         let fetched = service.fetch_from_source(&id).await.unwrap();
         let edited = "proxies: []\nrules: [MATCH,REJECT]\n";
         service.replace_document(&id, edited).unwrap();
-        assert!(service.commit_fetched(&id, fetched).is_err());
+        assert!(service
+            .commit_fetched(&id, fetched, ValidationTarget::Source)
+            .await
+            .is_err());
         assert_eq!(service.get(&id).unwrap()["document"], edited);
 
         let retry = service.fetch_from_source(&id).await.unwrap();
-        service.commit_fetched(&id, retry).unwrap();
+        service
+            .commit_fetched(&id, retry, ValidationTarget::Source)
+            .await
+            .unwrap();
         assert_eq!(
             service.get(&id).unwrap()["document"],
             "proxies: []\nrules: [MATCH,DIRECT]\n"
@@ -591,9 +664,12 @@ mod tests {
     async fn semantic_gate_reports_the_core_rejection() {
         let (_temp, service) = service();
         // No gate attached (dev/other platforms): structural checks only.
-        assert!(service.check_semantics("port: 7890\n", None).await.is_ok());
+        assert!(service
+            .check_semantics("port: 7890\n", ValidationTarget::Source)
+            .await
+            .is_ok());
         service.set_semantic_validator(std::sync::Arc::new(
-            |document: String, _id: Option<String>| {
+            |document: String, _target: ValidationTarget| {
                 Box::pin(async move {
                     if document.contains("bad-rule") {
                         Err(IpcError::invalid_argument("rules[0] [bad-rule] error"))
@@ -603,9 +679,12 @@ mod tests {
                 })
             },
         ));
-        assert!(service.check_semantics("port: 7890\n", None).await.is_ok());
+        assert!(service
+            .check_semantics("port: 7890\n", ValidationTarget::Source)
+            .await
+            .is_ok());
         let error = service
-            .check_semantics("rules:\n  - bad-rule\n", None)
+            .check_semantics("rules:\n  - bad-rule\n", ValidationTarget::Source)
             .await
             .unwrap_err();
         assert!(error.0.contains("配置校验失败"), "{}", error.0);
@@ -613,7 +692,7 @@ mod tests {
         // A structurally broken document keeps the structural wording.
         assert_eq!(
             service
-                .semantic_error("\t- tab bad-rule\n", None)
+                .semantic_error("\t- tab bad-rule\n", ValidationTarget::Source)
                 .await
                 .unwrap(),
             None
@@ -623,12 +702,12 @@ mod tests {
     #[tokio::test]
     async fn active_check_hands_the_gate_the_active_profile_and_its_id() {
         let (_temp, service) = service();
-        type Calls = std::sync::Mutex<Vec<(String, Option<String>)>>;
+        type Calls = std::sync::Mutex<Vec<(String, ValidationTarget)>>;
         let seen: std::sync::Arc<Calls> = Default::default();
         let record = seen.clone();
         service.set_semantic_validator(std::sync::Arc::new(
-            move |document: String, id: Option<String>| {
-                record.lock().unwrap().push((document.clone(), id));
+            move |document: String, target: ValidationTarget| {
+                record.lock().unwrap().push((document.clone(), target));
                 Box::pin(async move {
                     if document.contains("reject-me") {
                         Err(IpcError::invalid_argument("proxy [WG] missing private-key"))
@@ -652,7 +731,7 @@ mod tests {
         let calls = seen.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].0.contains("port: 7890"));
-        assert_eq!(calls[0].1.as_deref(), Some(id.as_str()));
+        assert_eq!(calls[0].1, ValidationTarget::Live(Some(id)));
     }
 
     #[tokio::test]
@@ -661,7 +740,7 @@ mod tests {
         // refused: none of it is the document's fault, so the import stands.
         let (_temp, service) = service();
         service.set_semantic_validator(std::sync::Arc::new(
-            |_document: String, _id: Option<String>| {
+            |_document: String, _target: ValidationTarget| {
                 Box::pin(async move {
                     Err(IpcError::code(
                         crate::error::code::KERNEL_SPAWN_FAILED,
@@ -671,10 +750,16 @@ mod tests {
             },
         ));
         assert_eq!(
-            service.semantic_error("port: 7890\n", None).await.unwrap(),
+            service
+                .semantic_error("port: 7890\n", ValidationTarget::Source)
+                .await
+                .unwrap(),
             None
         );
-        service.check_semantics("port: 7890\n", None).await.unwrap();
+        service
+            .check_semantics("port: 7890\n", ValidationTarget::Source)
+            .await
+            .unwrap();
         service
             .import(&import_request("Home", "port: 7890\n"))
             .expect("a core that cannot be asked keeps the import working");

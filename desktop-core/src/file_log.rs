@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use crate::redact::redact_log_text;
 
@@ -30,6 +30,9 @@ const RETAIN_RATIO: f64 = 0.5;
 const TRUNCATE_MARKER: &[u8] =
     b"\n[LOG] Earlier entries were removed because the file size limit was reached.\n";
 const LINE_CAP: usize = 64 * 1024;
+// Slow storage must not turn the controller's continuous /logs feed into
+// an unbounded producer. Count payload bytes plus a minimum cost per record.
+const STREAM_BUDGET: usize = 2 * 1024 * 1024;
 
 /// The app log that [`diag!`](crate::diag) lines are copied into. Release
 /// builds run under the Windows GUI subsystem, where stderr goes nowhere, so
@@ -258,6 +261,7 @@ enum Request {
         kind: FileLogKind,
         at: i64,
         data: Vec<u8>,
+        permit: Option<OwnedSemaphorePermit>,
     },
     // Same FIFO as writes: producer scheduling cannot reorder a sequence number
     // relative to its send. An abandoned receiver does not stall later barriers.
@@ -274,6 +278,7 @@ pub struct FileLogService {
     directory: PathBuf,
     now: NowFn,
     tx: mpsc::UnboundedSender<Request>,
+    stream_budget: Arc<Semaphore>,
 }
 
 impl FileLogService {
@@ -301,7 +306,12 @@ impl FileLogService {
             retention_days,
             rx,
         ));
-        Arc::new(FileLogService { directory, now, tx })
+        Arc::new(FileLogService {
+            directory,
+            now,
+            tx,
+            stream_budget: Arc::new(Semaphore::new(STREAM_BUDGET)),
+        })
     }
 
     /// `[ISO] [LEVEL] [module] message` — the console-bridge + bootstrap line.
@@ -319,7 +329,7 @@ impl FileLogService {
     /// The kernel `/logs` sink (`fileLogs.writeCore`): `time` parsed to an ISO
     /// stamp (invalid falls back to now), level from `type` ?? `level` ??
     /// `info` uppercased, body from `payload` ?? `message` trimmed end.
-    pub fn write_core(&self, message: &Value) {
+    fn core_line(&self, message: &Value) -> String {
         let time = message
             .get("time")
             .and_then(Value::as_str)
@@ -337,10 +347,30 @@ impl FileLogService {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim_end();
-        self.enqueue(
-            FileLogKind::Core,
-            format!("[{timestamp}] [{level}] {body}\n"),
-        );
+        format!("[{timestamp}] [{level}] {body}\n")
+    }
+
+    pub fn write_core(&self, message: &Value) {
+        self.enqueue(FileLogKind::Core, self.core_line(message));
+    }
+
+    /// Only the log socket waits for space. Neither the UI nor the usage
+    /// streams can be held up by a slow disk or a burst of controller output.
+    pub async fn write_stream(&self, message: &Value) {
+        let data = log_bytes(&self.core_line(message));
+        let cost = (data.capacity() + 128).min(STREAM_BUDGET) as u32;
+        let permit = self
+            .stream_budget
+            .clone()
+            .acquire_many_owned(cost)
+            .await
+            .expect("log budget is never closed");
+        let _ = self.tx.send(Request::Write {
+            kind: FileLogKind::Core,
+            at: (self.now)(),
+            data,
+            permit: Some(permit),
+        });
     }
 
     /// The Sub-Store worker sink (`fileLogs.writeSubStore`): stderr maps to
@@ -383,16 +413,24 @@ impl FileLogService {
 
     /// Render + cap + redact, then hand the bytes to the ordered queue.
     fn enqueue(&self, kind: FileLogKind, raw: String) {
-        // `raw.slice(0, 64 * 1024)` — UTF-16 code units in JS; chars here, on
-        // a char boundary by construction.
-        let truncated: String = raw.chars().take(LINE_CAP).collect();
-        let data = redact_log_text(&truncated).into_bytes();
         let _ = self.tx.send(Request::Write {
             kind,
             at: (self.now)(),
-            data,
+            data: log_bytes(&raw),
+            permit: None,
         });
     }
+}
+
+fn log_bytes(raw: &str) -> Vec<u8> {
+    let line = if raw.len() > LINE_CAP {
+        raw.char_indices()
+            .nth(LINE_CAP)
+            .map_or(raw, |(end, _)| &raw[..end])
+    } else {
+        raw
+    };
+    redact_log_text(line).into_bytes()
 }
 
 fn now_millis() -> i64 {
@@ -467,7 +505,12 @@ async fn consumer_loop(
             Request::Flush(reply) => {
                 let _ = reply.send(failure.clone());
             }
-            Request::Write { kind, at, data } => {
+            Request::Write {
+                kind,
+                at,
+                data,
+                permit: _permit,
+            } => {
                 let result = async {
                     if !initialized {
                         tokio::fs::create_dir_all(&directory)
@@ -663,6 +706,35 @@ mod tests {
             fixed_clock(),
         );
         (temp, service)
+    }
+
+    #[tokio::test]
+    async fn log_socket_waits_for_storage_without_blocking_app_or_dropping_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = FileLogService::new(temp.path().to_owned());
+        let held = service
+            .stream_budget
+            .clone()
+            .acquire_many_owned(STREAM_BUDGET as u32)
+            .await
+            .unwrap();
+        let message = json!({"payload":"after storage recovers"});
+        let mut pending = Box::pin(service.write_stream(&message));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut pending)
+                .await
+                .is_err()
+        );
+        service.write_app(FileLogLevel::Info, "not blocked", "app");
+        assert!(service.flush().await.unwrap().is_none());
+        assert!(!service.path_for(FileLogKind::Core).exists());
+        drop(held);
+        pending.await;
+        assert!(service.flush().await.unwrap().is_none());
+        assert!(std::fs::read_to_string(service.path_for(FileLogKind::Core))
+            .unwrap()
+            .contains("after storage recovers"));
+        assert_eq!(service.stream_budget.available_permits(), STREAM_BUDGET);
     }
 
     #[tokio::test]

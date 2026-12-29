@@ -14,6 +14,11 @@ internal sealed partial class ActivitySession
 
 internal sealed partial class ActivityPage
 {
+    private sealed record HistoryFilter(string Field, string Id, string Name)
+    {
+        internal long Bytes(JsonElement row) => GroupBytes(row, Field, Id);
+    }
+
     private Task ShowUsage() => OpenHistoryAsync(range => Call("usage-history:analysis", range));
 
     internal async Task OpenHistoryAsync(Func<string, Task<JsonElement>> read)
@@ -33,8 +38,7 @@ internal sealed partial class ActivityPage
         var breakdown = Stack();
         breakdown.Visibility = Visibility.Collapsed;
         var groups = Stack();
-        Func<JsonElement, long>? filter = null;
-        string filterName = "";
+        HistoryFilter? filter = null;
         int groupIndex = 0;
         long? selected = null;
         var apps = Stack();
@@ -56,6 +60,7 @@ internal sealed partial class ActivityPage
         {
             if (session.HistoryRange == index) return;
             session.HistoryRange = index;
+            filter = null;
             _ = Load();
         }, session.HistoryRange);
         var title = Caption(L("使用历史"));
@@ -136,7 +141,7 @@ internal sealed partial class ActivityPage
             if (snapshot.ValueKind != JsonValueKind.Object) return;
             var metric = filter == null ? session.HistoryMetric : 0;
             var range = session.HistoryRange;
-            var label = filter != null ? filterName : metric == 0 ? L("总流量") : metrics[metric];
+            var label = filter?.Name ?? (metric == 0 ? L("总流量") : metrics[metric]);
             RenderHistoryChart(snapshot, names[range], range >= 2, metric, label,
                 summary, rankings, SelectBucket, filter);
         }
@@ -196,7 +201,6 @@ internal sealed partial class ActivityPage
                 if (!Active() || ticket != revision || silent && Inspecting()) return;
                 snapshot = result;
                 selected = null;
-                filter = null;
                 tabs.Visibility = calendar.Visibility = Visibility.Visible;
                 rankings.Visibility = groups.Visibility = apps.Visibility = Visibility.Visible;
                 breakdown.Children.Clear();
@@ -204,16 +208,14 @@ internal sealed partial class ActivityPage
                 var totals = snapshot.Get("totals");
                 var processes = snapshot.Get("apps");
                 bool empty = RecordedBytes(totals, "total") == 0 && totals.Int("count") == 0 && !processes.Get("entries").Rows().Any();
+                if (empty || clearing) filter = null;
                 if (!empty)
                 {
-                    RenderMetric();
-                    RenderGroups(snapshot, snapshot.Get("profileNames"), groups, groupIndex, (index, readBytes, name) =>
+                    RenderGroups(snapshot, snapshot.Get("profileNames"), groups, groupIndex, filter?.Id, (index, selection) =>
                     {
                         if (!Active() || selected.HasValue || !result.Equals(snapshot)) return;
                         groupIndex = index;
-                        if (filter == null && readBytes == null) return;
-                        filter = readBytes;
-                        filterName = name;
+                        filter = selection;
                         // A marginal breakdown cannot tell us which applications
                         // or directions belong to a filtered key.
                         if (filter != null) calendar.IsExpanded = false;
@@ -286,9 +288,9 @@ internal sealed partial class ActivityPage
     // Rank the exact buckets being plotted. A second request could cross an
     // hourly boundary or include traffic not yet present in this snapshot.
     private static void RenderHistoryChart(JsonElement snapshot, string range, bool daily, int metric, string label,
-        StackPanel summary, StackPanel rankings, Action<JsonElement, JsonElement> select, Func<JsonElement, long>? filter)
+        StackPanel summary, StackPanel rankings, Action<JsonElement, JsonElement> select, HistoryFilter? filter)
     {
-        long Value(JsonElement row) => filter != null ? filter(row) : metric switch
+        long Value(JsonElement row) => filter != null ? filter.Bytes(row) : metric switch
         {
             1 => RecordedBytes(row, "down"),
             2 => RecordedBytes(row, "up"),
@@ -297,7 +299,7 @@ internal sealed partial class ActivityPage
         };
         string FormatValue(long value) => metric == 3 ? LF($"{value:N0} 个") : SizeText(value);
         var totals = snapshot.Get("totals");
-        var parts = SizeText(filter?.Invoke(snapshot) ?? RecordedBytes(totals, "total")).Split(' ');
+        var parts = SizeText(filter?.Bytes(snapshot) ?? RecordedBytes(totals, "total")).Split(' ');
         var amount = Dashboard.Heading("");
         amount.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
         amount.FontSize = Ui.Scale(22);
@@ -408,16 +410,18 @@ internal sealed partial class ActivityPage
     }
 
     private static void RenderGroups(JsonElement source, JsonElement names, StackPanel panel,
-        int initial = 0, Action<int, Func<JsonElement, long>?, string>? focus = null)
+        int initial = 0, string? selectedId = null, Action<int, HistoryFilter?>? focus = null)
     {
         panel.Children.Clear();
         panel.Spacing = 8;
         var entries = Stack();
         entries.Spacing = 7;
+        int current = initial;
         var sections = Segments([L("配置"), L("策略"), L("设备")], index =>
         {
-            focus?.Invoke(index, null, "");
-            Show(index);
+            if (index == current) return;
+            current = index;
+            Show(index, null);
         }, initial);
         AutomationProperties.SetName(sections, L("流量归属"));
         for (int i = 0; i < sections.Children.Count; ++i)
@@ -428,9 +432,9 @@ internal sealed partial class ActivityPage
         }
         panel.Children.Add(sections);
         panel.Children.Add(entries);
-        Show(initial);
+        Show(initial, selectedId);
 
-        void Show(int index)
+        void Show(int index, string? restoreId)
         {
             entries.Children.Clear();
             string key = index switch { 1 => "policies", 2 => "devices", _ => "profiles" };
@@ -446,40 +450,15 @@ internal sealed partial class ActivityPage
                 foreach (var row in groups.EnumerateObject().OrderByDescending(p => p.Value.GetInt64()))
                     rows.Add((row.Name, Title(row.Name), row.Value.GetInt64()));
             var remaining = GroupBytes(source, key, "");
-            if (remaining > 0) rows.Add(("", L("未归因"), remaining));
-            if (rows.Count == 0)
+            if (rows.Count == 0 && remaining == 0)
             {
                 entries.Children.Add(Caption(index == 0 ? L("暂无流量记录。") : L("这个时段没有连接采样。")));
+                focus?.Invoke(index, null);
                 return;
             }
 
             var list = Stack();
             list.Spacing = 7;
-            if (focus != null && source.Get("buckets").GetArrayLength() > 1 && rows.Any(row => row.Id != ""))
-            {
-                var picker = new ComboBox
-                {
-                    HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0, FontSize = Ui.Scale(11),
-                    ItemsSource = rows.Select(row => $"{row.Name}  ·  {SizeText(row.Total)}").Prepend(L("全部")).ToArray(),
-                    SelectedIndex = 0
-                };
-                AutomationProperties.SetName(picker, L("筛选时段流量"));
-                AutomationProperties.SetAutomationId(picker, "HistoryGroupFilter");
-                picker.SelectionChanged += (_, _) =>
-                {
-                    if (picker.SelectedIndex < 0 || !picker.IsLoaded) return;
-                    int selected = picker.SelectedIndex - 1;
-                    list.Visibility = selected < 0 ? Visibility.Visible : Visibility.Collapsed;
-                    ToolTipService.SetToolTip(picker, picker.SelectedItem);
-                    if (selected < 0) focus(index, null, "");
-                    else
-                    {
-                        var item = rows[selected];
-                        focus(index, row => GroupBytes(row, key, item.Id), item.Name);
-                    }
-                };
-                entries.Children.Add(picker);
-            }
             void Add(string name, long bytes)
             {
                 var text = new TextBlock { Text = name, FontSize = Ui.Scale(11), MaxLines = 2,
@@ -489,6 +468,37 @@ internal sealed partial class ActivityPage
             }
             foreach (var row in rows.Take(8)) Add(row.Name, row.Total);
             if (rows.Count > 8) Add(L("其他"), rows.Skip(8).Sum(row => row.Total));
+            if (remaining > 0) Add(L("未归因"), remaining);
+
+            if (focus != null && source.Get("buckets").GetArrayLength() > 1 && (rows.Count > 0 || restoreId == ""))
+            {
+                // A refresh can reorder the list, rename a profile or remove a
+                // key. The empty ID denotes unassigned bytes, null means all.
+                if (remaining > 0) rows.Add(("", L("未归因"), remaining));
+                var restored = rows.FindIndex(row => row.Id == restoreId);
+                var picker = new ComboBox
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0, FontSize = Ui.Scale(11),
+                    ItemsSource = rows.Select(row => $"{row.Name}  ·  {SizeText(row.Total)}").Prepend(L("全部")).ToArray(),
+                    SelectedIndex = restored + 1
+                };
+                AutomationProperties.SetName(picker, L("筛选时段流量"));
+                AutomationProperties.SetAutomationId(picker, "HistoryGroupFilter");
+                void Select(int selected)
+                {
+                    list.Visibility = selected < 0 ? Visibility.Visible : Visibility.Collapsed;
+                    ToolTipService.SetToolTip(picker, picker.SelectedItem);
+                    focus(index, selected < 0 ? null : new(key, rows[selected].Id, rows[selected].Name));
+                }
+                Select(restored);
+                picker.SelectionChanged += (_, _) =>
+                {
+                    if (picker.SelectedIndex < 0 || !picker.IsLoaded) return;
+                    Select(picker.SelectedIndex - 1);
+                };
+                entries.Children.Add(picker);
+            }
+            else focus?.Invoke(index, null);
             entries.Children.Add(list);
             if (index == 0 && remaining > 0)
                 entries.Children.Add(Caption(L("按采样时的活动配置统计，早期记录和跨配置样本计为未归因。")));

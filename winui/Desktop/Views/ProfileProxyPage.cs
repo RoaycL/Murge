@@ -20,19 +20,15 @@ internal sealed partial class ProfileProxyPage : EditorPage
         }
 
         var id = active.Str("id");
-        var original = await Call("profiles:get", id);
+        var original = await Call("profiles:get", id, "proxy");
         token.ThrowIfCancellationRequested();
         if (!original.Get("meta").Bool("active"))
             throw new InvalidOperationException(L("使用中的配置已更改，请刷新后重试。"));
         var document = original.Str("document");
-        // Match the top-level scalar lines supported by profiles:edit-document.
-        string Scalar(string key)
-        {
-            var line = document.Split('\n').FirstOrDefault(s => s.StartsWith(key + ":", StringComparison.Ordinal));
-            return line == null ? "" : line[(key.Length + 1)..].Split('#', 2)[0].Trim().Trim('\'', '"');
-        }
-        var initialMode = Scalar("mode").ToLowerInvariant();
-        var initialPort = Scalar("mixed-port");
+        static bool Remote(JsonElement profile) => profile.Get("meta").Get("source").Str("type") == "url";
+        var fields = original.Get("proxy");
+        var initialMode = fields.Str("mode", fields.Bool("editable") ? "rule" : "").ToLowerInvariant();
+        var initialPort = fields.Str("mixed-port");
         var selected = initialMode;
         var port = new TextBox { Text = initialPort, PlaceholderText = L("mixed-port，例如 7890") };
         AutomationProperties.SetName(port, L("混合端口（留空保持原值）"));
@@ -61,6 +57,18 @@ internal sealed partial class ProfileProxyPage : EditorPage
         }
         SelectMode(selected);
         ResetEditors();
+        Body.Children.Add(Label(LF($"当前配置文件：{active.Str("name")}"), true));
+        Body.Children.Add(Stack(Dashboard.Heading(L("运行模式"), true), Card("", modes)));
+        Body.Children.Add(Stack(Dashboard.Heading(L("监听端口"), true), Card("", port)));
+        if (Remote(original) || !fields.Bool("editable"))
+        {
+            foreach (Button button in modes.Children) button.IsEnabled = false;
+            port.IsReadOnly = true;
+            Body.Children.Add(Label(Remote(original)
+                ? L("远程订阅只读，请在「配置」页另存为本地副本后编辑。")
+                : L("无法安全修改此 YAML 结构，请在「配置」页编辑完整 YAML。"), true));
+            return;
+        }
         var changes = Track();
         changes.Watch(() => selected);
         changes.Watch(() => port.Text);
@@ -81,7 +89,7 @@ internal sealed partial class ProfileProxyPage : EditorPage
             {
                 var current = await Call("profiles:get", id);
                 if (!port.IsLoaded) return;
-                if (!current.Get("meta").Bool("active") || current.Str("document") != document)
+                if (!current.Get("meta").Bool("active") || Remote(current) || current.Str("document") != document)
                     throw new InvalidOperationException(L("使用中的配置已更改，请刷新后重试。"));
                 await Call("profiles:edit-document", id, edits);
                 if (port.IsLoaded) await LoadAsync(default);
@@ -93,9 +101,6 @@ internal sealed partial class ProfileProxyPage : EditorPage
             }
         }, true);
         save.Background = purple;
-        Body.Children.Add(Label(LF($"当前配置文件：{active.Str("name")}"), true));
-        Body.Children.Add(Stack(Dashboard.Heading(L("运行模式"), true), Card("", modes)));
-        Body.Children.Add(Stack(Dashboard.Heading(L("监听端口"), true), Card("", port)));
         Body.Children.Add(Dashboard.Line(Label(L("只修改当前配置文档中的相应字段，保留其他内容与注释。运行端口由“内核设置”接管。"), true),
             save, stackBelow: 410));
     }

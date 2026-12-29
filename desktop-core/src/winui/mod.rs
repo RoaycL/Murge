@@ -579,6 +579,12 @@ async fn invoke(channel: String, payload: Vec<Value>) -> Result<Value, IpcError>
                 .snapshot(crate::usage::epoch_millis_now());
             Ok(summary)
         }
+        "profiles:get" if payload.get(1).and_then(Value::as_str) == Some("proxy") => {
+            let mut profile =
+                crate::ipc::dispatch_from_app(app, channel, Value::Array(payload)).await?;
+            profile["proxy"] = crate::profiles::proxy_fields(text(&profile, "document"));
+            Ok(profile)
+        }
         "winui:yaml-outline" => {
             let [Value::String(document)] = payload.as_slice() else {
                 return Err(IpcError::invalid_argument(

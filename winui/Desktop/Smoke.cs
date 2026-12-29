@@ -243,6 +243,7 @@ public sealed partial class MainWindow
             Views.WireGuardFile.Check();
             Views.LocalRulesPage.CheckRuleOptions();
             Views.MitmPage.CheckRecentRequest();
+            Views.RewritePage.CheckSections();
             await CheckWindowPollingAsync();
             foreach (var compact in new[] { false, true })
             {

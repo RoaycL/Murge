@@ -26,6 +26,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
@@ -76,6 +77,7 @@ fn normalize_name(name: &str) -> String {
 /// through the service mutex (the TS version used a promise queue).
 pub struct ProfileRepository {
     root_dir: PathBuf,
+    activation: AtomicU64,
     id_generator: Box<dyn Fn() -> String + Send + Sync>,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -84,6 +86,7 @@ impl ProfileRepository {
     pub fn new(root_dir: PathBuf) -> Self {
         ProfileRepository {
             root_dir,
+            activation: AtomicU64::new(0),
             id_generator: Box::new(|| uuid::Uuid::new_v4().to_string()),
             now: Box::new(epoch_millis),
         }
@@ -98,6 +101,7 @@ impl ProfileRepository {
     ) -> Self {
         ProfileRepository {
             root_dir,
+            activation: AtomicU64::new(0),
             id_generator,
             now,
         }
@@ -215,7 +219,14 @@ impl ProfileRepository {
     }
 
     fn write_active(&self, id: Option<&str>) -> ProfileResult<()> {
-        self.write_bytes(&self.active_path(), id.unwrap_or(""))
+        self.write_bytes(&self.active_path(), id.unwrap_or(""))?;
+        self.activation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Invalidate in-flight node probes even after a quick A → B → A switch.
+    pub(crate) fn activation(&self) -> u64 {
+        self.activation.load(Ordering::Acquire)
     }
 
     /// Generate a fresh identifier not already present on disk.
@@ -439,8 +450,6 @@ impl ProfileRepository {
         self.commit_document(id, self.get(id)?, document, None)
     }
 
-    /// Metadata and YAML are separate files. If publishing metadata fails,
-    /// restore the previous YAML before the service releases its profile lock.
     fn commit_document(
         &self,
         id: &str,
@@ -448,8 +457,6 @@ impl ProfileRepository {
         document: &str,
         source: Option<&Value>,
     ) -> ProfileResult<Value> {
-        let doc_path = self.doc_path(id)?;
-        let meta_path = self.meta_path(id)?;
         let mut meta = profile["meta"].take();
         if !meta.is_object() {
             return Err(IpcError::internal(format!("配置 {id} 的元数据格式错误")));
@@ -458,6 +465,48 @@ impl ProfileRepository {
             meta["source"] = source.clone();
         }
         meta["updatedAt"] = (self.now)().into();
+        self.publish_document(id, profile, document, meta)
+    }
+
+    /// A failed reload must not advance fetchedAt or replace the provider's
+    /// refresh interval. Preserve preferences, names and source edits made
+    /// while awaiting the core. The recovery callback may already have run.
+    pub(crate) fn restore_refresh(
+        &self,
+        id: &str,
+        document: &str,
+        before: &Value,
+        published: &Value,
+    ) -> ProfileResult<()> {
+        let current = self.get(id)?;
+        let mut meta = current["meta"].clone();
+        if !meta.is_object() {
+            return Err(IpcError::internal(format!("配置 {id} 的元数据格式错误")));
+        }
+        if meta["source"] == published["source"] {
+            meta["source"] = before["source"].clone();
+            if meta["updatedAt"] == published["updatedAt"] && meta["name"] == published["name"] {
+                meta["updatedAt"] = before["updatedAt"].clone();
+            }
+        }
+        if current["document"] == document && current["meta"] == meta {
+            return Ok(());
+        }
+        self.publish_document(id, current, document, meta)
+            .map(|_| ())
+    }
+
+    /// Metadata and YAML are separate files. If publishing metadata fails,
+    /// restore the previous YAML before the service releases its profile lock.
+    fn publish_document(
+        &self,
+        id: &str,
+        profile: Value,
+        document: &str,
+        mut meta: Value,
+    ) -> ProfileResult<Value> {
+        let doc_path = self.doc_path(id)?;
+        let meta_path = self.meta_path(id)?;
         meta["size"] = document.len().into();
         let encoded = serde_json::to_string(&meta).expect("meta serializes");
         let previous = profile["document"]

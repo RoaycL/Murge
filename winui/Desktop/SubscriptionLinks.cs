@@ -10,9 +10,9 @@ internal static class SubscriptionLinks
     private const string Open = @"shell\open\command";
     private const string Owner = "MurgeSubscriptionHandler";
     private static string Command => $"\"{Environment.ProcessPath}\" {SubscriptionLink.Flag} \"%1\"";
-    private enum Status { Available, Owned, Other }
+    private enum Status { Available, Owned, Stale, Other }
 
-    private static Status ReadStatus()
+    private static Status ReadStatus(bool checkOldPath = false)
     {
         using var registered = Registry.CurrentUser.OpenSubKey(Key);
         if (registered == null)
@@ -21,9 +21,23 @@ internal static class SubscriptionLinks
             return other == null ? Status.Available : Status.Other;
         }
         using var command = registered.OpenSubKey(Open);
-        return registered.GetValue(Owner) is 1 && registered.GetValue("URL Protocol") is string &&
-            string.Equals(command?.GetValue("") as string, Command, StringComparison.OrdinalIgnoreCase)
-            ? Status.Owned : Status.Other;
+        if (registered.GetValue(Owner) is not 1 || registered.GetValue("URL Protocol") is not string ||
+            command?.GetValue("") is not string value) return Status.Other;
+        if (string.Equals(value, Command, StringComparison.OrdinalIgnoreCase)) return Status.Owned;
+        // Elevated uninstall may run under a different Windows account. Only
+        // offer repair in Settings for our exact command with a missing binary.
+        if (!checkOldPath || registered.GetValue("") as string != "URL:Murge") return Status.Other;
+        const string suffix = "\" " + SubscriptionLink.Flag + " \"%1\"";
+        if (value.Length <= suffix.Length + 1 || value[0] != '"' || !value.EndsWith(suffix, StringComparison.Ordinal))
+            return Status.Other;
+        string previous = value[1..^suffix.Length];
+        if (!Path.IsPathFullyQualified(previous) || previous.StartsWith(@"\\", StringComparison.Ordinal) ||
+            !string.Equals(Path.GetFileName(previous), Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase))
+            return Status.Other;
+        try { File.GetAttributes(previous); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return Status.Stale; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return Status.Other;
     }
 
     internal static bool Enabled => ReadStatus() == Status.Owned;
@@ -34,17 +48,28 @@ internal static class SubscriptionLinks
 
     internal static async Task EditAsync()
     {
-        var status = ReadStatus();
+        var status = ReadStatus(checkOldPath: true);
         var title = L("网页订阅导入");
         var conflict = L("murge:// 已由其他应用或安装位置注册，已保留原关联。");
         if (status == Status.Other) { await Notice(title, conflict); return; }
-        bool enable = status == Status.Available;
-        var description = enable
+        bool enable = status is Status.Available or Status.Stale;
+        var description = status == Status.Stale
+            ? L("网页导入仍指向已移除的旧版本。将 murge:// 链接改为由当前安装打开？")
+            : enable
             ? L("允许当前 Windows 用户从网页打开 murge://install-config 链接。每次下载前都会确认来源，导入后不自动启用。")
             : L("已允许网页订阅导入。关闭后将移除当前用户的 murge:// 关联，不影响已导入的订阅。");
         if (!await Dialog(title, ScrollContent(Label(description)), enable ? L("启用") : L("停用")).ShowAsync()) return;
-        if (ReadStatus() != status) { await Notice(title, conflict); return; }
-        if (enable)
+        if (ReadStatus(checkOldPath: true) != status) { await Notice(title, conflict); return; }
+        if (status == Status.Stale)
+        {
+            using var command = Registry.CurrentUser.OpenSubKey(Key + @"\" + Open, writable: true)
+                ?? throw new InvalidOperationException(conflict);
+            var previous = (string)command.GetValue("")!;
+            command.SetValue("", Command);
+            try { SingleInstance.ListenForLinks(); }
+            catch { command.SetValue("", previous); throw; }
+        }
+        else if (enable)
         {
             using var key = Registry.CurrentUser.CreateSubKey(Key);
             if (key.ValueCount != 0 || key.SubKeyCount != 0) { await Notice(title, conflict); return; }

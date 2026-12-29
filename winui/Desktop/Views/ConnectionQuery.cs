@@ -11,7 +11,10 @@ internal static class ConnectionQuery
     internal static Func<ConnectionRow, bool> Parse(string query)
     {
         if (query.StartsWith("rule=", StringComparison.Ordinal))
+        {
+            if (query.Length == 5 || char.IsWhiteSpace(query[5])) return _ => false;
             return row => RuleUsage.MatchesQuery(query, row.RuleType, row.RulePayload);
+        }
         var terms = new List<(string Key, string Text, bool Exclude)>();
         int start = 0;
         bool quoted = false, structured = false;
@@ -30,16 +33,24 @@ internal static class ConnectionQuery
                 int colon = part.IndexOf(':');
                 string key = colon < 0 ? "" : part[..colon].ToLowerInvariant();
                 if (key is "host" or "ip" or "process" or "network" or "chain" or "rule") part = part[(colon + 1)..];
-                else key = "";
+                else
+                {
+                    // Never negate a misspelled field as free text. A negative
+                    // predicate that matches everything also enables bulk close.
+                    if (exclude && (part.StartsWith('!') ||
+                        (colon >= 0 && !part.StartsWith('"') && !System.Net.IPAddress.TryParse(part, out _))))
+                        return _ => false;
+                    key = "";
+                }
                 structured |= exclude || key.Length != 0;
-                part = part.Replace("\"", "");
-                if (part.Length == 0) return _ => false;
+                if (part.Length >= 2 && part.StartsWith('"') && part.EndsWith('"')) part = part[1..^1];
+                if (string.IsNullOrWhiteSpace(part) || part.Contains('"')) return _ => false;
                 terms.Add((key, part, exclude));
             }
             start = i + 1;
         }
-        if (!structured) return row => Match(row, "", query);
         if (quoted) return _ => false;
+        if (!structured) return row => Match(row, "", terms.Count == 1 ? terms[0].Text : query);
         return row =>
         {
             foreach (var term in terms)

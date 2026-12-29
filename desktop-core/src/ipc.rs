@@ -685,6 +685,18 @@ pub async fn dispatch(
                     .await?;
             }
             let previous_active = profiles.active_id()?;
+            let before = kernel.get_status_value();
+            let pending = if previous_active.as_deref() != Some(id.as_str())
+                && settings.get().close_on_profile_switch
+                && before["phase"] == "running"
+            {
+                Some(match controller_client(models) {
+                    Ok(client) => client.connection_starts(None).await,
+                    Err(error) => Err(error),
+                })
+            } else {
+                None
+            };
             let meta = profiles.activate(&id)?;
             let result = profile_reload_step(
                 profiles,
@@ -702,12 +714,13 @@ pub async fn dispatch(
                 restore_active(profiles, &previous_active);
             }
             result?;
-            if previous_active.as_deref() != Some(id.as_str())
-                && settings.get().close_on_profile_switch
-                && kernel.get_status_value()["phase"] == "running"
+            // A failed hot reload can fall back to a successful restart.
+            // Every connection on that replacement core is new.
+            if let Some(previous) =
+                pending.filter(|_| same_kernel(&before, &kernel.get_status_value()))
             {
                 let cleanup = match controller_client(models) {
-                    Ok(client) => client.close_all_connections().await,
+                    Ok(client) => client.close_previous(previous).await,
                     Err(error) => Err(error),
                 };
                 if let Err(error) = cleanup {
@@ -1362,14 +1375,14 @@ pub async fn dispatch(
                 arg(payload, 0).unwrap_or(&Value::Null),
                 arg(payload, 1).unwrap_or(&Value::Null),
             )?;
-            let active = profiles
-                .get_active()
-                .ok()
-                .filter(|profile| !profile.is_null());
-            let profile_id = active
-                .as_ref()
-                .and_then(|profile| profile["meta"]["id"].as_str())
-                .map(str::to_string);
+            let profile_id = profiles.active_id()?;
+            if let Some(expected) = arg(payload, 2).filter(|v| !v.is_null()) {
+                if expected["id"].as_str() != Some(profile_id.as_deref().unwrap_or_default())
+                    || expected["revision"].as_u64() != Some(profiles.repository.activation())
+                {
+                    return Err(IpcError::invalid_argument("当前配置已切换，请刷新后重试。"));
+                }
+            }
             Ok(mihomo::select_proxy_gateway(
                 mihomo,
                 &controller_client(models)?,
@@ -1419,15 +1432,22 @@ pub async fn dispatch(
             )?;
             let timeout = mihomo::parse_delay_options(arg(payload, 2))?
                 .unwrap_or(mihomo::DEFAULT_DELAY_TIMEOUT_MS as i64);
-            // `{urls, providers}`; a failed resolve is `{}` and both read as absent.
-            let profile_groups = mihomo::get_group_test_urls_cached(mihomo, || {
+            // Never hold the runtime update lock across remote probes. An old
+            // probe must not turn into a false success or failure after activation.
+            let revision = profiles.repository.activation();
+            let stale = || IpcError::code("PROFILE_CHANGED", "当前配置已切换，请刷新后重试。");
+            if arg(payload, 3).is_some_and(|v| v.as_u64() != Some(revision)) {
+                return Err(stale());
+            }
+            let profile_groups = mihomo::get_group_test_urls_cached(mihomo, revision, || {
                 resolve_group_test_urls(profiles, overrides, models)
             });
             let app = settings.get();
             let global_scope = app.delay_test_url_scope == "global";
             let global_url = Some(app.delay_test_url.as_str()).filter(|url| !url.trim().is_empty());
-            Ok(mihomo::group_member_delay_test_gateway(
+            let result = mihomo::group_member_delay_test_gateway(
                 mihomo,
+                revision,
                 &controller_client(models)?,
                 &profile_groups["urls"],
                 &profile_groups["providers"],
@@ -1437,7 +1457,11 @@ pub async fn dispatch(
                 &name,
                 timeout,
             )
-            .await?)
+            .await;
+            if profiles.repository.activation() != revision {
+                return Err(stale());
+            }
+            result
         }
         "mihomo:group-delay-test" => {
             let name = mihomo::parse_mihomo_name(arg(payload, 0).unwrap_or(&Value::Null))?;
@@ -1640,6 +1664,15 @@ fn resolve_group_test_urls(
     })
 }
 
+fn same_kernel(before: &Value, after: &Value) -> bool {
+    before["phase"] == "running"
+        && after["phase"] == "running"
+        && before["pid"].is_u64()
+        && before["pid"] == after["pid"]
+        && before["startedAt"].is_string()
+        && before["startedAt"] == after["startedAt"]
+}
+
 /// Restore the active pointer (the `restoreActive` rollback).
 fn restore_active(profiles: &ProfilesService, previous: &Option<String>) {
     match previous {
@@ -1725,34 +1758,49 @@ pub(crate) async fn refresh_subscription(
     let previous_active = profiles.active_id()?;
     let target = ValidationTarget::save(id, previous_active.as_deref());
     let is_live = target != ValidationTarget::Source;
-    let (meta, previous_document) = profiles.commit_fetched(id, fetched, target).await?;
+    let (meta, snapshot) = profiles.commit_fetched(id, fetched, target).await?;
     // ONLY when the updated profile feeds the live config: the active one,
     // or a 机场 whose nodes the active config carries (`crate::airports`).
     // Updating any other profile must not switch or restart anything.
     // The active profile may be an airport too: its stored nodes feed the
     // provider named after it, so it is re-checked like any other airport.
     let is_airport = previous_active.is_some() && airport_in_use(id);
-    if (is_live || is_airport)
-        && profiles.get(id)?["document"].as_str() != Some(previous_document.as_str())
-    {
+    let Some(snapshot) = snapshot.filter(|_| is_live || is_airport) else {
+        return Ok(meta);
+    };
+    // Refresh never changes the active pointer. Restore the document and
+    // provider metadata together before the core attempts a recovery start.
+    let rollback: live_config::RollbackActiveFn = {
+        let profiles = profiles.clone();
+        Arc::new(move || Box::pin(std::future::ready(profiles.restore_refresh(&snapshot))))
+    };
+    let applied = async {
         if is_airport {
-            check_airport_consumer(profiles, id, &previous_document).await?;
+            profiles.check_active_semantics().await?;
         }
-        if let Err(error) = profile_reload_step(
+        live_config::reload_active_profile_with_rollback(
             profiles,
             overrides,
             models,
             kernel,
             system_proxy,
-            mihomo,
-            None,
-            &previous_active,
-            Some((id, &previous_document)),
+            Some(rollback.clone()),
         )
         .await
-        {
-            let _ = profiles.restore_document(id, &previous_document);
-            restore_active(profiles, &previous_active);
+    }
+    .await;
+    match applied {
+        Ok(true) => live_config::restore_selections_after_reload(mihomo, models, profiles).await,
+        Ok(false) => {}
+        Err(error) => {
+            // Consumer rejection and preflight failures never enter restart.
+            rollback().await.map_err(|restore| {
+                IpcError::internal(format!(
+                    "订阅更新失败（{}），还原原配置及订阅信息也失败（{}）",
+                    error.extract_message(),
+                    restore.extract_message()
+                ))
+            })?;
             return Err(error);
         }
     }
@@ -1816,6 +1864,21 @@ mod tests {
     use crate::settings::SettingsStore;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    #[test]
+    fn profile_cleanup_skips_a_restarted_core_even_if_the_pid_is_reused() {
+        let running =
+            |pid, start| serde_json::json!({"phase":"running","pid":pid,"startedAt":start});
+        let before = running(42, "first");
+        assert!(same_kernel(&before, &before));
+        assert!(!same_kernel(&before, &running(43, "first")));
+        assert!(!same_kernel(&before, &running(42, "second")));
+        assert!(!same_kernel(
+            &before,
+            &serde_json::json!({"phase":"stopped"})
+        ));
+        assert!(!same_kernel(&Value::Null, &Value::Null));
+    }
 
     #[test]
     fn save_text_file_name_strips_directories_and_keeps_text_extensions() {
@@ -3812,6 +3875,10 @@ mod tests {
 
     #[tokio::test]
     async fn url_import_activation_reloads_the_live_kernel() {
+        use crate::system_proxy::{
+            static_probe, FakeSystemProxyAdapter, InMemoryBackupStore, InMemoryBypassStore,
+            SystemProxyService, Target,
+        };
         use serde_json::json;
         let (base, _subscription) = crate::subscription::test_support::start_http_stub(
             200,
@@ -3838,8 +3905,11 @@ mod tests {
                     json!({"mode":"rule","tun":{"enable":false}}).to_string(),
                 ),
                 ("PUT", "/configs") => {
-                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    (204, String::new())
+                    if observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        (204, String::new())
+                    } else {
+                        (400, json!({"message":"rejected replacement"}).to_string())
+                    }
                 }
                 _ => (200, "{}".into()),
             },
@@ -3897,6 +3967,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Reject the replacement and prevent the fallback restart. Both
+        // the recovery callback and the final error path see this failure.
+        let id = meta["id"].as_str().unwrap();
+        let mut source = meta["source"].clone();
+        source["serverUpdateHours"] = json!(8);
+        source["fetchedAt"] = json!(42);
+        f.profiles
+            .repository
+            .replace_from_source(id, "proxies: []\nrules: [MATCH,REJECT]\n", &source)
+            .unwrap();
+        let before = f.profiles.get_active().unwrap();
+        let adapter = Arc::new(FakeSystemProxyAdapter::new());
+        let proxy = SystemProxyService::new(
+            adapter.clone(),
+            static_probe(Target {
+                host: "127.0.0.1".into(),
+                port: 7890,
+            }),
+            Arc::new(InMemoryBackupStore::new()),
+            Arc::new(InMemoryBypassStore::new()),
+            "refresh-test".into(),
+        );
+        proxy.enable().await.unwrap();
+        adapter.fail_restore(true);
+        let rejected = refresh_subscription(
+            id,
+            &f.profiles,
+            &f.overrides,
+            &f.models,
+            &f.kernel,
+            &proxy,
+            &f.mihomo,
+        )
+        .await;
+        assert!(rejected.is_err());
+        assert_eq!(reloads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(f.profiles.get_active().unwrap(), before);
+        adapter.fail_restore(false);
+        proxy.disable().await.unwrap();
         f.kernel.stop().await.unwrap();
     }
     #[tokio::test]
@@ -3969,6 +4078,39 @@ mod tests {
             &f.updates,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn policy_selection_rejects_stale_drawer_even_after_switching_back() {
+        let f = fixtures();
+        let add = |name| {
+            f.profiles
+                .import(&serde_json::json!({
+                    "name": name, "document": "proxies: []\nrules: [MATCH,DIRECT]\n", "activate": true
+                }))
+                .unwrap()
+        };
+        let old = add("old");
+        let id = old["id"].as_str().unwrap();
+        let selection = serde_json::json!([
+            "Route", "A", {"id": id, "revision": f.profiles.repository.activation()}
+        ]);
+        add("new");
+        for back in [false, true] {
+            if back {
+                f.profiles.activate(id).unwrap();
+            }
+            let error = call_dispatch(&f, "mihomo:select-proxy", selection.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.parts().1, "当前配置已切换，请刷新后重试。");
+            let probe =
+                serde_json::json!(["Route", "A", {"timeout":5000}, selection[2]["revision"]]);
+            let error = call_dispatch(&f, "mihomo:group-member-delay-test", probe)
+                .await
+                .unwrap_err();
+            assert_eq!(error.parts().0, "PROFILE_CHANGED");
+        }
     }
 
     fn override_input(name: &str) -> Value {

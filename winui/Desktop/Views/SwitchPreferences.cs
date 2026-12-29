@@ -34,7 +34,7 @@ internal static class SwitchPreferences
         }
         return GeneralPage.PreferencesList(L("切换时断开旧连接"),
             Option("closeOnNodeSwitch", L("切换节点"), L("只断开经过该策略组的旧连接。")),
-            Option("closeOnProfileSwitch", L("切换配置"), L("热重载后断开全部连接。重启内核始终会中断连接。")),
-            Option("closeOnModeSwitch", L("切换出站模式"), L("模式生效后断开全部连接。关闭时，已有连接沿用原链路。")));
+            Option("closeOnProfileSwitch", L("切换配置"), L("热重载后只断开切换前的连接。重启内核始终会中断连接。")),
+            Option("closeOnModeSwitch", L("切换出站模式"), L("模式生效后只断开切换前的连接。关闭时，已有连接沿用原链路。")));
     }
 }

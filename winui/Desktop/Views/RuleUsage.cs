@@ -23,7 +23,7 @@ internal static class RuleUsage
     internal static bool ValidField(string text) =>
         !string.IsNullOrWhiteSpace(text) && text.IndexOfAny([',', '\r', '\n', '\0']) < 0;
 
-    internal static JsonElement Existing(JsonElement state, string type, string payload, bool preferOverride)
+    internal static JsonElement Existing(JsonElement state, string type, string payload, bool profileOnly)
     {
         var key = Key(type, payload);
         bool Same(JsonElement row)
@@ -31,10 +31,10 @@ internal static class RuleUsage
             var (parts, target) = LocalRulesPage.SplitRule(row.Str("rule"));
             return row.Str("id").Length != 0 && parts.Length > target && target == 2 && Key(parts[0], parts[1]) == key;
         }
-        var local = state.Get("settings").Get("rules").Rows().FirstOrDefault(Same);
-        if (!preferOverride && local.ValueKind == JsonValueKind.Object) return local;
-        var selected = state.Get("ruleSources").Rows().FirstOrDefault(row => row.Str("kind") == "override" && Same(row));
-        return selected.ValueKind == JsonValueKind.Object ? selected : local;
+        if (!profileOnly) return state.Get("settings").Get("rules").Rows().FirstOrDefault(Same);
+        string profile = state.Get("profile").Str("id");
+        return profile.Length == 0 ? default : state.Get("ruleSources").Rows().FirstOrDefault(row =>
+            row.Str("kind") == "override" && row.Str("profileId") == profile && Same(row));
     }
 
     internal static bool MatchesQuery(string query, string type, string payload)
@@ -138,17 +138,33 @@ internal static class RuleUsage
             ConnectionQuery.Parse("host:example !chain:b")(row) ||
             ConnectionQuery.Parse("host:example !")(row) ||
             !ConnectionQuery.Parse(Query(rule.Type, rule.Payload))(row)) throw new Exception("connection filter failed");
+        var ipv6 = row with { Address = "2001:db8::1" };
+        if (new[] { "!proccess:browser", "host:example !unknown:value", "!ip:", "!!browser", "!host:\"  \"", "!host:\"missing" }
+            .Any(term => ConnectionQuery.Parse(term)(row)) ||
+            ConnectionQuery.Parse("!\"2001:db8::1\"")(ipv6) || !ConnectionQuery.Parse("!ip:\"2001:db8::1\"")(row) ||
+            ConnectionQuery.Parse("!2001:db8::1")(ipv6) || !ConnectionQuery.Parse("!2001:db8::1")(row))
+            throw new Exception("malformed exclusion widened the bulk-close selection or rejected an IPv6 literal");
         var state = JsonSerializer.SerializeToElement(new { runtimeRulePrefix = 2, ruleSources = new[] {
             new { kind = "local", position = 1, rule = "DOMAIN-SUFFIX,ample.org,B" },
             new { kind = "local", position = 2, rule = "DOMAIN-SUFFIX,example.org,A" } } });
         if (!Preview(state, row.Host, true).Contains("#4") || Preview(state, row.Host, true) == Preview(state, row.Host, false))
             throw new Exception("rule precedence or suffix boundary mismatch");
         var same = JsonSerializer.SerializeToElement(new {
+            profile = new { id = "p" },
             settings = new { rules = new[] { new { id = "local", rule = "DOMAIN,EXAMPLE.org,A" } } },
-            ruleSources = new[] { new { kind = "override", id = "scoped", rule = "DOMAIN,example.org,B" } }
+            ruleSources = new[] {
+                new { kind = "override", id = "global", profileId = "", rule = "DOMAIN,example.org,C" },
+                new { kind = "override", id = "other", profileId = "q", rule = "DOMAIN,example.org,A" },
+                new { kind = "override", id = "scoped", profileId = "p", rule = "DOMAIN,example.org,B" }
+            }
+        });
+        var onlyGlobal = JsonSerializer.SerializeToElement(new {
+            profile = new { id = "p" }, settings = same.Get("settings"),
+            ruleSources = new[] { new { kind = "override", id = "global", rule = "DOMAIN,example.org,B" } }
         });
         if (Existing(same, "Domain", "example.org", false).Str("id") != "local" ||
             Existing(same, "DOMAIN", "example.org", true).Str("id") != "scoped" ||
+            Existing(onlyGlobal, "DOMAIN", "example.org", true).ValueKind != JsonValueKind.Undefined ||
             Existing(same, "DOMAIN-SUFFIX", "example.org", true).ValueKind != JsonValueKind.Undefined ||
             ValidField("group,REJECT") || ValidField("example.org\n") || ValidField("a\rb"))
             throw new Exception("unsafe rule fields or wrong edit source");

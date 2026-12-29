@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(change(0, "rules")["after"], 3);
         assert_eq!(change(0, "mixed-port")["after"], 7891);
         assert_eq!(change(0, "find-process-mode")["after"], "strict");
-        assert_eq!(change(0, "tun")["after"], true);
+        assert_eq!(change(0, "tun.enable")["after"], true);
         assert_eq!(change(0, "tun.stack")["after"], "mixed");
         assert_eq!(change(1, "rules")["action"], "change");
         assert_eq!(change(1, "mode")["before"], "global");
@@ -722,6 +722,68 @@ mod tests {
         assert_eq!(change(1, "mixed-port")["action"], "remove");
         assert_eq!(steps[1]["warnings"], 1);
         assert_eq!(steps[2]["fields"], json!([]));
+    }
+
+    #[test]
+    fn preview_attributes_changes_to_the_setting_that_actually_changed() {
+        let (_temp, service) = service();
+        service.create(&input("network", "yaml", "dns: {enable: true, nameserver: [new]}\ntun: {stack: mixed}\nsniffer: {force-domain: [new]}\n")).unwrap();
+        service.create(&input("switches", "js", "function main(c) { c.dns.enable = false; delete c.tun.enable; c.sniffer.enable = true }")).unwrap();
+        let service = service.with_base_resolver(Box::new(|| {
+            Some(("dns: {enable: true, nameserver: [old]}\ntun: {enable: true, stack: system}\nsniffer: {force-domain: [old]}\n".into(), None))
+        }));
+        let preview = service.preview().unwrap();
+        let keys = |step: usize| {
+            let mut keys: Vec<_> = preview["steps"][step]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field["key"].as_str().unwrap())
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        assert_eq!(keys(0), ["dns", "sniffer", "tun.stack"]);
+        assert_eq!(keys(1), ["dns.enable", "sniffer.enable", "tun.enable"]);
+    }
+
+    #[test]
+    fn preview_hides_failure_details_and_skips_partial_script_mutations() {
+        let (_temp, service) = service();
+        let name = "https://example.com/sub?token=never-print-this";
+        service
+            .create(&input(name, "yaml", "rules: [broken"))
+            .unwrap();
+        service
+            .create(&input(
+                "failure",
+                "js",
+                "function main(c) { c.mode = 'global'; throw new Error(c.secret) }",
+            ))
+            .unwrap();
+        service
+            .create(&input(
+                "console",
+                "js",
+                "function main(c) { console.error(c.secret); c.mode = 'direct' }",
+            ))
+            .unwrap();
+        let service = service.with_base_resolver(Box::new(|| {
+            Some(("mode: rule\nsecret: never-print-this\n".into(), None))
+        }));
+        let preview = service.preview().unwrap();
+        assert!(!preview.to_string().contains("never-print-this"));
+        let steps = &preview["steps"];
+        assert_eq!(steps[0]["skipped"], true);
+        assert_eq!(steps[1]["skipped"], true);
+        assert_eq!(steps[1]["fields"], json!([]));
+        assert!(preview["warnings"][1]
+            .as_str()
+            .unwrap()
+            .contains("脚本执行失败"));
+        assert_eq!(steps[2]["skipped"], false);
+        assert_eq!(steps[2]["fields"][0]["before"], "rule");
+        assert_eq!(steps[2]["fields"][0]["after"], "direct");
     }
 
     #[test]

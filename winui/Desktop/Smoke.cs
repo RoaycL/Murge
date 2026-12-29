@@ -1058,6 +1058,23 @@ public sealed partial class MainWindow
         }
         finally { dialog.Hide(); }
         await open;
+        if (suffix.Length != 0) return;
+        // Real Windows registration, without writing preferences or generating keyboard input.
+        var binding = new Dictionary<string, string> { ["show"] = "9" };
+        RegisterShortcuts(binding, () => { });
+        try
+        {
+            try
+            {
+                RegisterShortcuts(new() { ["show"] = "8" }, () => throw new IOException("Simulated settings write failure"));
+                throw new InvalidOperationException("Shortcut settings write unexpectedly succeeded.");
+            }
+            catch (IOException) { }
+            if (!registered.SequenceEqual(ShortcutMap(binding)))
+                throw new InvalidOperationException("A failed settings write discarded the original shortcut.");
+            RegisterShortcuts(new() { ["show"] = "8" }, () => { });
+        }
+        finally { StopShortcuts(); }
     }
 
     private async Task CheckDiagnosticsAsync(Overview overview)

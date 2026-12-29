@@ -9,9 +9,18 @@ namespace Client.Views;
 public sealed partial class PoliciesPage
 {
     private enum NodeSort { Original, Name, Latency }
-    private sealed record Layout(bool Rows, NodeSort Sort, Dictionary<string, HashSet<string>> Pins);
-    private Layout _layout = new(false, NodeSort.Original, []);
-    private string _profile = "";
+    private sealed record Layout(bool Rows = false, NodeSort Sort = NodeSort.Original);
+    private sealed class Preferences
+    {
+        public Dictionary<string, Layout> Views { get; init; } = [];
+        public Dictionary<string, HashSet<string>> Pins { get; init; } = [];
+    }
+
+    private Layout _layout = new();
+    private Layout? _legacyLayout;
+    private Preferences _preferences = new();
+    private PolicyContext _context = new("", 0);
+    private string ProfileId => _context.Id;
     private Dictionary<string, long[]> _history = [];
     private readonly Dictionary<string, long[]> _manual = [];
     private static string LayoutFile => Path.Combine(Ui.DataDirectory, "winui-policy-layout.json");
@@ -22,10 +31,19 @@ public sealed partial class PoliciesPage
         {
             if (!Smoke.Enabled && File.Exists(LayoutFile))
             {
-                var layout = JsonSerializer.Deserialize<Layout>(File.ReadAllText(LayoutFile));
-                if (layout?.Pins == null || !Enum.IsDefined(layout.Sort) || layout.Pins.Values.Any(v => v == null))
+                using var file = JsonDocument.Parse(File.ReadAllBytes(LayoutFile));
+                var preferences = file.RootElement.Deserialize<Preferences>();
+                if (preferences?.Pins == null || preferences.Pins.Values.Any(v => v == null) ||
+                    preferences.Views == null || preferences.Views.Values.Any(v => v == null || !Enum.IsDefined(v.Sort)))
                     throw new JsonException();
-                _layout = layout;
+                // Migrate the old global choice only to the first active subscription.
+                if (!file.RootElement.TryGetProperty(nameof(Preferences.Views), out _))
+                {
+                    var legacy = file.RootElement.Deserialize<Layout>();
+                    if (legacy == null || !Enum.IsDefined(legacy.Sort)) throw new JsonException();
+                    _legacyLayout = legacy;
+                }
+                _preferences = preferences;
             }
         }
         catch (Exception error) { Ui.Window.Report(error, L("无法读取节点显示设置")); }
@@ -35,32 +53,60 @@ public sealed partial class PoliciesPage
 
     private void SaveLayout()
     {
+        _preferences.Views[ProfileId] = _layout;
+        WritePreferences();
+        ConfigureLayout();
+        Render();
+    }
+
+    private void WritePreferences()
+    {
         if (!Smoke.Enabled)
         {
             try
             {
                 Directory.CreateDirectory(Ui.DataDirectory);
-                File.WriteAllText(LayoutFile + ".tmp", JsonSerializer.Serialize(_layout));
+                File.WriteAllText(LayoutFile + ".tmp", JsonSerializer.Serialize(_preferences));
                 File.Move(LayoutFile + ".tmp", LayoutFile, true);
             }
             catch (Exception error) { Ui.Window.Report(error, L("无法保存节点显示设置")); }
         }
-        ConfigureLayout();
-        Render();
     }
 
-    private bool Pinned(string name) => _layout.Pins.GetValueOrDefault(_profile)?.Contains(name) == true;
+    private bool Pinned(string name) => _preferences.Pins.GetValueOrDefault(ProfileId)?.Contains(name) == true;
 
-    private async Task TogglePin(string name)
+    private async Task TogglePin(string name, PolicyContext source)
     {
-        var profile = _profile;
-        if (profile.Length == 0 || !(await Call("profiles:list")).Rows().Any(p => p.Bool("active") && p.Str("id") == profile))
+        if (source != _context || !(await Call("profiles:list")).Rows().Any(p => p.Bool("active") && p.Str("id") == source.Id))
             throw new InvalidOperationException(L("当前配置已切换，请刷新后重试。"));
-        if (!IsLoaded || _profile != profile || !_byName.ContainsKey(name)) return;
-        if (!_layout.Pins.TryGetValue(profile, out var pins)) _layout.Pins[profile] = pins = [];
+        if (!IsLoaded || source != _context || !_byName.ContainsKey(name)) return;
+        var profile = source.Id;
+        if (!_preferences.Pins.TryGetValue(profile, out var pins)) _preferences.Pins[profile] = pins = [];
         if (!pins.Add(name)) pins.Remove(name);
-        if (pins.Count == 0) _layout.Pins.Remove(profile);
+        if (pins.Count == 0) _preferences.Pins.Remove(profile);
         SaveLayout();
+    }
+
+    private void ChangeProfile(PolicyContext profile)
+    {
+        ResetProbes();
+        _pending = null;
+        _active = null;
+        _parents.Clear();
+        ParentGroup.Visibility = Visibility.Collapsed;
+        SelectionError.IsOpen = false;
+        MemberSearch.Text = "";
+        MemberSearch.Visibility = Visibility.Collapsed;
+        AvailableOnly.IsChecked = false;
+        _context = profile;
+        if (ProfileId.Length > 0 && _legacyLayout != null)
+        {
+            _preferences.Views.TryAdd(ProfileId, _legacyLayout);
+            _legacyLayout = null;
+            WritePreferences();
+        }
+        _layout = _preferences.Views.GetValueOrDefault(ProfileId) ?? new();
+        ConfigureLayout();
     }
 
     private void ConfigureLayout()

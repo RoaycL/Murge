@@ -9,7 +9,8 @@ internal sealed record ConnectionRow(string Id, string Host, string Address, str
     string Network, string Rule, string Chain, long Upload, long Download, string Start, string ProcessPath = "", string[]? Hops = null,
     string RuleType = "", string RulePayload = "");
 internal sealed record ConnectionSnapshot(ConnectionRow[] Rows, long Upload, long Download);
-internal sealed record PolicySnapshot(PolicyGroup[] Groups, Dictionary<string, long[]> History);
+internal sealed record PolicyContext(string Id, ulong Revision);
+internal sealed record PolicySnapshot(PolicyGroup[] Groups, Dictionary<string, long[]> History, PolicyContext Profile);
 
 public sealed record RuleRow(int Index, string Type, string Payload, string Proxy, long? Hits, bool Disabled = false, string? LastHit = null)
 {
@@ -96,10 +97,10 @@ internal static class Core
         RunAsync<PolicySnapshot>(new { op = "policySnapshot" }, token);
     public static Task CloseAsync(string id, CancellationToken token) =>
         RunAsync<bool>(new { op = "close", id }, token);
-    public static Task SelectAsync(string group, string member, CancellationToken token) =>
-        RunAsync<bool>(new { op = "select", group, member }, token);
-    public static Task<PolicyGroup> PinAsync(string group, string member, CancellationToken token) =>
-        RunAsync<PolicyGroup>(new { op = "pin", group, member }, token);
+    public static Task SelectAsync(string group, string member, CancellationToken token, PolicyContext? profile = null) =>
+        RunAsync<bool>(new { op = "select", group, member, profile }, token);
+    public static Task<PolicyGroup> PinAsync(string group, string member, CancellationToken token, PolicyContext? profile = null) =>
+        RunAsync<PolicyGroup>(new { op = "pin", group, member, profile }, token);
 
     // Native requests use finite controller timeouts. Never block the UI or
     // deliver a late result to a page that the user has already left.

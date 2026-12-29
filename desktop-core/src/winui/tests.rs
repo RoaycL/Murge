@@ -64,6 +64,51 @@ async fn policy_snapshot_keeps_failures_distinct_from_untested_nodes() {
 }
 
 #[tokio::test]
+async fn policy_snapshot_retries_a_switch_during_the_controller_read_without_loading_yaml() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = Arc::new(ProfilesService::for_development(dir.path()));
+    let add = |name, activate| {
+        profiles.import(&json!({
+            "name": name, "document": "proxies: []\nrules: [MATCH,DIRECT]\n", "activate": activate
+        })).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let _old = add("old", true);
+    let new = add("new", false);
+    let server = MockServer::start("fixture", {
+        let service = profiles.clone();
+        let next = new.clone();
+        let switched = AtomicBool::new(false);
+        move |method, path, _| {
+            assert_eq!((method, path), ("GET", "/proxies"));
+            let delay = if !switched.swap(true, Ordering::SeqCst) {
+                service.activate(&next).unwrap();
+                std::fs::remove_file(service.repository.doc_path(&next).unwrap()).unwrap();
+                300
+            } else {
+                17
+            };
+            (
+                200,
+                json!({"proxies":{
+                    "Route":{"name":"Route","type":"Selector","all":["A"]},
+                    "A":{"name":"A","type":"ss","history":[{"delay":delay}]}
+                }})
+                .to_string(),
+            )
+        }
+    });
+    let client = MihomoClient::new(server.port, "fixture").unwrap();
+    let result = policy_snapshot(&client, Some(&profiles)).await.unwrap();
+    assert_eq!(result["profile"]["id"], new);
+    assert_eq!(
+        result["profile"]["revision"],
+        profiles.repository.activation()
+    );
+    assert_eq!(result["history"]["A"], json!([17]));
+}
+
+#[tokio::test]
 async fn select_requires_a_visible_selector_and_confirmed_member() {
     for (kind, hidden, after, expected) in [
         ("Selector", false, "B", None),
@@ -91,6 +136,7 @@ async fn select_requires_a_visible_selector_and_confirmed_member() {
         let request = Request::Select {
             group: "Route".into(),
             member: "B".into(),
+            profile: None,
         };
         let result = execute(request, settings(&server)).await;
         let mut calls = vec!["GET /proxies"];
@@ -144,6 +190,7 @@ async fn pin_confirms_the_fixed_member_even_when_now_differs() {
         let request = Request::Pin {
             group: "Route".into(),
             member: "B".into(),
+            profile: None,
         };
         let result = execute(request, settings(&server)).await;
         let mut calls = vec!["GET /proxies"];

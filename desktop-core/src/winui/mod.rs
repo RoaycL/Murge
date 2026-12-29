@@ -5,6 +5,7 @@ use crate::{
     error::{code, IpcError},
     lifecycle,
     mihomo::{self, MihomoClient},
+    profile_service::ProfilesService,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -37,11 +38,20 @@ enum Request {
     Select {
         group: String,
         member: String,
+        profile: Option<PolicyContext>,
     },
     Pin {
         group: String,
         member: String,
+        profile: Option<PolicyContext>,
     },
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyContext {
+    id: String,
+    revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +165,53 @@ fn policy_groups(snapshot: &Value) -> Result<Value, IpcError> {
     Ok(Value::Array(groups))
 }
 
+async fn policy_snapshot(
+    client: &MihomoClient,
+    profiles: Option<&ProfilesService>,
+) -> Result<Value, IpcError> {
+    // A reload writes the pointer before applying the controller configuration.
+    // Wait for that transaction, but never block a switch behind GET /proxies.
+    for _ in 0..2 {
+        let profile = if let Some(service) = profiles {
+            let _gate = lifecycle::runtime_update_guard().await?;
+            PolicyContext {
+                id: service.active_id()?.unwrap_or_default(),
+                revision: service.repository.activation(),
+            }
+        } else {
+            PolicyContext {
+                id: String::new(),
+                revision: 0,
+            }
+        };
+        let response = client.get_proxies().await;
+        if profiles.is_some_and(|p| p.repository.activation() != profile.revision) {
+            continue;
+        }
+        let snapshot = response?;
+        let groups = policy_groups(&snapshot)?;
+        // Share one bounded history per proxy, even for nodes used by many groups.
+        let mut history = serde_json::Map::new();
+        for (name, proxy) in snapshot["proxies"]
+            .as_object()
+            .ok_or_else(invalid_response)?
+        {
+            let Some(samples) = proxy["history"].as_array() else {
+                continue;
+            };
+            let delays: Vec<_> = samples[samples.len().saturating_sub(10)..]
+                .iter()
+                .filter_map(|sample| sample["delay"].as_i64())
+                .collect();
+            if !delays.is_empty() {
+                history.insert(name.clone(), json!(delays));
+            }
+        }
+        return Ok(json!({ "groups": groups, "history": history, "profile": profile }));
+    }
+    Err(IpcError::invalid_argument("当前配置已切换，请刷新后重试。"))
+}
+
 async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError> {
     let port = settings.controller_port;
     let client = MihomoClient::new(port.into(), &settings.controller_secret)?;
@@ -221,28 +278,21 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
         }
         Request::Policies {} => policy_groups(&client.get_proxies().await?),
         Request::PolicySnapshot {} => {
-            let snapshot = client.get_proxies().await?;
-            let groups = policy_groups(&snapshot)?;
-            // Share one bounded history per proxy, even for nodes used by many groups.
-            let mut history = serde_json::Map::new();
-            for (name, proxy) in snapshot["proxies"]
-                .as_object()
-                .ok_or_else(invalid_response)?
-            {
-                let Some(samples) = proxy["history"].as_array() else {
-                    continue;
-                };
-                let delays: Vec<_> = samples[samples.len().saturating_sub(10)..]
-                    .iter()
-                    .filter_map(|sample| sample["delay"].as_i64())
-                    .collect();
-                if !delays.is_empty() {
-                    history.insert(name.clone(), json!(delays));
-                }
-            }
-            Ok(json!({ "groups": groups, "history": history }))
+            let profiles = APP
+                .get()
+                .map(|app| app.state::<Arc<ProfilesService>>().as_ref());
+            policy_snapshot(&client, profiles).await
         }
-        Request::Select { group, member } | Request::Pin { group, member } => {
+        Request::Select {
+            group,
+            member,
+            profile,
+        }
+        | Request::Pin {
+            group,
+            member,
+            profile,
+        } => {
             let (group, member) = mihomo::parse_proxy_selection(&json!(group), &json!(member))?;
             let proxies = client.get_proxies().await?;
             let selected = &proxies["proxies"][&group];
@@ -270,7 +320,7 @@ async fn execute(request: Request, settings: Settings) -> Result<Value, IpcError
                 crate::ipc::dispatch_from_app(
                     app,
                     "mihomo:select-proxy".into(),
-                    json!([group, member]),
+                    json!([group, member, profile]),
                 )
                 .await?;
             } else {

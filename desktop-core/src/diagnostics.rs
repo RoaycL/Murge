@@ -361,7 +361,10 @@ pub async fn collect(
     let core = crate::enhancements::coerce_core_settings(&models.core.get());
     let config = crate::enhancements::coerce_tun_config(&models.tun_config.get());
     let live = if kernel["phase"] == "running" {
-        match crate::ipc::controller_client(models) {
+        match crate::mihomo::MihomoClient::new(
+            core["controllerPort"].as_i64().unwrap_or(9090),
+            core["controllerSecret"].as_str().unwrap_or_default(),
+        ) {
             Ok(client) => {
                 tokio::time::timeout(std::time::Duration::from_secs(2), client.get_config())
                     .await
@@ -385,6 +388,9 @@ pub async fn collect(
     )
     .await;
     let mut warnings = Vec::new();
+    if kernel["phase"] == "running" && !live.is_object() {
+        warnings.push("controller-readback-unavailable");
+    }
     if host["coreService"] == "unavailable"
         || host["startupTask"]["state"] == "unavailable"
         || host["systemProxyRegistry"]["target"] == "unavailable"
@@ -404,6 +410,11 @@ pub async fn collect(
         "arch":if cfg!(target_arch="x86_64"){"x64"}else if cfg!(target_arch="aarch64"){"arm64"}else{std::env::consts::ARCH}},
         "startup":crate::startup_timeline::snapshot(),
         "runtime":{"kernel":{"phase":kernel["phase"],"pid":kernel["pid"]},
+        "mode":live["mode"].as_str().filter(|m| matches!(*m, "global"|"rule"|"direct")),
+        "findProcessMode":live["find-process-mode"].as_str().filter(|m| crate::enhancements::FIND_PROCESS_MODES.contains(m)),
+        "saved":{"enabled":core["enabled"].as_bool(),"mixedPort":core["mixedPort"].as_u64(),
+            "httpPort":core["httpPort"].as_u64(),"socksPort":core["socksPort"].as_u64(),
+            "controllerPort":core["controllerPort"].as_u64()},
         "ports":{"mixed":live["mixed-port"].as_u64(),"http":live["port"].as_u64(),
             "socks":live["socks-port"].as_u64(),
             "controller":if live.is_object() { core["controllerPort"].as_u64() } else { None }},

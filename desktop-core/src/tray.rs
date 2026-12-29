@@ -1552,7 +1552,7 @@ mod tests {
                 true,
                 204,
                 Some("未应用"),
-                vec!["GET", "PATCH", "GET"],
+                vec!["GET", "GET", "PATCH", "GET"],
             ),
             (
                 "rule",
@@ -1560,7 +1560,7 @@ mod tests {
                 true,
                 204,
                 None,
-                vec!["GET", "PATCH", "GET", "DELETE"],
+                vec!["GET", "GET", "PATCH", "GET", "GET", "DELETE", "GET"],
             ),
             (
                 "rule",
@@ -1568,11 +1568,12 @@ mod tests {
                 true,
                 503,
                 Some("已切换"),
-                vec!["GET", "PATCH", "GET", "DELETE"],
+                vec!["GET", "GET", "PATCH", "GET", "GET", "DELETE", "GET"],
             ),
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             let changed = std::cell::Cell::new(false);
+            let closed = std::cell::Cell::new(false);
             let server = MockServer::start("test", move |method, path, body| {
                 tx.send(method.to_owned()).unwrap();
                 match (method, path) {
@@ -1584,7 +1585,20 @@ mod tests {
                         changed.set(true);
                         (204, String::new())
                     }
-                    ("DELETE", "/connections") => (cleanup, String::new()),
+                    ("GET", "/connections") => {
+                        let mut rows = Vec::new();
+                        if !closed.get() {
+                            rows.push(json!({"id":"old","start":"first","upload":1,"download":0}));
+                        }
+                        if changed.get() {
+                            rows.push(json!({"id":"new","start":"second","upload":0,"download":0}));
+                        }
+                        (200, json!({"uploadTotal":1,"downloadTotal":0,"memory":0,"connections":rows}).to_string())
+                    }
+                    ("DELETE", "/connections/old") => {
+                        closed.set(cleanup == 204);
+                        (cleanup, String::new())
+                    }
                     _ => (404, String::new()),
                 }
             });

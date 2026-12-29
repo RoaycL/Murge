@@ -158,8 +158,9 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             if (_active?.Name == name) await ProbeAsync();
         }));
         if (!Core.IsStandalone) return menu;
-        if (_profile.Length > 0)
-            menu.Items.Add(Option(Pinned(name) ? L("取消置顶") : L("置顶策略组"), () => TogglePin(name)));
+        var source = _context;
+        if (source.Id.Length > 0)
+            menu.Items.Add(Option(Pinned(name) ? L("取消置顶") : L("置顶策略组"), () => TogglePin(name, source)));
         menu.Items.Add(new MenuFlyoutSeparator());
         if (localId.Length == 0)
             menu.Items.Add(Option(L("新建策略组"), () => EditLocal(null, true)));
@@ -340,7 +341,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         {
             var tile = _tiles[group.Name];
             var localId = _localGroups.GetValueOrDefault(group.Name, "");
-            var menuKey = (localId, _profile, Pinned(group.Name));
+            var menuKey = (localId, _context, Pinned(group.Name));
             if (!menuKey.Equals(tile.Button.Tag))
             {
                 tile.Button.ContextFlyout = GroupMenu(group.Name, localId);
@@ -455,16 +456,17 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
 
     private sealed record DelayResult(string Text, long Delay, string Detail);
 
-    private static async Task<DelayResult> MeasureAsync(string group, string member, Func<string, Task<long>>? fixture)
+    private async Task<DelayResult?> MeasureAsync(string group, string member, Func<string, Task<long>>? fixture)
     {
         try
         {
             var delay = fixture == null
-                ? (await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 })).Int("delay")
+                ? (await Call("mihomo:group-member-delay-test", group, member, new { timeout = 10000 }, _context.Revision)).Int("delay")
                 : await fixture(member);
             if (delay <= 0) return new(L("不可用"), 0, L("未测得有效延迟。"));
             return new($"{delay} ms", delay, LF($"{member}延迟 {delay} 毫秒"));
         }
+        catch (CoreException error) when (error.Code == "PROFILE_CHANGED") { return null; }
         catch (Exception error)
         {
             var status = error switch
@@ -517,6 +519,14 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 var member = targets[next++];
                 var result = await MeasureAsync(group.Name, member, fixture);
                 if (revision != _probe || !Drawer.IsPaneOpen || !IsLoaded) return;
+                if (result == null)
+                {
+                    ResetProbes();
+                    _pending = null;
+                    Render();
+                    await Ui.Window.RefreshAsync();
+                    return;
+                }
                 _delays[member] = result;
                 _manual[member] = [.. (_manual.GetValueOrDefault(member) ?? []).TakeLast(9), result.Delay];
                 _testing.Remove(member);
@@ -577,12 +587,15 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     public async Task RefreshAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_switch is not null || _changingMode || _testingGroup || _testing.Count != 0) return;
+        if (_switch is not null || _changingMode) return;
         var request = ++_refresh;
         var snapshot = await Core.PolicySnapshotAsync(cancellationToken);
         var groups = snapshot.Groups;
         cancellationToken.ThrowIfCancellationRequested();
         if (request != _refresh) return;
+        // A tray switch must invalidate even a long-running group test. An
+        // ordinary poll for the same profile must leave its progress intact.
+        if ((_testingGroup || _testing.Count != 0) && snapshot.Profile == _context) return;
         if (Core.IsStandalone)
         {
             var config = await Call("mihomo:get-config");
@@ -591,7 +604,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             ShowMode(config.Str("mode").ToLowerInvariant());
         }
 
-        if (Core.IsStandalone && (_editingLocal || Environment.TickCount64 >= _nextOrderRead ||
+        if (Core.IsStandalone && (snapshot.Profile != _context || _editingLocal || Environment.TickCount64 >= _nextOrderRead ||
             !_groups.Select(g => g.Name).ToHashSet().SetEquals(groups.Select(g => g.Name))))
         {
             // The order is parsed from the profile document, not the controller.
@@ -606,13 +619,8 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 var state = await Call("local:get-state");
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request != _refresh) return;
-                var profile = state.Get("profile").Str("id");
-                if (profile != _profile)
-                {
-                    ResetProbes();
-                    _pending = null;
-                    _profile = profile;
-                }
+                // A second activation may have won while we read the document.
+                if (state.Get("profile").Str("id") != snapshot.Profile.Id) return;
                 ShowLocalNodes(state);
             }
             catch (CoreException error)
@@ -620,7 +628,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request != _refresh) return;
                 _localGroups.Clear();
-                _profile = "";
                 LocalPanel.Visibility = Visibility.Collapsed;
                 Ui.Window.Report(error, L("本地节点读取失败，仍可使用内核策略组"));
             }
@@ -628,6 +635,13 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             foreach (var name in names) _order.TryAdd(name, _order.Count);
             _nextOrderRead = Environment.TickCount64 + 60_000;
         }
+        ApplySnapshot(snapshot);
+    }
+
+    private void ApplySnapshot(PolicySnapshot snapshot)
+    {
+        if (_context != snapshot.Profile) ChangeProfile(snapshot.Profile);
+        var groups = snapshot.Groups;
         _history = snapshot.History;
         _groups = _order.Count == 0 ? groups :
             groups.OrderBy(group => _order.GetValueOrDefault(group.Name, int.MaxValue)).ToArray();
@@ -668,7 +682,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             if (Drawer.IsPaneOpen && !navigate && group?.Name != _preferredGroup) Drawer.IsPaneOpen = false;
             GroupHeading.Text = query.Length == 0 ? L("策略组") : LF($"策略组  {groups.Length}");
-            ShowGroups(_layout.Pins.ContainsKey(_profile) ? groups.OrderByDescending(g => Pinned(g.Name)).ToArray() : groups);
+            ShowGroups(_preferences.Pins.ContainsKey(ProfileId) ? groups.OrderByDescending(g => Pinned(g.Name)).ToArray() : groups);
             EmptyGroups.Text = _groups.Length == 0 ? L("暂无策略组") : L("无匹配的策略组");
             EmptyGroups.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -754,10 +768,10 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
         {
             PolicyGroup updated;
             if (group.CanPin)
-                updated = await Core.PinAsync(group.Name, member, operation.Token);
+                updated = await Core.PinAsync(group.Name, member, operation.Token, _context);
             else
             {
-                await Core.SelectAsync(group.Name, member, operation.Token);
+                await Core.SelectAsync(group.Name, member, operation.Token, _context);
                 updated = group with { Current = member };
             }
             if (operation.IsCancellationRequested) return;

@@ -37,9 +37,10 @@ globalThis.console = {
 };
 "#;
 
-/// The exact snippet the TS runs to invoke `main(config)` (step 2).
-const INVOKE_MAIN: &str =
-    r#"(typeof main === "function") ? (globalThis.__overrideResult = main(config)) : null"#;
+const INVOKE_MAIN: &str = r#"
+if (typeof main !== "function") throw new Error("未定义 main(config) 函数");
+main(config)
+"#;
 
 fn fresh_context() -> Context {
     let mut context = Context::default();
@@ -113,6 +114,8 @@ fn value_to_json(value: &JsValue, context: &mut Context) -> Option<serde_json::V
 pub struct RunJsOverride {
     pub next: serde_json::Value,
     pub warnings: Vec<String>,
+    // Console output, including console.error, is never an execution status.
+    pub failed: bool,
 }
 
 /// Run a JS override in a sealed sandbox and return the resulting config.
@@ -121,61 +124,79 @@ pub struct RunJsOverride {
 /// one; a returned plain object wins, otherwise the (possibly mutated)
 /// config is used.
 pub fn run_js_override(content: &str, config: &serde_json::Value) -> RunJsOverride {
-    let mut warnings: Vec<String> = Vec::new();
     let mut context = fresh_context();
+    let failed = |message: String, context: &mut Context| {
+        let mut warnings = vec![message];
+        warnings.extend(drain_messages(context));
+        RunJsOverride {
+            next: config.clone(),
+            warnings,
+            failed: true,
+        }
+    };
 
     // (1) Define `main` (and any helpers) from the user's body.
     let script = format!("{CONSOLE_PREAMBLE}\n{content}");
     if let Err(error) = context.eval(Source::from_bytes(script.as_bytes())) {
-        warnings.push(format!("JS 覆写脚本执行失败：{}", first_line(&error)));
-        return RunJsOverride {
-            next: config.clone(),
-            warnings,
-        };
+        return failed(
+            format!("JS 覆写脚本执行失败：{}", first_line(&error)),
+            &mut context,
+        );
     }
 
     // (2) Invoke main(config) with the shared base config reference.
-    let config_value = JsValue::from_json(config, &mut context).unwrap_or(JsValue::undefined());
+    let Ok(config_value) = JsValue::from_json(config, &mut context) else {
+        return failed(
+            "JS 覆写 main(config) 执行失败：无法读取配置".into(),
+            &mut context,
+        );
+    };
     let global = context.global_object();
-    if global
-        .set(
+    if !matches!(
+        global.set(
             js_string!("config"),
             config_value.clone(),
             false,
             &mut context,
-        )
-        .is_err()
-    {
-        warnings.push("JS 覆写 main(config) 执行失败：config 不可写".to_string());
-        return RunJsOverride {
-            next: config.clone(),
-            warnings,
-        };
-    }
-    if let Err(error) = context.eval(Source::from_bytes(INVOKE_MAIN.as_bytes())) {
-        warnings.push(format!(
-            "JS 覆写 main(config) 执行失败：{}",
-            first_line(&error)
-        ));
+        ),
+        Ok(true)
+    ) {
+        return failed(
+            "JS 覆写 main(config) 执行失败：config 不可写".into(),
+            &mut context,
+        );
     }
 
-    let returned = context
-        .global_object()
-        .get(js_string!("__overrideResult"), &mut context)
-        .unwrap_or(JsValue::undefined());
+    // Never commit mutations made before a throw. A later override must
+    // receive exactly the document shown before this skipped step.
+    let returned = match context.eval(Source::from_bytes(INVOKE_MAIN.as_bytes())) {
+        Ok(value) => value,
+        Err(error) => {
+            return failed(
+                format!("JS 覆写 main(config) 执行失败：{}", first_line(&error)),
+                &mut context,
+            )
+        }
+    };
 
     // `main` may have mutated `config` in place; a returned object also wins.
-    let next = if returned_is_plain_object(&returned) {
-        value_to_json(&returned, &mut context)
+    let output = if returned_is_plain_object(&returned) {
+        &returned
     } else {
-        value_to_json(&config_value, &mut context)
-    }
-    .unwrap_or_else(|| config.clone());
+        &config_value
+    };
+    let Some(next) = value_to_json(output, &mut context).filter(serde_json::Value::is_object)
+    else {
+        return failed(
+            "JS 覆写 main(config) 执行失败：无法转换配置".into(),
+            &mut context,
+        );
+    };
 
-    let messages = drain_messages(&mut context);
     RunJsOverride {
         next,
-        warnings: [warnings, messages].concat(),
+        warnings: drain_messages(&mut context),
+        failed: false,
     }
 }
 
@@ -243,9 +264,10 @@ mod tests {
     #[test]
     fn a_throwing_body_reports_the_failure_prefix_and_keeps_the_config() {
         let result = run_js_override(
-            "function main(c) { throw new Error('boom'); }",
+            "function main(c) { c.mode = 'global'; throw new Error('boom'); }",
             &json!({"mode": "rule"}),
         );
+        assert!(result.failed);
         assert_eq!(result.next, json!({"mode": "rule"}));
         assert_eq!(result.warnings.len(), 1);
         assert!(

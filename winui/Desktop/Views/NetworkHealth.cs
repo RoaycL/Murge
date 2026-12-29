@@ -29,17 +29,19 @@ internal static class NetworkHealth
         AppDialog dialog = null!;
         Button refresh = null!;
         refresh = ActionButton(L("重新检查"), Inspect);
+        bool openLogs = false;
         var logs = ActionButton(L("全部日志"), () =>
         {
-            Ui.Window.ActiveDialog?.Hide();
-            Navigate("/logs");
+            openLogs = true;
+            dialog.Hide();
             return Task.CompletedTask;
         });
         var panel = Stack(Dashboard.Line(status, Row(logs, refresh), 400), results);
         dialog = Dialog(L("网络诊断"), ScrollContent(panel, 540), width: 620);
         var ready = dialog.ShowAsync();
-        await Inspect();
+        _ = Inspect();
         await ready;
+        if (openLogs) Navigate("/logs");
 
         async Task Inspect()
         {
@@ -48,11 +50,11 @@ internal static class NetworkHealth
             results.Children.Clear();
             try
             {
-                var saved = await Call("core-settings:get");
                 var report = await Call("diagnostics:collect");
                 if (Ui.Window.ActiveDialog != dialog) return;
                 var host = report.Get("host");
                 var runtime = report.Get("runtime");
+                var saved = runtime.Get("saved");
                 var ports = runtime.Get("ports");
                 var kernel = runtime.Get("kernel");
                 var service = host.Str("coreService");
@@ -99,6 +101,16 @@ internal static class NetworkHealth
                     registry.Str("target") is "loopback" or "external" or "none" && port != ports.Int("mixed"))
                     proxy += " · " + L("与混合端口不一致，请检查系统代理。");
                 Show(L("系统代理"), LF($"应用 {Phase(managed)} · Windows {proxy}"));
+                if (kernel.Str("phase") == "running")
+                {
+                    var mode = runtime.Str("mode", L("未确认"));
+                    var process = runtime.Str("findProcessMode", L("未确认"));
+                    var adapter = host.Get("tunAdapterPresent").ValueKind switch
+                    {
+                        JsonValueKind.True => L("已检测到"), JsonValueKind.False => L("未检测到"), _ => L("未确认")
+                    };
+                    Show(L("内核运行信息"), LF($"出站模式 {mode} · 进程识别 {process} · TUN 网卡 {adapter}"));
+                }
                 var recent = report.Get("recentErrors").Rows().Select(r => $"{r.Str("category")} × {r.Int("count")}").ToArray();
                 if (recent.Length > 0) Show(L("近期错误分类"), string.Join(" · ", recent));
             }

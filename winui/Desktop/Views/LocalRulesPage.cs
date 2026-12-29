@@ -314,7 +314,6 @@ internal sealed partial class LocalRulesPage : NativePage
         Action<RuleRow> loaded)
     {
         // Confirm the source ID, not an identical line from another source.
-        if (overrideId != null) saved = await Call("local:get-state");
         var rules = await Core.RulesAsync(default);
         var id = overrideId ?? saved.Get("settings").Get("rules").Rows().FirstOrDefault().Str("id");
         var match = new RuntimeSources(saved, rules).Inline.FirstOrDefault(r =>

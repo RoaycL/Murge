@@ -270,7 +270,7 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             {
                 if (_saving || revision != _selection || !Drawer.IsPaneOpen) return;
                 if (existingRule.Str("kind") == "override")
-                    await OverridesPage.EditById(this, existingRule.Str("id"), profile);
+                    await OverridesPage.EditById(this, existingRule.Str("id"), profile, profileOnly: true);
                 else if (!await LocalRulesPage.WriteRule(this, existingRule)) return;
                 if (revision == _selection && Drawer.IsPaneOpen) await LoadRuleAsync(host, ++_selection);
             });
@@ -280,14 +280,18 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
             string RuleType() => scope.SelectedIndex == 1 ? "DOMAIN-SUFFIX" : type;
             string Rule() => target.SelectedIndex < 0 ? L("请选择出站策略") :
                 $"{RuleType()},{normalized},{targets[target.SelectedIndex]}{(type == "DOMAIN" ? "" : ",no-resolve")}";
-            void RefreshPreview()
+            void RefreshExisting()
             {
-                _observe = null;
-                followup.Children.Clear();
                 existingRule = RuleUsage.Existing(state, RuleType(), normalized, destination.SelectedIndex == 1);
                 edit.Visibility = existingRule.ValueKind == JsonValueKind.Object ? Visibility.Visible : Visibility.Collapsed;
                 edit.Content = existingRule.Str("kind") == "override" ? L("编辑已有覆写") : L("编辑已有规则");
                 ToolTipService.SetToolTip(edit, existingRule.Str("rule"));
+            }
+            void RefreshPreview()
+            {
+                _observe = null;
+                followup.Children.Clear();
+                RefreshExisting();
                 note.Text = RuleUsage.Preview(state, type == "DOMAIN" ? normalized : host, destination.SelectedIndex == 1);
                 preview.Text = Rule();
                 ToolTipService.SetToolTip(target, target.SelectedItem);
@@ -358,7 +362,17 @@ public sealed partial class ConnectionsPage : Page, IRefreshPage
                     {
                         string result;
                         RuleRow? observed = null;
-                        try { result = await LocalRulesPage.CheckRuntime(line, saved, overrideId, row => observed = row); }
+                        try
+                        {
+                            if (overrideId != null) saved = await Call("local:get-state");
+                            if (revision != _selection || !Drawer.IsPaneOpen) return;
+                            if (saved.Get("profile").Str("id") == profile)
+                            {
+                                state = saved;
+                                RefreshExisting();
+                            }
+                            result = await LocalRulesPage.CheckRuntime(line, saved, overrideId, row => observed = row);
+                        }
                         catch (Exception error) { result = LF($"尚未确认内核是否加载。{error.Message}"); }
                         if (revision != _selection || !Drawer.IsPaneOpen) return;
                         message.Severity = InfoBarSeverity.Informational;

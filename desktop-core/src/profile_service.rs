@@ -81,6 +81,16 @@ pub struct FetchedSource {
     checked_source: bool,
 }
 
+/// The profile stays active throughout a refresh. Only a changed document
+/// needs a rollback point for the consumer check and live reload.
+#[derive(Debug)]
+pub(crate) struct RefreshRollback {
+    id: String,
+    document: String,
+    before: Value,
+    published: Value,
+}
+
 pub struct ProfilesService {
     pub(crate) repository: ProfileRepository,
     source_store: Box<dyn ProfileSourceStore + Send + Sync>,
@@ -318,7 +328,7 @@ impl ProfilesService {
     /// `update-from-source`, network half. It touches no state, so callers
     /// run it outside the runtime mode queue and then `commit_fetched`.
     pub async fn fetch_from_source(&self, id: &str) -> ProfileResult<FetchedSource> {
-        let (refresh_url, previous_document) = {
+        let (refresh_url, previous_document, _) = {
             let _guard = self.guard();
             self.refresh_input(id)?
         }; // Never hold the profile mutex during a download or semantic check.
@@ -344,12 +354,12 @@ impl ProfilesService {
     /// The write half: re-resolves the source so a profile edited or
     /// re-pointed while the fetch was in flight is never overwritten with the
     /// old subscription's content.
-    pub async fn commit_fetched(
+    pub(crate) async fn commit_fetched(
         &self,
         id: &str,
         fetched: FetchedSource,
         target: ValidationTarget,
-    ) -> ProfileResult<(Value, String)> {
+    ) -> ProfileResult<(Value, Option<RefreshRollback>)> {
         // Re-evaluate against the active pointer held by the runtime gate.
         // A stored-only check never authorizes a live reload.
         if !fetched.checked_source || target != ValidationTarget::Source {
@@ -359,7 +369,7 @@ impl ProfilesService {
         // Address edits do not take the runtime queue. Compare and write under
         // the same lock they use, and return the exact document for rollback.
         let _guard = self.guard();
-        let (url, previous_document) = self.refresh_input(id)?;
+        let (url, previous_document, before) = self.refresh_input(id)?;
         if url != fetched.refresh_url || previous_document != fetched.previous_document {
             return Err(IpcError::invalid_argument(
                 "订阅地址或配置已在更新期间变更，请确认后重试",
@@ -374,10 +384,26 @@ impl ProfilesService {
             &fetched.fetched.document,
             &fetched.fetched.source,
         )?;
-        Ok((meta, previous_document))
+        let rollback = (previous_document != fetched.fetched.document).then(|| RefreshRollback {
+            id: id.to_owned(),
+            document: previous_document,
+            before,
+            published: meta.clone(),
+        });
+        Ok((meta, rollback))
     }
 
-    fn refresh_input(&self, id: &str) -> ProfileResult<(String, String)> {
+    pub(crate) fn restore_refresh(&self, rollback: &RefreshRollback) -> ProfileResult<()> {
+        let _guard = self.guard();
+        self.repository.restore_refresh(
+            &rollback.id,
+            &rollback.document,
+            &rollback.before,
+            &rollback.published,
+        )
+    }
+
+    fn refresh_input(&self, id: &str) -> ProfileResult<(String, String, Value)> {
         let mut profile = self.repository.get(id)?;
         let source = &profile["meta"]["source"];
         if source["type"] != json!("url")
@@ -401,7 +427,7 @@ impl ProfilesService {
         let Value::String(document) = profile["document"].take() else {
             return Err(IpcError::internal("profile document is not a string"));
         };
-        Ok((url, document))
+        Ok((url, document, profile["meta"].take()))
     }
 
     pub fn activate(&self, id: &str) -> ProfileResult<Value> {
@@ -656,6 +682,58 @@ mod tests {
             .await
             .is_err());
         assert!(service.list().unwrap().as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_reload_restores_subscription_schedule_but_keeps_user_preferences() {
+        let (_temp, service, id) = remote_fixture().await;
+        let old_document = "proxies: []\nrules: [MATCH,REJECT]\n";
+        let mut source = service.get(&id).unwrap()["meta"]["source"].clone();
+        source["serverUpdateHours"] = json!(12);
+        source["fetchedAt"] = json!(1234);
+        source["usage"] = json!({"upload": 912});
+        service
+            .repository
+            .replace_from_source(&id, old_document, &source)
+            .unwrap();
+        service.activate(&id).unwrap();
+        let mut old = service.get_active().unwrap();
+        let downloaded = service.fetch_from_source(&id).await.unwrap();
+        let (meta, undo) = service
+            .commit_fetched(&id, downloaded, ValidationTarget::Live(Some(id.clone())))
+            .await
+            .unwrap();
+        assert_ne!(meta["source"]["fetchedAt"], 1234);
+        let undo = undo.unwrap();
+        old["meta"]["refresh"] = json!({"hours": 4, "remind": true});
+        service.set_refresh(&id, &old["meta"]["refresh"]).unwrap();
+        // The recovery callback and the dispatch error path both restore.
+        service.restore_refresh(&undo).unwrap();
+        service.restore_refresh(&undo).unwrap();
+        assert_eq!(service.get_active().unwrap(), old);
+    }
+
+    #[tokio::test]
+    async fn refresh_rollback_preserves_a_subsequent_source_edit() {
+        let (_temp, service, id) = remote_fixture().await;
+        let old_document = "proxies: []\nrules: [MATCH,REJECT]\n";
+        service.replace_document(&id, old_document).unwrap();
+        let downloaded = service.fetch_from_source(&id).await.unwrap();
+        let (_, undo) = service
+            .commit_fetched(&id, downloaded, ValidationTarget::Source)
+            .await
+            .unwrap();
+        let url = "https://example.org/new";
+        service.set_source_url(&id, url).unwrap();
+        service.rename(&id, "Edited").unwrap();
+        let edited = service.get(&id).unwrap();
+        service.restore_refresh(&undo.unwrap()).unwrap();
+        let restored = service.get(&id).unwrap();
+        assert_eq!(restored["document"], old_document);
+        assert_eq!(restored["meta"]["source"], edited["meta"]["source"]);
+        assert_eq!(restored["meta"]["updatedAt"], edited["meta"]["updatedAt"]);
+        assert_eq!(restored["meta"]["name"], "Edited");
+        assert_eq!(service.get_source_url(&id).unwrap(), url);
     }
 
     #[tokio::test]

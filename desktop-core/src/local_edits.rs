@@ -1248,17 +1248,25 @@ impl LocalService {
             );
             if let Some(mut config) = parse_yaml_to_object(&document) {
                 report = apply_with_sources(&mut config, &settings, profile_id, |rules, origin| {
+                    let mut bound_profile = None;
                     let (kind, id, name, edit_id) = match origin {
                         RuleOrigin::Local(id) => ("local", id, "", ""),
                         RuleOrigin::Tailnet(id) => ("tailnet", id, "", ""),
                         RuleOrigin::Existing(i, edit) => {
                             match owners.get(i).and_then(Option::as_deref) {
-                                Some(RuleOwner::Override { id, name }) => (
-                                    "override",
-                                    id.as_str(),
-                                    name.as_str(),
-                                    edit.unwrap_or_default(),
-                                ),
+                                Some(RuleOwner::Override {
+                                    id,
+                                    name,
+                                    profile_id,
+                                }) => {
+                                    bound_profile = profile_id.as_deref();
+                                    (
+                                        "override",
+                                        id.as_str(),
+                                        name.as_str(),
+                                        edit.unwrap_or_default(),
+                                    )
+                                }
                                 Some(RuleOwner::Unconfirmed) => {
                                     ("unconfirmed", "", "", edit.unwrap_or_default())
                                 }
@@ -1269,10 +1277,14 @@ impl LocalService {
                             }
                         }
                     };
-                    rule_sources.push(json!({
+                    let mut source = json!({
                         "position": rules.len(), "kind": kind, "id": id, "name": name,
                         "rule": rules.last(), "editId": edit_id
-                    }));
+                    });
+                    if let Some(profile_id) = bound_profile {
+                        source["profileId"] = json!(profile_id);
+                    }
+                    rule_sources.push(source);
                 });
                 let rules = config
                     .get("rules")
@@ -2158,7 +2170,7 @@ mod tests {
         );
         assert_eq!(
             sources[6],
-            json!({"kind":"override","id":script,"name":"same","position":9,"rule":"DOMAIN,z,DIRECT","editId":""})
+            json!({"kind":"override","id":script,"name":"same","position":9,"rule":"DOMAIN,z,DIRECT","editId":"","profileId":"p"})
         );
         let inactive = service.snapshot(None, &overrides);
         assert_eq!(inactive["ruleCount"], 0);

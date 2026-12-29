@@ -13,10 +13,12 @@ public sealed partial class PoliciesPage
         var original = _groups;
         var history = _history;
         var layout = _layout;
+        var preferences = _preferences;
         var order = Array.IndexOf(original, _active);
         const string japan = "🇯🇵 Tokyo | long label for an international node on the compact layout 01";
         try
         {
+            _preferences = new();
             _groups = [.. original];
             _groups[order] = _active with { Members = ["REJECT", "DIRECT", japan, "US"] };
             _history = new() { ["REJECT"] = [14, 0], [japan] = [100, 0, 19], ["DIRECT"] = [90] };
@@ -67,10 +69,53 @@ public sealed partial class PoliciesPage
             _groups = original;
             _history = history;
             _layout = layout;
+            _preferences = preferences;
             ConfigureLayout();
             Render();
         }
+        await CheckProfileIsolationAsync();
         await window.WaitForViewAsync(() => MemberList.ItemsPanelRoot is ItemsWrapGrid && SelectedMember == "DIRECT" &&
             _members.Count(b => b.IsLoaded && b.DataContext is "DIRECT" or "REJECT") == 2, "Could not restore cards.");
+    }
+
+    private async Task CheckProfileIsolationAsync()
+    {
+        // Two subscriptions expose identical group and node names. A tray change
+        // while a test is in flight must invalidate both its delay and selection.
+        var original = new PolicySnapshot(_groups, _history, _context);
+        var preferences = _preferences;
+        var first = original with { Profile = new("first", 1) };
+        var other = new PolicySnapshot(_groups, new() { ["DIRECT"] = [44] }, new("second", 2));
+        var late = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            _preferences = new();
+            ApplySnapshot(first);
+            var name = _active!.Name;
+            _preferences.Pins[ProfileId] = [name];
+            _layout = new(true, NodeSort.Name);
+            SaveLayout();
+            _preferences = JsonSerializer.Deserialize<Preferences>(JsonSerializer.Serialize(_preferences))!;
+            MemberList.SelectedItem = "REJECT";
+            await SmokeProbeAsync(_ => Task.FromResult(91L), "DIRECT");
+            var probe = SmokeProbeAsync(_ => late.Task, "REJECT");
+            if (_pending != "REJECT" || !_testing.Contains("REJECT") || Delay("DIRECT") != 91)
+                throw new InvalidOperationException("Could not stage a pending selection and probe.");
+            ApplySnapshot(other);
+            late.SetResult(12);
+            await probe.WaitAsync(TimeSpan.FromSeconds(5));
+            if (SelectedMember != "DIRECT" || _pending != null || Pinned(name) || _layout != new Layout() ||
+                _manual.Count != 0 || _delays.Count != 0 || Delay("DIRECT") != 44 || !MemberTools.IsEnabled)
+                throw new InvalidOperationException("A profile switch leaked a pin, view, selection or probe.");
+            ApplySnapshot(first with { Profile = new("first", 3) });
+            if (!Pinned(name) || !_layout.Rows || _layout.Sort != NodeSort.Name || _manual.Count != 0)
+                throw new InvalidOperationException("The first profile did not recover its own layout.");
+        }
+        finally
+        {
+            late.TrySetResult(0);
+            _preferences = preferences;
+            ApplySnapshot(original);
+        }
     }
 }

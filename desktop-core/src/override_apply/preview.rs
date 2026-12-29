@@ -10,6 +10,15 @@ pub(super) struct Changes {
     other: usize,
 }
 
+pub(super) fn name(item: &OverrideItem) -> String {
+    let name = crate::redact::redact_log_text(&item.name);
+    if name.contains("://") {
+        crate::redact::redact_credentials(&name)
+    } else {
+        name
+    }
+}
+
 impl Changes {
     pub(super) fn script(&mut self, before: &Map<String, Value>, after: &Map<String, Value>) {
         for (key, value) in before {
@@ -52,10 +61,38 @@ impl Changes {
                     .ok()
                     .map(Value::from)
             },
-            "tun" | "dns" | "sniffer" => |v| v.get("enable")?.as_bool().map(Value::from),
-            "ipv6" | "allow-lan" | "tcp-concurrent" | "unified-delay" => {
-                |v| v.as_bool().map(Value::from)
+            "tun" | "dns" | "sniffer" => {
+                // A changed root does not imply a changed switch. Show
+                // unsupported settings as a separate, value-free root entry.
+                let children: &[&str] = if key == "tun" {
+                    &["enable", "stack"]
+                } else {
+                    &["enable"]
+                };
+                for &child in children {
+                    self.compare(
+                        &format!("{key}.{child}"),
+                        before.and_then(|v| v.get(child)),
+                        after.and_then(|v| v.get(child)),
+                    );
+                }
+                let changed = |left: Option<&Value>, right: Option<&Value>| {
+                    left.is_some_and(|value| match value.as_object() {
+                        None => true,
+                        Some(map) if map.is_empty() => right.is_none(),
+                        Some(map) => map.iter().any(|(k, v)| {
+                            !children.contains(&k.as_str())
+                                && right.and_then(|r| r.get(k)) != Some(v)
+                        }),
+                    })
+                };
+                if !changed(before, after) && !changed(after, before) {
+                    return;
+                }
+                |_| None
             }
+            "tun.enable" | "dns.enable" | "sniffer.enable" | "ipv6" | "allow-lan"
+            | "tcp-concurrent" | "unified-delay" => |v| v.as_bool().map(Value::from),
             "rules" | "proxies" | "proxy-groups" | "listeners" => {
                 |v| v.as_array().map(|a| a.len().into())
             }
@@ -69,13 +106,6 @@ impl Changes {
                 return;
             }
         };
-        if key == "tun" {
-            self.compare(
-                "tun.stack",
-                before.and_then(|v| v.get("stack")),
-                after.and_then(|v| v.get("stack")),
-            );
-        }
         self.fields.push(json!({
             "key": key,
             "action": if before.is_none() { "add" } else if after.is_none() { "remove" } else { "change" },
@@ -85,13 +115,7 @@ impl Changes {
     }
 
     pub(super) fn finish(self, item: &OverrideItem, warnings: usize, skipped: bool) -> Value {
-        let name = crate::redact::redact_log_text(&item.name);
-        let name = if name.contains("://") {
-            crate::redact::redact_credentials(&name)
-        } else {
-            name
-        };
-        json!({"name":name, "kind":item.kind, "scope":item.scope,
+        json!({"name":name(item), "kind":item.kind, "scope":item.scope,
            "fields":self.fields, "otherChanges":self.other, "warnings":warnings, "skipped":skipped})
     }
 }

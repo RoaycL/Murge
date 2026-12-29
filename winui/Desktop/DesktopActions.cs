@@ -151,7 +151,7 @@ public sealed partial class MainWindow
         if (shortcutHandler == null) return;
         foreach (var key in registered.Keys) UnregisterHotKey(shortcutWindow, key);
         registered.Clear();
-        RemoveWindowSubclass(shortcutWindow, shortcutHandler, 0x5300);
+        if (RemoveWindowSubclass(shortcutWindow, shortcutHandler, 0x5300)) shortcutHandler = null;
     }
 
     private nint OnShortcut(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)

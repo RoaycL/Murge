@@ -204,14 +204,14 @@ internal sealed partial class OverridesPage : NativePage
         item.Bool("enabled") && (item.Str("scope") == "global" ||
             (item.Str("scope") == "profile" && item.Str("profileId") == profile));
 
-    internal static async Task EditById(FrameworkElement owner, string id, string profile)
+    internal static async Task EditById(FrameworkElement owner, string id, string profile, bool profileOnly = false)
     {
         var snapshot = await Call("overrides:list");
         var item = snapshot.Get("items").Rows().FirstOrDefault(o => o.Str("id") == id);
         if (id.Length == 0 || item.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException(L("这项覆写已不存在，请刷新规则列表。"));
         var profiles = (await Call("profiles:list")).Rows().ToArray();
-        if (!AppliesTo(item, profiles, profile))
+        if (!AppliesTo(item, profiles, profile) || (profileOnly && item.Str("scope") != "profile"))
             throw new InvalidOperationException(L("当前配置或覆写范围已变更，请刷新后再选择规则。"));
         if (owner.IsLoaded) await EditDocument(owner, item, profiles, profile);
     }
@@ -312,14 +312,14 @@ internal sealed partial class OverridesPage : NativePage
             {
                 var key = field.Str("key") switch
                 {
-                    "tun" => "tun.enable", "dns" => "dns.enable", "sniffer" => "sniffer.enable",
                     "external-controller" => L("控制器端口"), var other => other
                 };
                 item.Children.Add(Dashboard.Line(Label(key, true), Label(StepChange(field)), 360));
             }
             if (step.Int("otherChanges") is > 0 and var count)
                 item.Children.Add(Label(LF($"另有 {count} 个字段变更，详情见脱敏文档。"), true));
-            if (step.Bool("skipped")) item.Children.Add(Label(L("解析失败，已跳过")));
+            if (step.Bool("skipped"))
+                item.Children.Add(Label(kind == "JS" ? L("脚本执行失败，已跳过") : L("解析失败，已跳过")));
             else if (item.Children.Count == 1) item.Children.Add(Label(L("无字段变更"), true));
             list.Children.Add(new Border
             {

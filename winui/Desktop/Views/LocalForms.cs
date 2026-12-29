@@ -23,9 +23,9 @@ internal static class LocalForms
 
     internal static TextBox Field(string title, string value = "", int lines = 1) => new()
     {
-        Header = title, Text = value, AcceptsReturn = lines > 1, IsSpellCheckEnabled = false,
+        Header = title, AcceptsReturn = lines > 1, IsSpellCheckEnabled = false,
         IsTextPredictionEnabled = false, TextWrapping = lines > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap,
-        Height = lines > 1 ? lines * 20 + 14 : double.NaN, MaxLength = 0,
+        Height = lines > 1 ? lines * 20 + 14 : double.NaN, MaxLength = 0, Text = value,
         FontFamily = new FontFamily(lines > 1 ? "Consolas" : "Segoe UI")
     };
 
@@ -75,8 +75,18 @@ internal static class LocalForms
             Severity = InfoBarSeverity.Warning, Title = L("有未保存的修改"),
             Message = L("关闭编辑器将丢失未保存的修改。"), ActionButton = discard
         };
-        var scroller = ScrollContent(Stack(problem, warning, editor), 420);
-        var dialog = Ui.Dialog(title, scroller, action);
+        var profile = fields.OfType<ProfileYamlEditor>().SingleOrDefault();
+        if (profile != null) documents.Watch(() => profile.Document);
+        var scroller = ScrollContent(Stack(problem, warning, editor), profile == null ? 420 : double.PositiveInfinity);
+        var dialog = Ui.Dialog(title, scroller, action, profile == null ? 560 : 1480);
+        if (profile != null)
+        {
+            dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
+            // Bound the first measure inside the outer ScrollViewer, before SizeChanged.
+            profile.Height = 320;
+            scroller.SizeChanged += (_, e) =>
+                profile.Height = Math.Max(180, e.NewSize.Height - (fields.Length == 1 ? 24 : 150));
+        }
         bool discarded = false;
         discard.Click += (_, _) =>
         {

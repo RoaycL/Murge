@@ -309,8 +309,14 @@ internal sealed partial class ProvidersPage : NativePage
         var times = new List<(TextBlock Cell, DateTimeOffset? Value)>();
         var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         clock.Tick += (_, _) => { foreach (var (cell, value) in times) cell.Text = Relative(value); };
-        list.Loaded += (_, _) => clock.Start();
-        list.Unloaded += (_, _) => clock.Stop();
+        void UpdateClock()
+        {
+            if (!Ui.Window.IsPresenting) { clock.Stop(); return; }
+            foreach (var (cell, value) in times) cell.Text = Relative(value);
+            clock.Start();
+        }
+        list.Loaded += (_, _) => { Ui.Window.PresentationChanged += UpdateClock; UpdateClock(); };
+        list.Unloaded += (_, _) => { Ui.Window.PresentationChanged -= UpdateClock; clock.Stop(); };
         const int pageSize = 48;
         void Render(bool reset = true)
         {

@@ -251,14 +251,22 @@ internal static class Ui
         panel.Background = new DrawerBrush();
         panel.BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
         drawer.LightDismissOverlayMode = LightDismissOverlayMode.Off;
-        drawer.Content = new DrawerShade();
+        var shade = new DrawerShade();
+        drawer.Content = shade;
         if (!Window.MotionEnabled || Smoke.Enabled)
         {
             drawer.Resources["SplitViewPaneAnimationOpenDuration"] = "00:00:00";
             drawer.Resources["SplitViewPaneAnimationOpenPreDuration"] = "00:00:00";
             drawer.Resources["SplitViewPaneAnimationCloseDuration"] = "00:00:00";
         }
-        drawer.SizeChanged += (_, e) => drawer.OpenPaneLength = Math.Clamp(e.NewSize.Width - 28, 0, 384);
+        drawer.SizeChanged += (_, e) =>
+        {
+            drawer.OpenPaneLength = Math.Clamp(e.NewSize.Width - 28, 0, 384);
+            // Inline reserves the right column. Extend only the non-interactive
+            // backdrop underneath the floating panel to match the other drawers.
+            if (drawer.DisplayMode == SplitViewDisplayMode.Inline)
+                shade.Margin = new Thickness(0, 0, -drawer.OpenPaneLength, 0);
+        };
         drawer.KeyDown += (_, e) =>
         {
             if (e.Key != Windows.System.VirtualKey.Escape || !drawer.IsPaneOpen) return;

@@ -120,8 +120,10 @@
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
-        <SplitView x:Name="Drawer" DisplayMode="Overlay" PanePlacement="Right" OpenPaneLength="384"
-                   LightDismissOverlayMode="Off" PaneBackground="Transparent" Visibility="Collapsed">
+        <!-- This SplitView already sits above the page in the window overlay.
+             Only the shade shares its space with the pane. -->
+        <SplitView x:Name="Drawer" DisplayMode="Inline" PanePlacement="Right" OpenPaneLength="384"
+                   Background="Transparent" PaneBackground="Transparent" Visibility="Collapsed">
             <SplitView.Pane>
                 <Border CornerRadius="19" Margin="0,12,12,12" BorderThickness="1"
                         Padding="20,25,20,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
@@ -160,7 +162,7 @@
                             </Grid>
                             <TextBox x:Name="MemberSearch" Visibility="Collapsed" PlaceholderText="{lang:Local Text='搜索节点'}" CornerRadius="16"
                                      AutomationProperties.Name="{lang:Local Text='搜索节点'}" TextChanged="SearchChanged" />
-                            <Grid ColumnSpacing="8">
+                            <Grid ColumnSpacing="8" Background="Transparent">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*" />
@@ -169,7 +171,7 @@
                                 <TextBlock Text="{lang:Local Text='节点列表'}" Style="{StaticResource SectionHeading}" VerticalAlignment="Center" FontWeight="Normal" />
                                 <TextBlock x:Name="GroupProgress" Grid.Column="1" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
                                 <Button x:Name="MemberTools" Grid.Column="2" Style="{StaticResource PolicyButton}"
-                                        MinHeight="24" Padding="6,1" CornerRadius="6" Visibility="Collapsed"
+                                        MinHeight="32" Padding="10,4" CornerRadius="6" Visibility="Collapsed"
                                         Content="{lang:Local Text='测试当前组'}" Click="TestGroupClicked"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Grid>

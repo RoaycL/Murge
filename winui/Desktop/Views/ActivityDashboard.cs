@@ -46,11 +46,13 @@ internal sealed partial class ActivityPage
         runtimeDot.Loaded += (_, _) =>
         {
             Ui.Window.AppearanceChanged += UpdatePulse;
+            Ui.Window.PresentationChanged += UpdatePulse;
             UpdatePulse();
         };
         runtimeDot.Unloaded += (_, _) =>
         {
             Ui.Window.AppearanceChanged -= UpdatePulse;
+            Ui.Window.PresentationChanged -= UpdatePulse;
             if (IsBreathing) pulse.Stop();
             IsBreathing = false;
         };
@@ -59,7 +61,8 @@ internal sealed partial class ActivityPage
 
     private void UpdatePulse()
     {
-        bool enabled = runtimeDot.IsLoaded && live.Visibility == Visibility.Visible && Ui.Window.MotionEnabled;
+        bool enabled = runtimeDot.IsLoaded && live.Visibility == Visibility.Visible &&
+            Ui.Window.IsPresenting && Ui.Window.MotionEnabled;
         if (enabled == IsBreathing) return;
         if (enabled) pulse.Begin();
         else pulse.Stop();

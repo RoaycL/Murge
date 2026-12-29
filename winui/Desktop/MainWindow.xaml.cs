@@ -25,6 +25,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private bool _closed;
     private bool _starting;
     private bool _closing;
+    private bool _presenting;
+    private bool _refreshOnReturn;
+    internal event Action? PresentationChanged;
+    internal bool IsPresenting => !_closed && AppWindow.IsVisible &&
+        AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
     private AppDialog? _discardPrompt;
     internal AppDialog? ActiveDialog => OverlayLayer.Children.OfType<AppDialog>().FirstOrDefault();
     internal Panel Overlays => OverlayLayer;
@@ -37,6 +42,11 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         Reload.Click += ReloadClicked;
         Heading.ContextFlyout = new MenuFlyout { Items = { Reload } };
         Ui.Window = this;
+        AppWindow.Changed += (_, change) =>
+        {
+            if (change.DidVisibilityChange || change.DidPresenterChange || change.DidSizeChange)
+                SyncPresentation();
+        };
         ApplyLanguage(Smoke.Enabled ? "zh-CN" : "system");
         InitializeAppearance();
         var refresh = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F5 };
@@ -180,8 +190,9 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
                 return;
             }
             if (initial.Bool("tray")) await EnableTrayAsync();
-            if (!initial.Bool("show", true)) AppWindow.Hide();
+            if (!initial.Bool("show", true)) HideToTray();
             else if (!AppWindow.IsVisible) Activate();
+            SyncPresentation();
             Navigate(_items.ContainsKey("activity") ? "activity" : _items.Keys.First());
         }
         catch (Exception error)
@@ -276,7 +287,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         {
             Activity.Reset();
             if ((message == "tray-mode-changed" || _page is ActivityPage) &&
-                AppWindow.IsVisible && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
+                IsPresenting && ActiveDialog == null && _page is not NativePage { AutoRefresh: false })
                 _ = RefreshAsync();
             return;
         }
@@ -287,15 +298,42 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         }
         if (message == "hide")
         {
-            _timer.Stop();
-            AppWindow.Hide();
+            HideToTray();
             return;
         }
+        bool resuming = _refreshOnReturn;
         Reveal();
         if (message == "restore-failed")
             Report(new InvalidOperationException(L("系统网络设置未能恢复，应用已保持运行。请检查系统代理和 TUN 后重试。")), L("退出已取消"));
         else if (message.StartsWith('/')) Navigate(message);
-        else if (_page is not NativePage { AutoRefresh: false }) _ = RefreshAsync();
+        else if (!resuming && _page is not NativePage { AutoRefresh: false }) _ = RefreshAsync();
+    }
+
+    private void HideToTray()
+    {
+        AppWindow.Hide();
+        SyncPresentation();
+    }
+
+    // Losing keyboard focus does not mean the dashboard is invisible. Only
+    // suspend the view for a hidden or minimized window. The backend keeps
+    // accounting for traffic and recording closed connections independently.
+    private void SyncPresentation()
+    {
+        var visible = IsPresenting;
+        if (_closed || _presenting == visible) return;
+        _presenting = visible;
+        if (!_presenting)
+        {
+            _timer.Stop();
+            if (_page is not null and not NativePage { AutoRefresh: false })
+            {
+                _refreshOnReturn = true;
+                _request?.Cancel();
+            }
+        }
+        PresentationChanged?.Invoke();
+        if (_presenting && _refreshOnReturn && _request == null) _ = RefreshAsync();
     }
 
     private void Reveal()
@@ -304,6 +342,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             presenter.Restore();
         AppWindow.Show();
         Activate();
+        SyncPresentation();
     }
 
     private bool HasEdits => LocalForms.ExitReminder != null || _page is EditorPage { HasUnsavedChanges: true };
@@ -419,6 +458,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         _request?.Cancel();
         _request = null;
         _page = null;
+        _refreshOnReturn = false;
         try
         {
             _page = ShowPage(id);
@@ -438,6 +478,13 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     internal async Task RefreshAsync(bool manual = false)
     {
         if (_closed || _request != null || _page == null) return;
+        if (!IsPresenting)
+        {
+            _timer.Stop();
+            _refreshOnReturn = true;
+            return;
+        }
+        _refreshOnReturn = false;
         if (manual && !await MayDiscardAsync(L("刷新本页将丢失未保存的修改。"))) return;
         if (manual && _page is RulesPage rules) rules.InvalidateSources();
         if (manual && _page is ActivityPage activity) activity.RequestRetest();
@@ -467,7 +514,9 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
                 _request = null;
                 Reload.IsEnabled = true;
                 Progress.IsActive = false;
-                if (AppWindow.IsVisible && _page is not NativePage { AutoRefresh: false })
+                if (_refreshOnReturn && IsPresenting)
+                    _ = RefreshAsync();
+                else if (IsPresenting && _page is not NativePage { AutoRefresh: false })
                 {
                     var seconds = Problem.IsOpen ? 10 : _page is RulesPage ? 15 : _page is PoliciesPage ? 5 : 2;
                     _timer.Interval = TimeSpan.FromSeconds(seconds);

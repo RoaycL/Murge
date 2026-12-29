@@ -158,7 +158,11 @@ internal sealed partial class ActivityPage : NativePage
     private MenuFlyoutItem Option(string title, Func<Task> task, bool selected = false)
     {
         var choice = new MenuFlyoutItem { Text = title };
-        if (selected) choice.Icon = new FontIcon { Glyph = "\uE73E", FontSize = 12 };
+        if (selected)
+        {
+            choice.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            AutomationProperties.SetItemStatus(choice, L("已选择"));
+        }
         choice.Click += async (_, _) =>
         {
             if (!IsLoaded || switching || selected) return;
@@ -332,7 +336,9 @@ internal sealed partial class ActivityPage : NativePage
         }
         if (displayedVersion < 0) network.Text = L("内核正在运行，正在读取网络状态…");
         var summary = await Call("winui:activity");
+        token.ThrowIfCancellationRequested();
         var config = await Call("mihomo:get-config");
+        token.ThrowIfCancellationRequested();
         var snapshot = await Call("mihomo:get-connections");
         if (token.IsCancellationRequested || version != generation || routeVersion != session.Version) return;
         var active = TrafficSample.Read(snapshot);

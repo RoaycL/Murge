@@ -238,6 +238,8 @@ public sealed partial class MainWindow
             Smoke.Record(stage);
             CheckAppearance();
             await Views.ActivitySession.CheckAsync();
+            await Views.ProfileYamlEditor.CheckAsync();
+            await CheckWindowPollingAsync();
             foreach (var compact in new[] { false, true })
             {
                 if (compact)
@@ -570,6 +572,58 @@ public sealed partial class MainWindow
         throw new InvalidOperationException(failure);
     }
 
+    private sealed class PollProbe : IRefreshPage
+    {
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal CancellationToken First;
+        internal int Calls;
+
+        public Task RefreshAsync(CancellationToken token)
+        {
+            if (++Calls != 1) return Task.CompletedTask;
+            First = token;
+            return Release.Task;
+        }
+    }
+
+    private async Task CheckWindowPollingAsync()
+    {
+        var probe = new PollProbe();
+        var previous = _page;
+        try
+        {
+            SyncPresentation();
+            _page = probe;
+            var pending = RefreshAsync();
+            HideToTray();
+            if (IsPresenting || !probe.First.IsCancellationRequested || _timer.IsEnabled)
+                throw new InvalidOperationException("Hidden window kept an active dashboard poll.");
+            Reveal();
+            probe.Release.TrySetResult();
+            await pending;
+            await WaitForViewAsync(() => _timer.IsEnabled && probe.Calls == 2,
+                "A delayed dashboard response prevented the first visible refresh.");
+            if (AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter presenter)
+                throw new InvalidOperationException("Expected an overlapped window for minimize test.");
+            presenter.Minimize();
+            await WaitForViewAsync(() => !IsPresenting && !_timer.IsEnabled,
+                "Minimizing did not stop the dashboard timer.");
+            await RefreshAsync();
+            if (probe.Calls != 2) throw new InvalidOperationException("Minimized window started another request.");
+            presenter.Restore();
+            await WaitForViewAsync(() => IsPresenting && _timer.IsEnabled && probe.Calls == 3,
+                "Restoring the window did not refresh exactly once.");
+        }
+        finally
+        {
+            probe.Release.TrySetResult();
+            _timer.Stop();
+            _page = previous;
+            _refreshOnReturn = false;
+            Reveal();
+        }
+    }
+
     private async Task CheckActivityAsync(Views.ActivityPage page, string suffix)
     {
         await CheckActivityMenusAsync(page);
@@ -722,6 +776,7 @@ public sealed partial class MainWindow
 
     private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)
     {
+        await CheckPolicyDrawerAsync(policy);
         var card = Descendants<Button>(policy).Single(b => AutomationProperties.GetName(b) == "Smoke");
         var overlay = Descendants<Border>(card).Single(border => border.Name == "HoverFill");
         var background = card.Background;

@@ -193,9 +193,10 @@ internal sealed partial class ProfilesPage : NativePage
         }
         async Task ViewProfile()
         {
-            var viewer = Field(L("YAML 文档"), (await Call("profiles:get", id)).Str("document"), 14);
-            viewer.IsReadOnly = true;
-            await Dialog(name, viewer).ShowAsync();
+            var viewer = new ProfileYamlEditor((await Call("profiles:get", id)).Str("document"), id, readOnly: true);
+            var dialog = Dialog(name, viewer, width: 1480);
+            dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
+            await dialog.ShowAsync();
         }
         async Task SaveCopy()
         {
@@ -431,35 +432,16 @@ internal sealed partial class ProfilesPage : NativePage
         string id = meta.Str("id"), original = profile.Str("document");
         bool create = id.Length == 0;
         var name = Field(L("配置名称"), file == null ? meta.Str("name") : System.IO.Path.GetFileNameWithoutExtension(file));
-        var editor = Field(L("YAML 文档"), initial ?? original, 12);
+        var editor = new ProfileYamlEditor(initial ?? original, id);
         var activate = new CheckBox { Content = L("导入后立即使用") };
-        var status = Label("", true);
-        var validate = new Button { Content = L("检查配置") };
-        validate.Click += async (_, _) =>
-        {
-            validate.IsEnabled = false;
-            var text = editor.Text;
-            try
-            {
-                var report = await Call("profiles:validate", Document(editor, initial ?? original));
-                var issues = report.Get("issues").Rows().Select(i =>
-                    (i.Int("line") > 0 ? LF($"第 {i.Int("line")} 行  ") : "") + i.Str("message"));
-                if (text == editor.Text)
-                    status.Text = (report.Bool("ok") ? L("校验通过") : L("校验未通过")) + "\n" + string.Join("\n", issues);
-            }
-            catch (Exception error) { if (text == editor.Text) status.Text = error.Message; }
-            finally { validate.IsEnabled = true; }
-            if (status.IsLoaded && status.Text.Length > 0) status.StartBringIntoView();
-        };
-        editor.TextChanged += (_, _) => status.Text = "";
         var fields = new List<UIElement>();
         if (create) fields.Add(name);
-        fields.AddRange(new UIElement[] { editor, ActionRow(validate), status });
+        fields.Add(editor);
         if (create) fields.Add(activate);
         JsonElement imported = default;
         if (await Edit(this, create ? L("导入配置") : LF($"编辑 · {name.Text}"), create ? L("导入") : L("保存"), async () =>
         {
-            string document = Document(editor, initial ?? original);
+            string document = editor.Document;
             if (create)
             {
                 object source = file == null ? new { type = "manual" } : new { type = "file", path = file };

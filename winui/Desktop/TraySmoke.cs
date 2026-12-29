@@ -82,6 +82,13 @@ public sealed partial class MainWindow
             await CaptureAsync(Smoke.ScreenshotPath($"tray-modules{suffix}-popup"), menu);
             await Click("tray-back");
             await Click("group:Example");
+            foreach (var name in new[] { "Oracle", "Tokyo" })
+            {
+                var option = Find("group:Example␀" + name);
+                if (option.Content is not Grid row || row.Children.FirstOrDefault() is not TextBlock caption ||
+                    caption.Text != name || (AutomationProperties.GetItemStatus(option) == L("已选择")) != (name == "Oracle"))
+                    throw new InvalidOperationException("Tray choices must start with the label and expose selection through UI Automation.");
+            }
             await Click("group:Example␀Tokyo");
             if (command != "group:Example\0Tokyo") throw new InvalidOperationException("Tray lost the group/member separator.");
             popup.Dismiss();

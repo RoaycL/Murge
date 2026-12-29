@@ -1088,8 +1088,10 @@ public sealed partial class MainWindow
             var ready = LF($"运行值 {overview.MixedPort}");
             for (int i = 0; i < 140 && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)); ++i)
                 await Task.Delay(100);
-            if (!Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)))
-                throw new InvalidOperationException("No confirmed running mixed port was shown.");
+            var mixed = Descendants<TextBlock>(dialog).FirstOrDefault(t => t.Text.Contains(ready));
+            if (mixed == null || (!mixed.Text.Contains(L("内核正在监听")) &&
+                !mixed.Text.Contains("PID ")))
+                throw new InvalidOperationException($"Missing running mixed port or Windows listener: {mixed?.Text}");
             dialog.UpdateLayout();
             CheckButtonRows(dialog, "network diagnostics");
             await CaptureAsync(Smoke.ScreenshotPath("network-diagnostics-modal"));

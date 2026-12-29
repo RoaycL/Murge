@@ -239,8 +239,20 @@ try {$task=Get-ScheduledTask -TaskName $env:MURGE_DIAG_TASK -ErrorAction Stop;$t
 $service='missing';try{$service=(Get-Service -Name $env:MURGE_DIAG_SERVICE -ErrorAction Stop).Status.ToString().ToLowerInvariant()}catch{$service=if($_.FullyQualifiedErrorId -like '*NoServiceFoundForGivenName*'){'missing'}else{'unavailable'}}
 $adapter=$null;try{if($env:MURGE_DIAG_DEVICE){$null=Get-NetAdapter -Name $env:MURGE_DIAG_DEVICE -ErrorAction Stop;$adapter=$true}}catch{$adapter=if($_.FullyQualifiedErrorId -like '*NoMatching*' -or $_.FullyQualifiedErrorId -like '*NotFound*'){$false}else{$null}}
 $registry=@{enabled=$null;target='unavailable';port=$null};try{$p=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop;$enabled=$p.ProxyEnable -eq 1;$target='none';$port=$null;if($enabled){$target='external';if($p.ProxyServer -match '^(?:http=|https=)?127\.0\.0\.1:(\d{1,5})$'){$port=[int]$Matches[1];if($port -gt 0 -and $port -le 65535){$target='loopback'}else{$port=$null}}};$registry=@{enabled=$enabled;target=$target;port=$port}}catch{}
-$ports=@($env:MURGE_DIAG_PORTS|ConvertFrom-Json);$owners=$null;try{$owners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop)}catch{}
-$result=@();foreach($item in $ports){$pids=@();if($null -ne $owners){$pids=@($owners|Where-Object {$_.LocalPort -eq $item.port}|Select-Object -ExpandProperty OwningProcess -Unique)};$owned=$null;if($null -ne $owners -and $env:MURGE_DIAG_PID){$owned=$pids -contains [int]$env:MURGE_DIAG_PID};$result+=@{label=$item.label;port=$item.port;ownerPids=$pids;ownedByKernel=$owned}}
+# Windows PowerShell 5.1 emits a JSON array as a single object. Wrapping
+# that pipeline in @() turns all requested ports into one nested item.
+$ports = ConvertFrom-Json -InputObject $env:MURGE_DIAG_PORTS
+$owners = $null
+try { $owners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop) } catch {}
+$result = @(foreach ($item in $ports) {
+    $pids = @()
+    $owned = $null
+    if ($null -ne $owners) {
+        $pids = @($owners | Where-Object { $_.LocalPort -eq $item.port } | Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($env:MURGE_DIAG_PID) { $owned = $pids -contains [int]$env:MURGE_DIAG_PID }
+    }
+    @{label=$item.label;port=$item.port;ownerPids=$pids;ownedByKernel=$owned}
+})
 @{startupTask=@{state=$taskState;lastRunAt=$lastRun;lastResult=$lastResult};coreService=$service;tunAdapterPresent=$adapter;systemProxyRegistry=$registry;ports=$result}|ConvertTo-Json -Depth 6 -Compress
 "#;
     let Ok(brand) = crate::brand::load_brand() else {
@@ -427,6 +439,24 @@ pub async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_reports_each_listener_even_when_the_saved_port_differs() {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let saved = first.local_addr().unwrap().port();
+        let running = second.local_addr().unwrap().port();
+        let ports = diagnostic_ports(&json!({"mixedPort":saved}), &json!({"mixed-port":running}));
+        let pid = json!(std::process::id());
+        let report = host("", &ports, &pid).await;
+        for (index, port) in [saved, running].iter().enumerate() {
+            let row = &report["ports"][index];
+            assert_eq!(row["port"], *port);
+            assert_eq!(row["ownedByKernel"], true, "{row}");
+            assert!(row["ownerPids"].as_array().unwrap().contains(&pid));
+        }
+    }
 
     #[test]
     fn inspection_tracks_both_ports_and_never_exposes_controller_address() {

@@ -91,6 +91,8 @@ jobs:
         run: |
           node scripts/build-tun-service.mjs ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
+          node tools/windows-acceptance/check.mjs payload ${{ matrix.arch }}
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled resource validation failed' }
           node winui/package.mjs ${{ matrix.arch }}
       - name: Verify installed WinUI app, service, all pages and uninstall
         if: matrix.arch == 'x64'

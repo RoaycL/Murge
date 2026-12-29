@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, rm, writeFile, rename } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile, rename } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { dirname, resolve } from 'node:path'
@@ -25,12 +25,7 @@ const windowsAssets = manifest.assets.filter((asset) => asset.platform === 'win3
 const geodataDir = resolve(root, 'resources/geodata')
 await prepareGeodata(geodataDir, manifest.geodata)
 
-for (const asset of windowsAssets) {
-  const destinationDir = resolve(root, 'resources/bin', asset.arch)
-  const destination = resolve(destinationDir, asset.filename)
-  await mkdir(destinationDir, { recursive: true })
-  await rm(destination, { force: true })
-
+async function downloadArchive(asset, path) {
   const response = await fetch(`${manifest.releaseBase}/${asset.filename}`, {
     signal: AbortSignal.timeout(120_000),
     redirect: 'follow'
@@ -47,17 +42,29 @@ for (const asset of windowsAssets) {
       callback(null, chunk)
     }
   })
-  try {
-    await pipeline(Readable.fromWeb(response.body), hashing, createWriteStream(destination))
-    const digest = hash.digest('hex')
-    if (bytes !== asset.size || digest !== asset.sha256) {
-      throw new Error(`${asset.filename} verification failed: bytes=${bytes}, sha256=${digest}`)
-    }
-    console.log(`prepared ${asset.arch}: ${asset.filename} (${bytes} bytes, sha256=${digest})`)
-  } catch (error) {
-    await rm(destination, { force: true })
-    throw error
+  await pipeline(Readable.fromWeb(response.body), hashing, createWriteStream(path))
+  const digest = hash.digest('hex')
+  if (bytes !== asset.size || digest !== asset.sha256) {
+    throw new Error(`${asset.filename} verification failed: bytes=${bytes}, sha256=${digest}`)
   }
+}
+
+// A failed download, including the second architecture, must leave the
+// previously verified archives available to the existing manifest.
+const bin = resolve(root, 'resources/bin')
+await mkdir(bin, { recursive: true })
+const staging = await mkdtemp(resolve(bin, '.download-'))
+try {
+  for (const asset of windowsAssets) {
+    await downloadArchive(asset, resolve(staging, asset.filename))
+  }
+  for (const { arch, filename, size, sha256 } of windowsAssets) {
+    await mkdir(resolve(bin, arch), { recursive: true })
+    await rename(resolve(staging, filename), resolve(bin, arch, filename))
+    console.log(`prepared ${arch}: ${filename} (${size} bytes, sha256=${sha256})`)
+  }
+} finally {
+  await rm(staging, { recursive: true, force: true })
 }
 
 // Publish the lock only after every bundled Windows archive has verified.

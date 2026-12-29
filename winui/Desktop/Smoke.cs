@@ -663,6 +663,13 @@ public sealed partial class MainWindow
         }
     }
 
+    private Task CheckCardLayoutAsync(Views.ActivityPage page, string suffix) =>
+        page.CheckCardEditorAsync(() =>
+        {
+            CheckButtonRows(page, "activity cards");
+            return CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-cards-actions"));
+        });
+
     private async Task CheckActivityAsync(Views.ActivityPage page, string suffix)
     {
         await CheckActivityMenusAsync(page);
@@ -689,6 +696,7 @@ public sealed partial class MainWindow
                 && HasIcon(badge), $"Missing local icon for ranking tab {label}.");
         }
 
+        await CheckCardLayoutAsync(page, suffix);
         int sources = (await Ui.Call("network-metadata:get-providers")).Rows().Count();
         await page.ShowNetwork();
         var drawer = page.ReportDrawer;

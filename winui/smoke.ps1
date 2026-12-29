@@ -136,6 +136,7 @@ try {
             if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
         }
         foreach ($variant in @('', '-compact', '-dark', '-compact-dark', '-compact-en')) {
+            if ("activity${variant}-cards-actions" -notin $shots.BaseName) { throw "Missing activity editor view: $variant" }
             foreach ($step in @('node', 'node-text', 'type', 'members', 'options', 'rename')) {
                 $shot = "local-nodes${variant}-${step}-modal"
                 if ($shot -notin $shots.BaseName) { throw "Missing editor view: $shot" }

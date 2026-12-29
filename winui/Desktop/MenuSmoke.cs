@@ -14,6 +14,7 @@ public sealed partial class MainWindow
         if (_page is not Views.ActivityPage page || Locale.LanguageTag != "en-US")
             throw new InvalidOperationException("Expected the compact English activity page.");
         await CheckActivityMenusAsync(page);
+        await CheckCardLayoutAsync(page, "-compact-en");
         const string title = "Review changes to the North America and Europe regional routing policy for the production profile before switching outbound mode";
         var body = Views.LocalForms.Field("", string.Join('\n', Enumerable.Range(1, 80)
             .Select(i => $"DOMAIN,service-{i}.example.com,DIRECT")), 40);

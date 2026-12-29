@@ -345,7 +345,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         SyncPresentation();
     }
 
-    private bool HasEdits => LocalForms.ExitReminder != null || _page is EditorPage { HasUnsavedChanges: true };
+    private bool HasEdits => LocalForms.ExitReminder != null || _page is EditorPage { HasUnsavedChanges: true } or ActivityPage { HasCardEdits: true };
 
     private async Task RequestCloseAsync(bool quit)
     {
@@ -440,7 +440,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         if (PageHeader.Parent is Panel parent) parent.Children.Remove(PageHeader);
         Host.Children.Clear();
         var scroll = page.Content as ScrollViewer;
-        if (page is PoliciesPage && page.Content is Grid root)
+        if (page is PoliciesPage or ActivityPage && page.Content is Grid root)
             scroll = root.Children.OfType<ScrollViewer>().FirstOrDefault();
         if (scroll?.Content is UIElement document)
         {
@@ -485,7 +485,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             return;
         }
         _refreshOnReturn = false;
-        if (manual && !await MayDiscardAsync(L("刷新本页将丢失未保存的修改。"))) return;
+        if (manual && _page is not ActivityPage && !await MayDiscardAsync(L("刷新本页将丢失未保存的修改。"))) return;
         if (manual && _page is RulesPage rules) rules.InvalidateSources();
         if (manual && _page is ActivityPage activity) activity.RequestRetest();
         _timer.Stop();

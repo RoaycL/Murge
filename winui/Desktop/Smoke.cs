@@ -396,6 +396,7 @@ public sealed partial class MainWindow
                             throw new InvalidOperationException("The back button overlaps the title.");
                         if (page is Views.SubStorePage local) await local.CaptureLocalAsync(suffixName);
                         await CaptureAsync(Smoke.ScreenshotPath(route.Id + suffixName));
+                        if (page is Views.AboutPage) await CheckUpdateDialogAsync(suffixName);
                         if (page is Views.GeneralPage) await CheckShortcutsAsync(suffixName);
                         if (page is Views.OverridesPage overrides)
                             await overrides.CheckPreviewAsync(() => CaptureAsync(Smoke.ScreenshotPath($"overrides{suffixName}-comparison-modal")));

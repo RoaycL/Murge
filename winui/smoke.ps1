@@ -160,6 +160,7 @@ try {
                     "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
                     "profiles${suffix}-modal", "profiles${suffix}-editor", "profiles${suffix}-viewer", "processes${suffix}-drawer",
                     "resources${suffix}-health", "resources${suffix}-pending",
+                    "updates${suffix}-download-modal", "updates${suffix}-ready-modal", "about${suffix}-ready-actions",
                     "resources${suffix}-actions", "network${suffix}-actions", "dns-sniffer${suffix}-actions",
                     "kernel-settings${suffix}-actions", "devices${suffix}-drawer",
                     "devices${suffix}-drawer-bottom", "processes${suffix}-drawer-bottom")) {

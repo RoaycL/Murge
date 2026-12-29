@@ -131,7 +131,14 @@ internal static class Core
                     "UPSTREAM_UNREACHABLE" => L("无法连接本地内核，请在概览检查内核状态。"),
                     "UPSTREAM_TIMEOUT" => L("等待内核响应超时，请稍后刷新。"),
                     "UNAUTHORIZED" => L("控制器认证失败，请在内核设置中检查控制器。"),
-                    _ => error.GetProperty("message").GetString()!
+                    _ => error.GetProperty("message").GetString()! switch
+                    {
+                        "更新包尚未就绪，请重新检查更新。" => L("更新包尚未就绪，请重新检查更新。"),
+                        "可安装的版本已变更，请重新确认。" => L("可安装的版本已变更，请重新确认。"),
+                        "安装更新时请提供有效的版本号。" => L("安装更新时请提供有效的版本号。"),
+                        "应用正在退出，请稍后重试" => L("应用正在退出，请稍后重试"),
+                        var detail => detail
+                    }
                 };
                 throw new CoreException(code, message);
             }

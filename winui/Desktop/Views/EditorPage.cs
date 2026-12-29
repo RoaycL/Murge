@@ -18,7 +18,7 @@ internal sealed class EditGroup
     internal void AcceptCurrent()
     {
         for (int i = 0; i < _fields.Count; i++) _saved[i] = _fields[i]();
-        Ui.Window.ResumePendingScene();
+        Ui.Window.ResumePendingActions();
     }
 
     // Capture before the IPC call so edits made during the save remain unsaved.
@@ -29,7 +29,7 @@ internal sealed class EditGroup
         {
             _saved.Clear();
             _saved.AddRange(submitted);
-            Ui.Window.ResumePendingScene();
+            Ui.Window.ResumePendingActions();
         };
     }
 }

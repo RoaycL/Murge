@@ -421,14 +421,11 @@ impl TrayController {
             "quit" => crate::winui::notify("request-quit"),
             "force-quit" => (self.deps.force_quit)(),
             "check-update" => {
-                let result = self
-                    .dispatch("updates:check", serde_json::json!([]))
+                self.dispatch("updates:check", serde_json::json!([]))
                     .await?;
-                if result["phase"] == "error" {
-                    return Err(IpcError::internal(
-                        result["error"].as_str().unwrap_or("检查更新失败"),
-                    ));
-                }
+                // The window owns feedback for manual checks, including
+                // immediate errors and checks coalesced with a running poll.
+                crate::winui::notify("tray-update-check");
             }
             _ if id.starts_with("terminal:") => self.copy_proxy(id).await?,
             _ if id.starts_with("open-directory:") => {

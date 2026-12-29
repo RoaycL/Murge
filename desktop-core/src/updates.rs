@@ -23,6 +23,8 @@ use std::time::Instant;
 
 /// Shown for debug builds or when the release key is unavailable.
 const NOT_SUPPORTED: &str = "当前构建不支持自动更新（仅安装版可用）";
+const NOT_READY: &str = "更新包尚未就绪，请重新检查更新。";
+const VERSION_CHANGED: &str = "可安装的版本已变更，请重新确认。";
 
 /// Normalized driver event consumed by UpdateService.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -191,13 +193,18 @@ pub trait UpdaterDriver: Send + Sync {
     fn supported(&self) -> bool;
     /// Attach listeners and apply helper flags once, before any check.
     fn configure(&self);
+    /// Covers automatic downloads before the first progress event and the
+    /// interval between publishing a terminal event and task completion.
+    fn busy(&self) -> bool {
+        false
+    }
     /// Kick off a feed check; results arrive as events. A synchronous
     /// pre-flight failure returns Err WITHOUT ever emitting an 'error' event.
     fn check(&self) -> Result<(), String>;
     /// Start (or resume) downloading the available update in the background.
     fn download(&self);
     /// Install a fully-downloaded update and restart the app.
-    fn quit_and_install(&self);
+    fn quit_and_install(&self, version: &str) -> Result<(), IpcError>;
     /// Subscribe to normalized events; returns the unsubscribe handle.
     fn on_event(&self, listener: EventListener) -> i64;
     #[allow(dead_code)] // the real driver releases feed handles here
@@ -242,7 +249,9 @@ impl UpdaterDriver for GatedUpdaterDriver {
 
     fn download(&self) {}
 
-    fn quit_and_install(&self) {}
+    fn quit_and_install(&self, _version: &str) -> Result<(), IpcError> {
+        Err(IpcError::unsupported(NOT_SUPPORTED))
+    }
 
     fn on_event(&self, listener: EventListener) -> i64 {
         self.events.subscribe(listener)
@@ -594,6 +603,11 @@ static READY_UPDATE: Mutex<Option<ReadyUpdate>> = Mutex::new(None);
 /// Set by "重启并安装": relaunch Murge once the installer finishes.
 static RESTART_AFTER_INSTALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn install_requested() -> bool {
+    RESTART_AFTER_INSTALL.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Cleared when the session is ending (logoff/shutdown): an installer UAC
 /// prompt must never block Windows from shutting down.
 static INSTALL_ON_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -612,7 +626,7 @@ pub fn install_ready_update_on_exit() {
     let Some(ready) = READY_UPDATE.lock().ok().and_then(|mut slot| slot.take()) else {
         return;
     };
-    let restart = RESTART_AFTER_INSTALL.load(std::sync::atomic::Ordering::SeqCst);
+    let restart = install_requested();
     if let Err(error) = native::install(&ready.bytes, restart) {
         crate::diag!("[updates] launching the installer failed: {error}");
         // The process exits right after this callback.
@@ -893,9 +907,8 @@ impl NativeUpdaterInner {
                         Some(base.clone());
                     let version = update.version.clone();
                     let release_notes = update.body.clone();
-                    // A newer release supersedes the staged installer: what
-                    // runs on exit must match what the UI reports.
-                    *READY_UPDATE.lock().expect("ready update poisoned") = None;
+                    // A manifest alone cannot supersede a verified installer.
+                    // Keep it until download_offer verifies the replacement.
                     *self.available.lock().expect("updater available poisoned") =
                         Some((update, base, product));
                     self.emit(UpdaterDriverEvent::Available {
@@ -1021,6 +1034,12 @@ impl NativeUpdaterInner {
             if self.generation() != generation {
                 return DownloadOutcome::Superseded;
             }
+            // An install confirmed during a recheck must run that exact
+            // version even if this download finishes while shutting down.
+            if install_requested() {
+                self.emit(UpdaterDriverEvent::NotAvailable);
+                return DownloadOutcome::Superseded;
+            }
             *staged = Some(ReadyUpdate { update, bytes });
             self.emit(UpdaterDriverEvent::Downloaded);
             return DownloadOutcome::Staged;
@@ -1088,6 +1107,10 @@ impl UpdaterDriver for NativeUpdaterDriver {
 
     fn configure(&self) {}
 
+    fn busy(&self) -> bool {
+        self.inner.busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn check(&self) -> Result<(), String> {
         if !self.inner.supported {
             return Ok(());
@@ -1127,21 +1150,30 @@ impl UpdaterDriver for NativeUpdaterDriver {
 
     /// "重启并安装": run the ordered quit flow; shutdown then hands
     /// the verified installer to Windows and relaunches Murge afterwards.
-    fn quit_and_install(&self) {
-        if !self.inner.supported
-            || READY_UPDATE
-                .lock()
-                .map(|slot| slot.is_none())
-                .unwrap_or(true)
+    fn quit_and_install(&self, version: &str) -> Result<(), IpcError> {
+        use std::sync::atomic::Ordering::SeqCst;
         {
-            return;
+            let staged = READY_UPDATE.lock().expect("ready update poisoned");
+            let ready = staged
+                .as_ref()
+                .ok_or_else(|| IpcError::internal(NOT_READY))?;
+            if ready.update.version != version {
+                return Err(IpcError::invalid_argument(VERSION_CHANGED));
+            }
+            if crate::lifecycle::is_quitting() || RESTART_AFTER_INSTALL.swap(true, SeqCst) {
+                return Err(IpcError::internal("应用正在退出，请稍后重试"));
+            }
+            INSTALL_ON_EXIT.store(true, SeqCst);
         }
-        RESTART_AFTER_INSTALL.store(true, std::sync::atomic::Ordering::SeqCst);
-        INSTALL_ON_EXIT.store(true, std::sync::atomic::Ordering::SeqCst);
         let app = self.inner.app.clone();
         crate::desktop::spawn(async move {
             crate::lifecycle::begin_application_shutdown(app, false).await;
+            if !crate::lifecycle::is_quitting() {
+                // A failed system proxy restore cancels normal shutdown.
+                RESTART_AFTER_INSTALL.store(false, SeqCst);
+            }
         });
+        Ok(())
     }
 
     fn on_event(&self, listener: EventListener) -> i64 {
@@ -1163,6 +1195,8 @@ pub struct UpdateService {
 struct UpdateServiceInner {
     driver: Arc<dyn UpdaterDriver>,
     state: Mutex<UpdateState>,
+    /// Serialize command admission only. No network work runs under this lock.
+    commands: Mutex<()>,
     listeners: EventHub,
     started: Mutex<bool>,
     poll_generation: std::sync::atomic::AtomicU64,
@@ -1181,6 +1215,7 @@ impl UpdateService {
                     ..state
                 }),
                 driver,
+                commands: Mutex::new(()),
                 listeners: EventHub::new(),
                 started: Mutex::new(false),
                 poll_generation: std::sync::atomic::AtomicU64::new(0),
@@ -1191,6 +1226,13 @@ impl UpdateService {
 
     fn state(&self) -> std::sync::MutexGuard<'_, UpdateState> {
         self.inner.state.lock().expect("update state poisoned")
+    }
+
+    fn command_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .commands
+            .lock()
+            .expect("update commands poisoned")
     }
 
     /// Attach the driver and subscribe to its events. Call once after
@@ -1279,6 +1321,11 @@ impl UpdateService {
     }
 
     pub async fn check(&self) -> Result<UpdateState, IpcError> {
+        let _guard = self.command_guard();
+        self.check_locked()
+    }
+
+    fn check_locked(&self) -> Result<UpdateState, IpcError> {
         if !self.inner.driver.supported() {
             self.transition(UpdateState {
                 phase: "error".to_string(),
@@ -1294,7 +1341,9 @@ impl UpdateService {
         // replace the stale package.
         {
             let current = self.state();
-            if current.phase == "checking" || current.phase == "downloading" {
+            if self.inner.driver.busy()
+                || matches!(current.phase.as_str(), "checking" | "downloading")
+            {
                 return Ok(current.clone());
             }
         }
@@ -1350,7 +1399,8 @@ impl UpdateService {
     }
 
     pub async fn download(&self) -> Result<UpdateState, IpcError> {
-        if !self.inner.driver.supported() {
+        let _guard = self.command_guard();
+        if !self.inner.driver.supported() || self.inner.driver.busy() {
             return Ok(self.get_state());
         }
         if self.state().phase != "available" {
@@ -1369,6 +1419,7 @@ impl UpdateService {
     /// installer, then check the new channel at once (an explicit user
     /// choice, so it ignores the automatic-check preference).
     pub async fn set_channel(&self, channel: &str) {
+        let _guard = self.command_guard();
         self.inner.driver.set_channel(channel);
         *self
             .inner
@@ -1386,14 +1437,30 @@ impl UpdateService {
             ..self.get_state()
         });
         if self.inner.driver.supported() {
-            let _ = self.check().await;
+            let _ = self.check_locked();
         }
     }
 
-    pub fn install(&self) {
-        if self.inner.driver.supported() && self.state().can_install {
-            self.inner.driver.quit_and_install();
+    pub fn install(&self, expected: Option<&str>) -> Result<(), IpcError> {
+        let _guard = self.command_guard();
+        if !self.inner.driver.supported() {
+            return Err(IpcError::unsupported(NOT_SUPPORTED));
         }
+        // The driver acquires its staging lock before publishing Downloaded.
+        // Release the snapshot lock first and revalidate at the staging lock.
+        let version = {
+            let state = self.state();
+            state
+                .available_version
+                .as_ref()
+                .filter(|version| state.can_install && !version.is_empty())
+                .cloned()
+                .ok_or_else(|| IpcError::internal(NOT_READY))?
+        };
+        if expected.is_some_and(|expected| expected != version) {
+            return Err(IpcError::invalid_argument(VERSION_CHANGED));
+        }
+        self.inner.driver.quit_and_install(&version)
     }
 
     pub fn subscribe(&self, listener: EventListener) -> i64 {
@@ -1455,11 +1522,6 @@ impl UpdateService {
                 }
             }
             "available" => {
-                *self
-                    .inner
-                    .downloaded_before_check
-                    .lock()
-                    .expect("update pending poisoned") = None;
                 self.transition(UpdateState {
                     phase: "available".to_string(),
                     available_version: event
@@ -1483,11 +1545,6 @@ impl UpdateService {
                 });
             }
             "download-progress" => {
-                *self
-                    .inner
-                    .downloaded_before_check
-                    .lock()
-                    .expect("update pending poisoned") = None;
                 self.transition(UpdateState {
                     phase: "downloading".to_string(),
                     can_install: false,
@@ -1579,6 +1636,7 @@ mod tests {
         install_calls: AtomicUsize,
         dispose_calls: AtomicUsize,
         check_fails: AtomicBool,
+        busy: AtomicBool,
         events: EventHub,
     }
 
@@ -1592,6 +1650,7 @@ mod tests {
                 install_calls: AtomicUsize::new(0),
                 dispose_calls: AtomicUsize::new(0),
                 check_fails: AtomicBool::new(false),
+                busy: AtomicBool::new(false),
                 events: EventHub::new(),
             })
         }
@@ -1613,6 +1672,9 @@ mod tests {
             self.configure_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+        fn busy(&self) -> bool {
+            self.busy.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn check(&self) -> Result<(), String> {
             self.check_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1626,9 +1688,10 @@ mod tests {
             self.download_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        fn quit_and_install(&self) {
+        fn quit_and_install(&self, _version: &str) -> Result<(), IpcError> {
             self.install_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
         }
         fn on_event(&self, listener: EventListener) -> i64 {
             self.events.subscribe(listener)
@@ -1807,6 +1870,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_replacement_restores_verified_version_and_notes_until_a_new_package_is_ready() {
+        let driver = FakeDriver::new(true);
+        let service = UpdateService::new(driver.clone());
+        service.start();
+        let offer = |version: &str| UpdaterDriverEvent::Available {
+            version: version.to_string(),
+            release_notes: Some(format!("notes for {version}")),
+            product: None,
+        };
+        driver.emit(&offer("1.0.1"));
+        driver.emit(&UpdaterDriverEvent::Downloaded);
+        service.check().await.unwrap();
+        driver.emit(&offer("1.0.2"));
+        driver.emit(&UpdaterDriverEvent::DownloadProgress {
+            percent: 50.0,
+            bytes_per_second: 5,
+            transferred: 5,
+            total: Some(10),
+        });
+        assert!(service.install(Some("1.0.2")).is_err());
+        driver.emit(&UpdaterDriverEvent::Error {
+            message: "download interrupted".into(),
+        });
+        let state = service.get_state();
+        assert_eq!(state.phase, "downloaded");
+        assert_eq!(state.available_version.as_deref(), Some("1.0.1"));
+        assert_eq!(state.release_notes.as_deref(), Some("notes for 1.0.1"));
+        assert_eq!(state.error.as_deref(), Some("download interrupted"));
+        assert!(state.can_install);
+        assert!(state.progress.is_none());
+        service.check().await.unwrap();
+        driver.emit(&offer("1.0.2"));
+        driver.emit(&UpdaterDriverEvent::Downloaded);
+        assert_eq!(
+            service
+                .install(Some("1.0.1"))
+                .unwrap_err()
+                .extract_message(),
+            VERSION_CHANGED
+        );
+        assert_eq!(counters(&driver).3, 0);
+        service.install(Some("1.0.2")).unwrap();
+        assert_eq!(counters(&driver).3, 1);
+    }
+
+    #[tokio::test]
+    async fn manual_check_while_worker_is_finishing_does_not_leave_a_phantom_check_in_flight() {
+        let driver = FakeDriver::new(true);
+        let service = UpdateService::new(driver.clone());
+        service.start();
+        service.check().await.unwrap();
+        driver.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        driver.emit(&UpdaterDriverEvent::NotAvailable);
+        assert_eq!(service.check().await.unwrap().phase, "not-available");
+        assert_eq!(counters(&driver).1, 1);
+        driver
+            .busy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(service.check().await.unwrap().phase, "checking");
+        assert_eq!(counters(&driver).1, 2);
+    }
+
+    #[tokio::test]
     async fn event_reduction_covers_progress_and_not_available() {
         let driver = FakeDriver::new(true);
         let service = UpdateService::new(driver.clone());
@@ -1875,22 +2001,34 @@ mod tests {
         let driver = FakeDriver::new(true);
         let service = UpdateService::new(driver.clone());
         service.start();
-        service.install();
+        assert_eq!(
+            service.install(None).unwrap_err().extract_message(),
+            NOT_READY
+        );
         assert_eq!(counters(&driver).3, 0);
         driver.emit(&UpdaterDriverEvent::Available {
             version: "1.0.1".to_string(),
             release_notes: None,
             product: None,
         });
-        service.install();
+        assert_eq!(
+            service
+                .install(Some("1.0.1"))
+                .unwrap_err()
+                .extract_message(),
+            NOT_READY
+        );
         assert_eq!(counters(&driver).3, 0);
         driver.emit(&UpdaterDriverEvent::Downloaded);
-        service.install();
+        service.install(None).unwrap();
         assert_eq!(counters(&driver).3, 1);
         // The gated production driver never installs.
         let gated = UpdateService::new(Arc::new(GatedUpdaterDriver::new()));
         gated.start();
-        gated.install();
+        assert_eq!(
+            gated.install(None).unwrap_err().extract_message(),
+            NOT_SUPPORTED
+        );
         assert_eq!(gated.get_state().phase, "idle");
         assert_eq!(
             gated.get_state().current_version.as_deref(),

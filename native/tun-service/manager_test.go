@@ -16,6 +16,7 @@ type flakyStore struct {
 	record    *ownedProcess
 	writes    int
 	clears    int
+	clearErr  error
 }
 
 func (store *flakyStore) Read() (*ownedProcess, error) {
@@ -38,6 +39,9 @@ func (store *flakyStore) Write(owned ownedProcess) error {
 
 func (store *flakyStore) Clear() error {
 	store.clears++
+	if store.clearErr != nil {
+		return store.clearErr
+	}
 	store.record = nil
 	return nil
 }
@@ -216,6 +220,82 @@ func TestExitedChildDiagnosticSurvivesLaterStatusAndReconcile(t *testing.T) {
 		if response.ValidationMessage == nil || !strings.Contains(*response.ValidationMessage, "provider download failed") {
 			t.Fatalf("%s consumed diagnostic: %+v", operation, response)
 		}
+	}
+}
+
+func TestCoreGoneAlwaysReleasesForwarding(t *testing.T) {
+	for _, cause := range []error{nil, errOwnedPIDReused, errOwnedProcessExited} {
+		runtime := &flakyRuntime{inspectFn: func(int) (bool, error) { return false, cause }}
+		store := &flakyStore{record: &ownedProcess{SessionID: "session-1", PID: 42}}
+		manager := newSessionManager(runtime, store)
+		host := newFakeForwardingHost(ethernet, tunCard)
+		manager.forwarding = newForwardingKeeper(host)
+		manager.forwarding.SetDevice(tunCard.Name, "core.exe")
+		manager.forwarding.SetDesired(true)
+		manager.Handle(serviceRequest{Operation: "reconcile"})
+		manager.forwarding.Tick()
+		if host.rule != "" || host.forwarding[ethernet.LUID] || host.forwarding[tunCard.LUID] {
+			t.Errorf("exit %v left forwarding %v or rule %q", cause, host.forwarding, host.rule)
+		}
+	}
+}
+
+func TestStoppedCoreWithStoreCleanupFailureDoesNotReportRunning(t *testing.T) {
+	store := &flakyStore{clearErr: errors.New("record locked")}
+	manager := newSessionManager(&fakeRuntime{nextPID: 42}, store)
+	start, _ := decodeRequest(encodedStart(safeProfile))
+	manager.Handle(start)
+	if got := manager.Handle(serviceRequest{Operation: "stop", SessionID: start.SessionID}); got.Outcome != "failed" ||
+		got.ValidationMessage == nil || !strings.Contains(*got.ValidationMessage, "record locked") {
+		t.Fatalf("cleanup failure not reported: %+v", got)
+	}
+	if got := manager.Handle(serviceRequest{Operation: "status"}); got.Outcome == "running" {
+		t.Fatalf("reported a stopped process as running: %+v", got)
+	}
+	store.clearErr = nil
+	if got := manager.Handle(serviceRequest{Operation: "reconcile"}); got.Outcome != "stopped" || store.record != nil {
+		t.Fatalf("cleanup was not retried: %+v", got)
+	}
+}
+
+func TestShutdownRacingAcceptedStartLeavesNoChild(t *testing.T) {
+	start, _ := decodeRequest(encodedStart(safeProfile))
+	runtime := &fakeRuntime{nextPID: 42}
+	store := &memoryStore{}
+	manager := newSessionManager(runtime, store)
+	gate := make(chan struct{})
+	result := make(chan serviceResponse, 1)
+	go func() {
+		<-gate
+		result <- manager.Handle(start)
+	}()
+	close(gate)
+	if err := manager.shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	<-result
+	if runtime.live || store.owned != nil {
+		t.Fatal("an accepted start outlived shutdown")
+	}
+	if got := manager.Handle(start); got.Outcome != "failed" || runtime.live {
+		t.Fatalf("late start succeeded: %+v", got)
+	}
+}
+
+func TestRecordReplacementCannotDisplaceLiveChild(t *testing.T) {
+	start, _ := decodeRequest(encodedStart(safeProfile))
+	store := &memoryStore{}
+	manager := newSessionManager(&fakeRuntime{nextPID: 42}, store)
+	manager.Handle(start)
+	original := store.owned
+	store.owned = &ownedProcess{SessionID: "other", PID: 43}
+	if got := manager.Handle(serviceRequest{Operation: "reconcile"}); got.Outcome != "conflict" ||
+		got.PID == nil || *got.PID != 42 {
+		t.Fatalf("lost the actual child: %+v", got)
+	}
+	store.owned = original
+	if got := manager.Handle(serviceRequest{Operation: "reconcile"}); got.Outcome != "running" {
+		t.Fatalf("corrected record stayed blocked: %+v", got)
 	}
 }
 

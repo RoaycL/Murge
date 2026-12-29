@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,28 @@ func TestCorruptRecordOfALiveCoreStaysFailClosed(t *testing.T) {
 	}
 	if response := startAfterReconcile(t, manager); response.Outcome != "conflict" {
 		t.Fatalf("a second core must not start: %+v", response)
+	}
+}
+
+func TestFailedProfileCleanupRetainsRetryMarker(t *testing.T) {
+	dir := t.TempDir()
+	store := ownershipStoreFor(dir)
+	if err := store.Write(ownedProcess{SessionID: staleSession, PID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory makes deletion fail without OS-specific sharing locks.
+	profile := filepath.Join(dir, "session.yaml")
+	if err := os.Mkdir(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "locked"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if store.Clear() == nil {
+		t.Fatal("profile deletion should fail")
+	}
+	if record, err := store.Read(); err != nil || record == nil || record.PID != 42 {
+		t.Fatalf("lost cleanup marker: %+v %v", record, err)
 	}
 }
 

@@ -12,14 +12,21 @@ type fakeForwardingHost struct {
 	failSet    map[uint64]bool
 	sets       []string
 	rule       string
+	ruleErr    error
 }
 
 func (host *fakeForwardingHost) AllowInbound(program string) error {
+	if host.ruleErr != nil {
+		return host.ruleErr
+	}
 	host.rule = program
 	return nil
 }
 
 func (host *fakeForwardingHost) RemoveInbound() error {
+	if host.ruleErr != nil {
+		return host.ruleErr
+	}
 	host.rule = ""
 	return nil
 }
@@ -197,6 +204,40 @@ func TestForwardingReportsFailures(t *testing.T) {
 	status := keeper.SetDesired(true)
 	if status.Error == "" || status.Interfaces[0].Forwarding {
 		t.Fatalf("failure not reported: %+v", status)
+	}
+}
+
+func TestDisableRetriesOnlyFailedRestores(t *testing.T) {
+	host := newFakeForwardingHost(ethernet, tunCard)
+	keeper := newForwardingKeeper(host)
+	keeper.SetDevice(tunCard.Name, "core.exe")
+	keeper.SetDesired(true)
+	host.failSet[ethernet.LUID] = true
+	if got := keeper.SetDesired(false); got.Error == "" || !host.forwarding[ethernet.LUID] || host.forwarding[tunCard.LUID] {
+		t.Fatalf("partial cleanup not reported: %+v %v", got, host.forwarding)
+	}
+	host.failSet[ethernet.LUID] = false
+	host.forwarding[tunCard.LUID] = true // now manually enabled
+	keeper.Tick()
+	if host.forwarding[ethernet.LUID] || !host.forwarding[tunCard.LUID] {
+		t.Fatalf("retry must restore only the failed adapter: %v", host.forwarding)
+	}
+}
+
+func TestLANProxyRetriesFirewallWithoutGateway(t *testing.T) {
+	host := newFakeForwardingHost()
+	keeper := newForwardingKeeper(host)
+	keeper.SetDevice("", "core.exe")
+	for _, enabled := range []bool{true, false} {
+		host.ruleErr = errors.New("host busy")
+		if got := keeper.SetLANProxy(enabled); got.Error == "" {
+			t.Fatal("missing firewall failure")
+		}
+		host.ruleErr = nil
+		keeper.Tick()
+		if (host.rule != "") != enabled {
+			t.Fatalf("retry enabled=%v left rule %q", enabled, host.rule)
+		}
 	}
 }
 

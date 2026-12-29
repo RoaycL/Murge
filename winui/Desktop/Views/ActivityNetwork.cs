@@ -37,6 +37,15 @@ internal sealed partial class ActivityPage
         return grid;
     }
 
+    private static Grid ProviderRow(string tag, TextBlock name, TextBlock ip, TextBlock location, TextBlock asn)
+    {
+        var row = NetworkRow(tag, (1, name), (1.35, ip), (1.2, location), (.9, asn));
+        // Keep the source identifiable at the largest app text size. Apply
+        // the same minimum to the heading and each independently laid-out row.
+        row.ColumnDefinitions[0].MinWidth = Ui.Scale(68);
+        return row;
+    }
+
     private static Button NetworkAction(string label) => new()
     {
         Style = StyleFor("SubtleButtonStyle"), Content = label, MinWidth = 0, MinHeight = 28,
@@ -94,8 +103,8 @@ internal sealed partial class ActivityPage
             AutomationProperties.SetName(reveal, revealed ? L("隐藏出口 IP") : L("显示完整 IP"));
             bool available = false;
             table.Children.Clear();
-            table.Children.Add(NetworkRow("network-head", (1, NetworkCell(L("数据源"), true)), (1.35, NetworkCell(L("出口 IP"), true)),
-                (1.3, NetworkCell(L("地区 · 城市"), true)), (.8, NetworkCell("ASN", true))));
+            table.Children.Add(ProviderRow("network-head", NetworkCell(L("数据源"), true), NetworkCell(L("出口 IP"), true),
+                NetworkCell(L("地区 · 城市"), true), NetworkCell("ASN", true)));
             foreach (var provider in providers)
             {
                 var id = provider.Str("id");
@@ -117,8 +126,7 @@ internal sealed partial class ActivityPage
                 if (failed) geo = address.Length == 0 ? L(item.Str("error", "查询失败，请重试")) : L("刷新失败，显示上次结果");
                 var location = NetworkCell(geo.Length == 0 ? "—" : geo);
                 if (failed) location.Foreground = Color("SystemFillColorCriticalBrush");
-                table.Children.Add(NetworkRow("network-provider", (1, name), (1.35, ipCell), (1.3, location),
-                    (.8, NetworkCell(meta.Str("asn", "—")))));
+                table.Children.Add(ProviderRow("network-provider", name, ipCell, location, NetworkCell(meta.Str("asn", "—"))));
             }
             reveal.IsEnabled = available && picker.IsEnabled;
         }

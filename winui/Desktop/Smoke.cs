@@ -705,6 +705,8 @@ public sealed partial class MainWindow
         var grids = Descendants<Grid>(drawer.Pane).ToArray();
         var providers = grids.Where(row => row.Tag is "network-provider").ToArray();
         var services = grids.Where(row => row.Tag is "network-service").ToArray();
+        if (providers.Any(row => ((TextBlock)row.Children[0]).IsTextTrimmed))
+            throw new InvalidOperationException("An exit source name was truncated in the network drawer.");
         if (sources == 0 || providers.Length != sources || providers.Any(row => ((TextBlock)row.Children[1]).Text != L("待查询")) ||
             services.Length != 10 || services.Any(row => !Descendants<TextBlock>(row).Any(t => t.Text == L("待检测"))) ||
             (await Ui.Call("network-metadata:get-state")).Str("phase") != "idle")

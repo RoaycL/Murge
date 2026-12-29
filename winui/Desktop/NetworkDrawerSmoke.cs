@@ -1,11 +1,35 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
 
 namespace Client;
 
 public sealed partial class MainWindow
 {
+    private static async Task WaitForDrawerIconAsync(Button button)
+    {
+        // BitmapIcon can have a full layout slot before its PNG has decoded.
+        var icon = (BitmapIcon)button.Content;
+        var bitmap = new RenderTargetBitmap();
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            if (icon.IsLoaded && icon.ActualWidth > 0 && icon.ActualHeight > 0)
+            {
+                await bitmap.RenderAsync(icon);
+                var buffer = await bitmap.GetPixelsAsync();
+                using var reader = DataReader.FromBuffer(buffer);
+                var pixels = new byte[buffer.Length];
+                reader.ReadBytes(pixels);
+                for (int alpha = 3; alpha < pixels.Length; alpha += 4)
+                    if (pixels[alpha] != 0) return;
+            }
+            await Task.Delay(30);
+        }
+        throw new InvalidOperationException($"Drawer icon did not render: {icon.UriSource}");
+    }
+
     // AutomationPeer.Invoke alone bypasses the actual pointer target. Check
     // the topmost hit first, including any full-window dismissal overlay.
     private void CheckButtonHit(Button button)
@@ -62,6 +86,10 @@ public sealed partial class MainWindow
             !Addresses().SequenceEqual(new[] { "203.•••.•••.1", "192.•••.•••.2", "2001:•••:3" }))
             throw new InvalidOperationException("The drawer must complete only the missing sources and mask all three addresses.");
 
+        var one = Descendants<Button>(Rows("network-service")[0]).Single();
+        await WaitForDrawerIconAsync(one);
+        await WaitForDrawerIconAsync(Descendants<Button>(drawer.Pane).Single(b =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "DrawerDismiss"));
         await CaptureAsync(Smoke.ScreenshotPath("activity-sources-drawer"));
         var all = Action("测试全部");
         CheckButtonHit(all);
@@ -72,7 +100,6 @@ public sealed partial class MainWindow
         result.SetResult(JsonSerializer.SerializeToElement(new[] { new { name = "ChatGPT", status = "supported", region = "US" } }));
         await WaitForViewAsync(() => all.IsEnabled && Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == "US"),
             "The service test did not render in the open drawer.");
-        var one = Descendants<Button>(Rows("network-service")[0]).Single();
         CheckButtonHit(one);
         InvokeSmokeButton(one);
         await WaitForViewAsync(() => tests == 2 && Descendants<TextBlock>(drawer.Pane).Any(t => t.Text == L("不支持")),

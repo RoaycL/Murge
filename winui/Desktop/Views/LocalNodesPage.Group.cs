@@ -247,7 +247,7 @@ internal sealed partial class LocalNodesPage
                 RowDefinitions = { new() { Height = GridLength.Auto }, new() },
                 Children = { tableHead, policies, empty },
                 BorderBrush = Brush("DividerStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6), Background = Brush("ControlFillColorDefaultBrush")
+                CornerRadius = new CornerRadius(6), Background = Brush("FormPanelBrush")
             };
             Grid.SetRow(policies, 1);
             Grid.SetRow(empty, 1);

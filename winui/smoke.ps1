@@ -136,14 +136,19 @@ try {
             if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
         }
         foreach ($variant in @('', '-compact', '-dark', '-compact-dark', '-compact-en')) {
-            if ("activity${variant}-cards-actions" -notin $shots.BaseName) { throw "Missing activity editor view: $variant" }
+            foreach ($step in @('actions', 'popup')) {
+                if ("activity${variant}-cards-$step" -notin $shots.BaseName) { throw "Missing activity editor view: $variant $step" }
+            }
+            if ($variant.StartsWith('-compact') -and "activity${variant}-cards-bottom" -notin $shots.BaseName) {
+                throw "Missing scrolled card editor: $variant"
+            }
             foreach ($step in @('node', 'node-text', 'type', 'members', 'options', 'rename')) {
                 $shot = "local-nodes${variant}-${step}-modal"
                 if ($shot -notin $shots.BaseName) { throw "Missing editor view: $shot" }
             }
         }
         foreach ($theme in @('', '-dark')) {
-            foreach ($shot in @("appearance-compact${theme}-bottom", "tray${theme}-popup", "tray-modules${theme}-popup")) {
+            foreach ($shot in @("activity-compact${theme}-bottom", "appearance-compact${theme}-bottom", "tray${theme}-popup", "tray-modules${theme}-popup")) {
                 if ($shot -notin $shots.BaseName) { throw "Missing view: $shot" }
             }
             foreach ($size in @('', '-compact')) {

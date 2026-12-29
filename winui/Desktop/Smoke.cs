@@ -500,7 +500,7 @@ public sealed partial class MainWindow
                             if (policy.MemberDrawer.Visibility != Visibility.Collapsed)
                                 throw new InvalidOperationException("The policy drawer did not dismiss.");
                         }
-                        if (compact && page is NativePage { Content: ScrollViewer { ScrollableHeight: > 1 } scroll })
+                        if (compact && page is NativePage native && DocumentScroll(native) is { ScrollableHeight: > 1 } scroll)
                         {
                             scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
                             await Task.Delay(100);
@@ -664,10 +664,10 @@ public sealed partial class MainWindow
     }
 
     private Task CheckCardLayoutAsync(Views.ActivityPage page, string suffix) =>
-        page.CheckCardEditorAsync(() =>
+        page.CheckCardEditorAsync((state, target) =>
         {
             CheckButtonRows(page, "activity cards");
-            return CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-cards-actions"));
+            return CaptureAsync(Smoke.ScreenshotPath($"activity{suffix}-cards-{state}"), target);
         });
 
     private async Task CheckActivityAsync(Views.ActivityPage page, string suffix)

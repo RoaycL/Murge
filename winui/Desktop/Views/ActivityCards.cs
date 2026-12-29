@@ -589,6 +589,10 @@ internal sealed partial class ActivityPage
         var panel = new StackPanel { Spacing = 6, Width = Math.Clamp(root.Size.Width - 260, 176, 272),
             Children = { preview, title, description } };
         var picker = new Flyout { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft,
+            FlyoutPresenterStyle = new Style(typeof(FlyoutPresenter))
+            {
+                Setters = { new Setter(FrameworkElement.MaxWidthProperty, root.Size.Width - 24) }
+            },
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14,
                 Children = { ScrollContent(options, preview.Height + 80), panel } } };
         CancellationTokenSource? pending = null;
@@ -679,9 +683,15 @@ internal sealed partial class ActivityPage
         {
             if (previewId == null) ((Button)options.Children[0]).Focus(FocusState.Programmatic);
         };
-        picker.Closed += (_, _) => { closed = true; Release(); };
+        picker.Closed += (_, _) =>
+        {
+            closed = true;
+            Release();
+            if (FlyoutBase.GetAttachedFlyout(addCard) == picker) FlyoutBase.SetAttachedFlyout(addCard, null);
+        };
         stage.Unloaded += (_, _) => { closed = true; Release(); };
-        picker.ShowAt(addCard);
+        FlyoutBase.SetAttachedFlyout(addCard, picker);
+        FlyoutBase.ShowAttachedFlyout(addCard);
     }
 
     private void ShowEvents()

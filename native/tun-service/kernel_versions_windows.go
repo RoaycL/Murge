@@ -20,22 +20,6 @@ import (
 
 const githubAPIBase = "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/"
 
-type coreReleaseSpec struct {
-	APIBase     string
-	OwnerRepo   string
-	Tag         string
-	AssetPrefix string
-	AssetExact  string
-	InnerName   string
-}
-
-type githubReleaseAsset struct {
-	Name               string `json:"name"`
-	Digest             string `json:"digest"`
-	Size               int64  `json:"size"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-}
-
 type githubRelease struct {
 	TagName string               `json:"tag_name"`
 	Assets  []githubReleaseAsset `json:"assets"`
@@ -334,12 +318,44 @@ func officialDownloadHost(host string) bool {
 	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
 }
 
-func fetchOfficialAsset(version string, proxyPort int) (githubReleaseAsset, error) {
-	asset, err := fetchOfficialAssetWithClient(version, officialHTTPClient(30*time.Second, proxyPort))
-	if err != nil && proxyPort > 0 {
-		return fetchOfficialAssetWithClient(version, officialHTTPClient(30*time.Second, 0))
+// attemptPorts: through the running core's proxy first, then direct.
+func attemptPorts(proxyPort int) []int {
+	if proxyPort > 0 {
+		return []int{proxyPort, 0}
 	}
-	return asset, err
+	return []int{0}
+}
+
+func fetchOfficialAsset(version string, proxyPort int) (githubReleaseAsset, error) {
+	spec, err := releaseSpec(version)
+	if err != nil {
+		return githubReleaseAsset{}, err
+	}
+	var apiErr error
+	for _, port := range attemptPorts(proxyPort) {
+		asset, err := fetchOfficialAssetWithClient(version, officialHTTPClient(30*time.Second, port))
+		if err == nil {
+			return asset, nil
+		}
+		if apiErr == nil {
+			apiErr = err
+		}
+	}
+	// api.github.com allows 60 anonymous requests per hour per address, and a
+	// proxy exit shared by many users is often over it. The release download
+	// host publishes the same build name and SHA-256 without that limit.
+	var downloadErr error
+	for _, port := range attemptPorts(proxyPort) {
+		asset, err := fetchReleaseDownloadAsset(spec, releaseDownloadBase(spec), officialHTTPClient(30*time.Second, port))
+		if err == nil {
+			return asset, nil
+		}
+		if downloadErr == nil {
+			downloadErr = err
+		}
+	}
+	return githubReleaseAsset{}, fmt.Errorf("could not resolve mihomo %s from %s: %s; release download fallback: %s",
+		version, spec.OwnerRepo, describeReleaseFailure(apiErr), describeReleaseFailure(downloadErr))
 }
 
 func fetchOfficialAssetWithClient(version string, client *http.Client) (githubReleaseAsset, error) {
@@ -393,11 +409,19 @@ func fetchOfficialAssetWithClient(version string, client *http.Client) (githubRe
 }
 
 func downloadOfficialAsset(asset githubReleaseAsset, destination string, proxyPort int) error {
-	err := downloadOfficialAssetWithClient(asset, destination, officialHTTPClient(2*time.Minute, proxyPort))
+	// The Smart archive is ~15 MB; slow direct GitHub links need minutes.
+	err := downloadOfficialAssetWithClient(asset, destination, officialHTTPClient(4*time.Minute, proxyPort))
 	if err != nil && proxyPort > 0 {
-		return downloadOfficialAssetWithClient(asset, destination, officialHTTPClient(2*time.Minute, 0))
+		if directErr := downloadOfficialAssetWithClient(asset, destination, officialHTTPClient(4*time.Minute, 0)); directErr != nil {
+			return fmt.Errorf("mihomo download failed via proxy (%s) and direct (%s)",
+				describeReleaseFailure(err), describeReleaseFailure(directErr))
+		}
+		return nil
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("mihomo download failed: %s", describeReleaseFailure(err))
+	}
+	return nil
 }
 
 func downloadOfficialAssetWithClient(asset githubReleaseAsset, destination string, client *http.Client) error {
@@ -421,7 +445,10 @@ func downloadOfficialAssetWithClient(asset githubReleaseAsset, destination strin
 		copyErr = file.Sync()
 	}
 	closeErr := file.Close()
-	if copyErr != nil || closeErr != nil || written != asset.Size || written > maxCoreBytes || hex.EncodeToString(hash.Sum(nil)) != asset.Digest {
+	// A size of 0 means the release download fallback did not learn it; the
+	// published digest still pins the exact bytes.
+	sizeOK := written > 0 && written <= maxCoreBytes && (asset.Size <= 0 || written == asset.Size)
+	if copyErr != nil || closeErr != nil || !sizeOK || hex.EncodeToString(hash.Sum(nil)) != asset.Digest {
 		_ = os.Remove(temporary)
 		if copyErr != nil {
 			return copyErr
@@ -467,7 +494,7 @@ func (runtime *windowsRuntime) versionCore(version string, proxyPort int, refres
 	if isRollingVersion(version) {
 		trustKey = version + "@" + asset.Digest
 		if trusted, exists := catalog.Versions[trustKey]; exists &&
-			trusted.AssetName == asset.Name && trusted.ArchiveBytes == asset.Size {
+			trusted.AssetName == asset.Name && (asset.Size <= 0 || trusted.ArchiveBytes == asset.Size) {
 			if path, digest, ok := runtime.cachedTrustedCore(version, trustKey, catalog); ok {
 				if err := runtime.storeVersionTrust(trusted); err != nil {
 					return "", "", err
@@ -490,6 +517,13 @@ func (runtime *windowsRuntime) versionCore(version string, proxyPort int, refres
 		if err := downloadOfficialAsset(asset, archivePath, proxyPort); err != nil {
 			return "", "", err
 		}
+	}
+	if asset.Size <= 0 {
+		info, err := os.Stat(archivePath)
+		if err != nil {
+			return "", "", err
+		}
+		asset.Size = info.Size()
 	}
 	spec, err := releaseSpec(version)
 	if err != nil {

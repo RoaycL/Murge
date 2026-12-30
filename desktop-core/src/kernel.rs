@@ -298,7 +298,7 @@ impl KernelManagerService {
                     transient["error"] = json!(if message.is_empty() {
                         format!("安装{label}内核失败")
                     } else {
-                        message
+                        format!("安装{label}内核失败：{message}")
                     });
                     drop(transient);
                     return self.commit(settings);
@@ -313,7 +313,9 @@ impl KernelManagerService {
                 })),
             )
             .await;
-        self.transient_guard()["error"] = result.err().map_or(Value::Null, |error| json!(error.0));
+        self.transient_guard()["error"] = result
+            .err()
+            .map_or(Value::Null, |error| json!(error.extract_message()));
         self.commit(settings)
     }
 
@@ -338,7 +340,7 @@ impl KernelManagerService {
             }
             Err(error) => {
                 let mut transient = self.transient_guard();
-                transient["error"] = json!(error.0);
+                transient["error"] = json!(error.extract_message());
             }
         }
         let mut transient = self.transient_guard();
@@ -369,7 +371,7 @@ impl KernelManagerService {
             let mut transient = self.transient_guard();
             transient["installing"] = Value::Null;
             if let Err(error) = &result {
-                transient["error"] = json!(error.0);
+                transient["error"] = json!(error.extract_message());
             }
         }
         self.commit(settings)
@@ -1100,7 +1102,7 @@ mod tests {
         assert_eq!(state["channel"], "stable");
         assert_eq!(
             state["error"],
-            "PROTOCOL_ERROR:ARTIFACT_HASH_MISMATCH::内核版本未生效：请求 v1.19.31，实际 v1.19.30"
+            "内核版本未生效：请求 v1.19.31，实际 v1.19.30"
         );
         assert_eq!(settings.get().kernel_channel, "stable");
         // The rollback restores the PREVIOUS state — which here already held
@@ -1143,10 +1145,7 @@ mod tests {
             })
         }));
         let state = manager.list_versions(&settings).await;
-        assert_eq!(
-            state["error"],
-            "PROTOCOL_ERROR:ARTIFACT_DOWNLOAD_FAILED::GitHub 请求失败：503"
-        );
+        assert_eq!(state["error"], "GitHub 请求失败：503");
         assert_eq!(state["versionsLoading"], false);
     }
 
@@ -1206,7 +1205,7 @@ mod tests {
         let state = manager.install(&settings, "v1.19.31").await;
         assert_eq!(
             state["error"],
-            "PROTOCOL_ERROR:ARTIFACT_HASH_MISMATCH::内核版本未生效：请求 v1.19.31，实际 v1.19.30"
+            "内核版本未生效：请求 v1.19.31，实际 v1.19.30"
         );
         assert_eq!(state["installing"], Value::Null);
         // The channel rolled back.
@@ -1298,7 +1297,7 @@ mod tests {
         };
         assert_eq!(
             state["error"],
-            format!("PROTOCOL_ERROR:ARTIFACT_DOWNLOAD_FAILED::未找到 {platform}/{arch} 的 mihomo v1.19.31 资产")
+            format!("未找到 {platform}/{arch} 的 mihomo v1.19.31 资产")
         );
         // The channel never persisted.
         assert_eq!(settings.get().kernel_channel, "stable");

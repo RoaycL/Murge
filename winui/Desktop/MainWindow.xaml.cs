@@ -484,6 +484,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         _timer.Stop();
         _request?.Cancel();
         _request = null;
+        Views.NetworkHealth.Close();
         _page = null;
         _refreshOnReturn = false;
         try

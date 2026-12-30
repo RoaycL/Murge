@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Client.Views;
@@ -107,35 +108,118 @@ internal static class NetworkHealth
         return row.Get("ownedByKernel").ValueKind == JsonValueKind.False ? L("未监听") : L("监听状态未确认");
     }
 
+    // One right-side drawer, shared by every entry point (Activity, Overview, About, shortcut).
+    private static SplitView? drawer;
+    private static readonly Border header = new();
+    private static readonly ScrollViewer body = new()
+    {
+        HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+    };
+    private static TaskCompletionSource? closed;
+    private static Control? origin;
+    private static int session;
+
+    internal static SplitView? Drawer => drawer is { IsPaneOpen: true } ? drawer : null;
+
+    internal static void Close()
+    {
+        if (drawer is { IsPaneOpen: true }) drawer.IsPaneOpen = false;
+    }
+
+    private static SplitView EnsureDrawer()
+    {
+        if (drawer != null) return drawer;
+        var layout = new Grid
+        {
+            RowSpacing = 18, RowDefinitions = { new() { Height = GridLength.Auto }, new() },
+            Children = { header, body }
+        };
+        Grid.SetRow(body, 1);
+        drawer = new SplitView
+        {
+            Pane = new Border
+            {
+                Style = StyleFor("PanelCard"), Padding = new Thickness(20, 28, 12, 20),
+                Margin = new Thickness(0, 12, 12, 12),
+                TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = layout
+            }
+        };
+        ConfigureDrawer(drawer);
+        drawer.PaneClosed += (_, _) => { if (!drawer.IsPaneOpen) Detach(); };
+        return drawer;
+    }
+
+    private static void Detach()
+    {
+        ++session;
+        if (drawer != null)
+        {
+            drawer.IsPaneOpen = false;
+            Ui.Window.Overlays.Children.Remove(drawer);
+        }
+        header.Child = null;
+        body.Content = null;
+        if (origin is { IsLoaded: true }) origin.Focus(FocusState.Programmatic);
+        origin = null;
+        var done = closed;
+        closed = null;
+        done?.TrySetResult();
+    }
+
     internal static Task ShowAsync() => ShowAsync(null);
 
     internal static async Task ShowAsync(Func<Task>? networkInfo)
     {
+        var sheet = EnsureDrawer();
+        var overlays = Ui.Window.Overlays;
+        // Only one drawer is shown at a time; a page drawer underneath would double the scrim.
+        foreach (var other in overlays.Children.OfType<SplitView>().Where(v => v != sheet && v.IsPaneOpen).ToArray())
+            other.IsPaneOpen = false;
+        if (!sheet.IsPaneOpen && overlays.XamlRoot != null)
+            origin = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(overlays.XamlRoot) as Control;
+        // Reopening replaces the previous inspection without running its exit action.
+        closed?.TrySetResult();
+        var done = closed = new TaskCompletionSource();
+        int id = ++session;
+
         var results = Stack();
         var status = Label("", true);
-        AppDialog dialog = null!;
         Func<Task>? afterClose = null;
         JsonElement snapshot = default;
         Button Leave(string name, Func<Task> action) => Dashboard.Quiet(name, () =>
         {
             afterClose = action;
-            dialog.Hide();
+            Close();
             return Task.CompletedTask;
         });
         Button Open(string name, string page) => Leave(name, () => { Navigate(page); return Task.CompletedTask; });
-        Button refresh = null!;
-        ScrollViewer scroll = null!;
         var export = Leave(L("导出诊断报告"), () => LogsPage.ExportDiagnostics(snapshot));
-        refresh = ActionButton(L("重新检查"), Inspect);
+        var refresh = ActionButton(L("重新检查"), Inspect);
+        refresh.Style = StyleFor("SecondaryAction");
         var tools = ActionRow(Open(L("DNS 查询"), "dns"), Open(L("全部日志"), "logs"), export);
         if (networkInfo != null) tools.Children.Insert(0, Leave(L("网络信息"), networkInfo));
         foreach (var tool in tools.Children.OfType<Button>()) tool.Style = StyleFor("SecondaryAction");
-        var panel = Stack(Dashboard.Line(status, refresh), results, tools);
-        scroll = ScrollContent(panel, 540);
-        dialog = Dialog(L("网络诊断"), scroll, width: 620);
-        var ready = dialog.ShowAsync();
+
+        var close = Dashboard.Quiet(L("收起"), () => { Close(); return Task.CompletedTask; }, "\uE711");
+        AutomationProperties.SetAutomationId(close, "DrawerDismiss");
+        close.Content = AppIcons.Create("PanelRightClose", 18);
+        StyleDismiss(close);
+        var heading = Dashboard.Heading(L("网络诊断"));
+        heading.FontSize = Ui.Scale(20);
+        heading.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+        var line = Dashboard.Line(heading, Row(refresh, close));
+        line.Margin = new Thickness(0, 0, 8, 0);
+        header.Child = line;
+        var panel = Stack(status, results, tools);
+        panel.Spacing = 14;
+        panel.Padding = new Thickness(0, 0, 8, 0);
+        body.Content = panel;
+        close.Loaded += (_, _) => close.Focus(FocusState.Programmatic);
+        if (!overlays.Children.Contains(sheet)) overlays.Children.Add(sheet);
+        sheet.IsPaneOpen = true;
+        body.ChangeView(null, 0, null, true);
         _ = Inspect();
-        await ready;
+        await done.Task;
         if (afterClose != null) await afterClose();
 
         async Task Inspect()
@@ -146,7 +230,7 @@ internal static class NetworkHealth
             try
             {
                 var report = await Call("diagnostics:collect");
-                if (Ui.Window.ActiveDialog != dialog) return;
+                if (id != session) return;
                 snapshot = report;
                 export.IsEnabled = true;
                 var host = report.Get("host");
@@ -208,9 +292,9 @@ internal static class NetworkHealth
                 }
                 var recent = report.Get("recentErrors").Rows().Select(r => $"{Category(r.Str("category"))} × {r.Int("count")}").ToArray();
                 if (recent.Length > 0) Show(L("近期错误分类"), string.Join(" · ", recent));
-                scroll.ChangeView(null, 0, null, true);
+                body.ChangeView(null, 0, null, true);
             }
-            catch (Exception error) { status.Text = LF($"检查失败 · {error.Message}"); }
+            catch (Exception error) { if (id == session) status.Text = LF($"检查失败 · {error.Message}"); }
             finally { refresh.IsEnabled = true; }
         }
     }

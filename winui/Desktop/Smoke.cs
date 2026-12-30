@@ -1152,21 +1152,24 @@ public sealed partial class MainWindow
         if (Views.NetworkHealth.Port(-1) == Views.NetworkHealth.Port(0) || overview.MixedPort <= 0)
             throw new InvalidOperationException("The live port must distinguish unavailable, disabled and active.");
         var open = Views.NetworkHealth.ShowAsync();
-        var dialog = ActiveDialog ?? throw new InvalidOperationException("No network diagnostics dialog.");
+        var sheet = Views.NetworkHealth.Drawer ?? throw new InvalidOperationException("No network diagnostics drawer.");
         try
         {
+            var pane = (FrameworkElement)sheet.Pane;
+            if (ActiveDialog != null || !Overlays.Children.Contains(sheet))
+                throw new InvalidOperationException("Network diagnostics must open as a drawer, not a dialog.");
             var ready = LF($"运行值 {overview.MixedPort}");
-            for (int i = 0; i < 140 && !Descendants<TextBlock>(dialog).Any(t => t.Text.Contains(ready)); ++i)
+            for (int i = 0; i < 140 && !Descendants<TextBlock>(pane).Any(t => t.Text.Contains(ready)); ++i)
                 await Task.Delay(100);
-            var mixed = Descendants<TextBlock>(dialog).FirstOrDefault(t => t.Text.Contains(ready));
+            var mixed = Descendants<TextBlock>(pane).FirstOrDefault(t => t.Text.Contains(ready));
             if (mixed == null || (!mixed.Text.Contains(L("内核正在监听")) &&
                 !mixed.Text.Contains("PID ")))
                 throw new InvalidOperationException($"Missing running mixed port or Windows listener: {mixed?.Text}");
-            dialog.UpdateLayout();
-            CheckButtonRows(dialog, "network diagnostics");
-            await CaptureAsync(Smoke.ScreenshotPath($"network-diagnostics{suffix}-modal"));
+            pane.UpdateLayout();
+            CheckButtonRows(pane, "network diagnostics");
+            await CaptureAsync(Smoke.ScreenshotPath($"network-diagnostics{suffix}-drawer"));
         }
-        finally { dialog.Hide(); }
+        finally { Views.NetworkHealth.Close(); }
         await open;
     }
 

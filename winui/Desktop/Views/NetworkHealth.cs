@@ -194,7 +194,8 @@ internal static class NetworkHealth
         });
         Button Open(string name, string page) => Leave(name, () => { Navigate(page); return Task.CompletedTask; });
         var export = Leave(L("导出诊断报告"), () => LogsPage.ExportDiagnostics(snapshot));
-        var refresh = ActionButton(L("重新检查"), Inspect);
+        Button refresh = null!;
+        refresh = ActionButton(L("重新检查"), Inspect);
         refresh.Style = StyleFor("SecondaryAction");
         var tools = ActionRow(Open(L("DNS 查询"), "dns"), Open(L("全部日志"), "logs"), export);
         if (networkInfo != null) tools.Children.Insert(0, Leave(L("网络信息"), networkInfo));

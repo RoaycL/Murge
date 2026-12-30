@@ -677,7 +677,7 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
                 ResetProbes();
             if (!sameGroup) SelectionError.IsOpen = false;
             if (_pending is not null && (group is null || !sameGroup || !group.CanChoose ||
-                _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
+                _switch is null && _pending == group.Highlight || !group.Members.Contains(_pending))) _pending = null;
             _active = group;
             _groupIcon.Show(group?.Icon ?? "", group?.Name ?? "");
             if (Drawer.IsPaneOpen && !navigate && group?.Name != _preferredGroup) Drawer.IsPaneOpen = false;
@@ -697,12 +697,6 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
             ToolTipService.SetToolTip(MemberHeading, MemberHeading.Text);
             GroupType.Text = group == null ? "" : string.Join(" › ", _parents.Reverse().Append(KindName(group.Type)));
             ToolTipService.SetToolTip(GroupType, group == null ? "" : LF($"{KindName(group.Type)} · {members.Length} 个节点"));
-            CurrentMember.Text = group is null ? "" : string.IsNullOrEmpty(group.Current)
-                ? L("暂无当前节点") : LF($"当前使用  {group.Current}");
-            FixedMember.Visibility = group is { CanPin: true } ? Visibility.Visible : Visibility.Collapsed;
-            FixedMember.Text = group is { Fixed.Length: > 0 } ? LF($"固定节点  {group.Fixed}") : L("未固定节点");
-            ToolTipService.SetToolTip(FixedMember, FixedMember.Text);
-            ToolTipService.SetToolTip(CurrentMember, CurrentMember.Text);
             EmptyMembers.Text = group is null ? L("请选择策略组") :
                 group.Members.Length == 0 ? L("当前策略组没有节点") : AvailableOnly.IsChecked == true
                     ? L("暂无可用节点。关闭“只看可用”后可重新测速。") : L("无匹配的节点");
@@ -723,75 +717,80 @@ public sealed partial class PoliciesPage : Page, IRefreshPage
     private void MemberChanged(object sender, SelectionChangedEventArgs e)
     {
         foreach (var tile in _members) DisplayMember(tile);
-        if (_rendering || _active?.CanChoose != true) return;
-        _pending = MemberList.SelectedItem as string;
-        SelectionError.IsOpen = false;
-        UpdateAction();
     }
 
     private void UpdateAction()
     {
         GroupSearch.IsEnabled = GroupList.IsEnabled = _switch is null;
         ParentGroup.IsEnabled = _switch is null;
-        MemberList.IsEnabled = _switch is null && _active is not null;
+        MemberList.IsEnabled = _active is not null;
         MemberSort.IsEnabled = AvailableOnly.IsEnabled = MemberLayout.IsEnabled =
             FindMember.IsEnabled = MemberSearch.IsEnabled =
             MemberList.IsEnabled && !_testingGroup && _testing.Count == 0;
         MemberTools.IsEnabled = MemberList.Items.Count > 0 && MemberSearch.IsEnabled;
-        ApplyButton.Content = _switch != null ? L("应用中…") : _active?.CanPin == true ? L("固定节点") : L("切换节点");
-        ApplyButton.IsEnabled = _switch is null && _active is { CanChoose: true } &&
-            MemberList.SelectedItem is string name && name != _active.Confirmed;
-        ApplyButton.Visibility = ApplyButton.IsEnabled || _switch != null ? Visibility.Visible : Visibility.Collapsed;
-        MemberFooter.Visibility = ApplyButton.Visibility == Visibility.Visible || _active is { CanPin: true } or { CanChoose: false }
-            || MemberSearch.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        SelectionHint.Text = _active is null ? "" : !_active.CanChoose ? L("此策略组不支持手动切换") :
-            _active.CanPin ? L("固定节点不可用时，内核会自动选择其他可用节点。") :
-            ApplyButton.IsEnabled ? LF($"已选  {MemberList.SelectedItem}") : "";
-        SelectionHint.Visibility = SelectionHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        ToolTipService.SetToolTip(SelectionHint, SelectionHint.Text);
     }
 
-    private async void ApplyClicked(object sender, RoutedEventArgs e)
+    private async void MemberClicked(object sender, ItemClickEventArgs e)
     {
-        if (_switch is not null || _active is not { CanChoose: true } group ||
-            MemberList.SelectedItem is not string member || member == group.Confirmed ||
-            !group.Members.Contains(member)) return;
+        if (e.ClickedItem is string member) await ChooseAsync(member);
+    }
+
+    // A click applies the node at once. A click made while another change is
+    // still being confirmed replaces it as the final choice for the group.
+    internal async Task ChooseAsync(string member)
+    {
+        if (_active is not { CanChoose: true } group || !group.Members.Contains(member)) return;
+        SelectionError.IsOpen = false;
+        _pending = member;
+        if (_switch is not null || member == group.Highlight)
+        {
+            Render();
+            return;
+        }
 
         // Invalidate any poll started before the change. Both paths confirm the
         // result with the core. A pin alone never implies a change of live node.
         ++_refresh;
         using var operation = new CancellationTokenSource();
         _switch = operation;
-        SelectionError.IsOpen = false;
-        UpdateAction();
+        Render();
         try
         {
-            PolicyGroup updated;
-            if (group.CanPin)
-                updated = await Core.PinAsync(group.Name, member, operation.Token, _context);
-            else
+            while (_pending is { } target && target != group.Highlight)
             {
-                await Core.SelectAsync(group.Name, member, operation.Token, _context);
-                updated = group with { Current = member };
+                try
+                {
+                    PolicyGroup updated;
+                    if (group.CanPin)
+                        updated = await Core.PinAsync(group.Name, target, operation.Token, _context);
+                    else
+                    {
+                        await Core.SelectAsync(group.Name, target, operation.Token, _context);
+                        updated = group with { Current = target };
+                    }
+                    if (operation.IsCancellationRequested) return;
+                    _groups[Array.IndexOf(_groups, group)] = updated;
+                    _byName[group.Name] = group = updated;
+                }
+                catch (Exception ex)
+                {
+                    if (operation.IsCancellationRequested) return;
+                    if (_pending != target) continue;
+                    _pending = null;
+                    if (!Drawer.IsPaneOpen) Ui.Window.Report(ex, LF($"切换 {group.Name} 到 {target} 失败"));
+                    SelectionError.Message = $"{group.Name} → {target}。{ex.Message}";
+                    SelectionError.IsOpen = true;
+                    SelectionError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
+                }
+                if (_pending == target) break;
             }
-            if (operation.IsCancellationRequested) return;
-            _groups[Array.IndexOf(_groups, group)] = updated;
-            _byName[group.Name] = updated;
-        }
-        catch (Exception ex)
-        {
-            if (operation.IsCancellationRequested) return;
-            _pending = null;
-            if (!Drawer.IsPaneOpen) Ui.Window.Report(ex, LF($"切换 {group.Name} 到 {member} 失败"));
-            SelectionError.Message = $"{group.Name} → {member}。{ex.Message}";
-            SelectionError.IsOpen = true;
-            SelectionError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Ui.Window.MotionEnabled });
         }
         finally
         {
             if (!operation.IsCancellationRequested)
             {
                 _switch = null;
+                _pending = null;
                 Render();
             }
         }

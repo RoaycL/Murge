@@ -504,6 +504,7 @@ public sealed partial class MainWindow
                                 await Task.Delay(50);
                             if (policy.MemberDrawer.Visibility != Visibility.Collapsed)
                                 throw new InvalidOperationException("The policy drawer did not dismiss.");
+                            if (suffixName.Length == 0) await CheckPolicyChoiceAsync(policy);
                         }
                         if (compact && page is NativePage native && DocumentScroll(native) is { ScrollableHeight: > 1 } scroll)
                         {
@@ -851,6 +852,28 @@ public sealed partial class MainWindow
         if (!ContrastEnabled && (text.Foreground is not SolidColorBrush brush ||
             ((brush.Color.R << 16) | (brush.Color.G << 8) | brush.Color.B) != rgb))
             throw new InvalidOperationException($"Wrong foreground for '{expected}', expected #{rgb:X6}.");
+    }
+
+    // One click applies a node, and the last of several quick clicks wins.
+    private static async Task CheckPolicyChoiceAsync(Views.PoliciesPage policy)
+    {
+        async Task Expect(string member)
+        {
+            var live = (await Core.PoliciesAsync(default)).Single(group => group.Name == "Work").Current;
+            if (policy.SelectedMember != member || live != member)
+                throw new InvalidOperationException($"Expected {member}, showed {policy.SelectedMember} with {live} in the core.");
+        }
+        policy.OpenMembers("Work");
+        await policy.ChooseAsync("REJECT");
+        await Expect("REJECT");
+        await policy.ChooseAsync("DIRECT");
+        await Expect("DIRECT");
+        var first = policy.ChooseAsync("REJECT");
+        await policy.ChooseAsync("DIRECT");
+        await first;
+        await Expect("DIRECT");
+        policy.MemberDrawer.IsPaneOpen = false;
+        for (int i = 0; i < 40 && policy.MemberDrawer.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
     }
 
     private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)

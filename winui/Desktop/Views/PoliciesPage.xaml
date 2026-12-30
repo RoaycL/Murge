@@ -135,7 +135,6 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <StackPanel Spacing="8">
                             <Grid>
@@ -214,7 +213,8 @@
                                      AutomationProperties.Name="{lang:Local Text='搜索节点'}" TextChanged="SearchChanged" />
                         </StackPanel>
                         <ListView Grid.Row="1" x:Name="MemberList" Padding="0" Margin="-7,-7,-7,0" AutomationProperties.Name="{lang:Local Text='可用节点'}"
-                                  SelectionMode="Single" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
+                                  SelectionMode="Single" SingleSelectionFollowsFocus="False" IsItemClickEnabled="True"
+                                  ItemClick="MemberClicked" SelectionChanged="MemberChanged" SizeChanged="ResizeTiles"
                                   ItemContainerStyle="{StaticResource TileContainer}" ScrollViewer.HorizontalScrollMode="Disabled"
                                   ItemsPanel="{StaticResource MemberCards}">
                             <ListView.ItemTemplate>
@@ -269,21 +269,7 @@
                         </ListView>
                         <TextBlock Grid.Row="1" x:Name="EmptyMembers" Visibility="Collapsed" TextAlignment="Center"
                                    VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Grid Grid.Row="2" x:Name="MemberFooter" Visibility="Collapsed" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="CurrentMember" TextTrimming="CharacterEllipsis"
-                                           Style="{StaticResource ColumnLabel}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                <TextBlock x:Name="FixedMember" TextTrimming="CharacterEllipsis" Visibility="Collapsed" Style="{StaticResource ColumnLabel}" />
-                                <TextBlock x:Name="SelectionHint" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" Style="{StaticResource ColumnLabel}" />
-                            </StackPanel>
-                            <Button Grid.Column="1" x:Name="ApplyButton" Style="{StaticResource AccentButtonStyle}"
-                                    Content="{lang:Local Text='切换节点'}" IsEnabled="False" Visibility="Collapsed" Click="ApplyClicked" />
-                        </Grid>
-                        <InfoBar Grid.Row="3" x:Name="SelectionError" Severity="Error" Title="{lang:Local Text='未能确认节点切换'}" IsOpen="False" />
+                        <InfoBar Grid.Row="2" x:Name="SelectionError" Severity="Error" Title="{lang:Local Text='未能确认节点切换'}" IsOpen="False" />
                     </Grid>
                 </Border>
             </SplitView.Pane>

@@ -192,18 +192,19 @@ internal sealed partial class ProfileYamlEditor : Grid
         }
     }
 
-    private void Replace(int start, int length, string text)
+    // History steps pass record: false; any other replacement is an edit to remember.
+    private void Replace(int start, int length, string text, bool record = true)
     {
         input.Document.GetRange(start, start + length).SetText(TextSetOptions.None, text);
         input.Document.Selection.SetRange(start + text.Length, start + text.Length);
-        Sync(false);
+        Sync(record);
     }
 
     private bool Undo()
     {
         Sync(true);
         if (readOnly || !undo.TryPop(out var edit)) return false;
-        Replace(edit.Start, edit.Inserted.Length, edit.Removed);
+        Replace(edit.Start, edit.Inserted.Length, edit.Removed, false);
         redo.Push(edit);
         return true;
     }
@@ -212,7 +213,7 @@ internal sealed partial class ProfileYamlEditor : Grid
     {
         Sync(true);
         if (readOnly || !redo.TryPop(out var edit)) return false;
-        Replace(edit.Start, edit.Removed.Length, edit.Inserted);
+        Replace(edit.Start, edit.Removed.Length, edit.Inserted, false);
         undo.Push(edit);
         return true;
     }
@@ -513,9 +514,12 @@ internal sealed partial class ProfileYamlEditor : Grid
         if (editor.Document != source + "port: 7890\r\n")
             throw new InvalidOperationException("Editing a YAML profile changed its newline convention.");
         editor.CheckColors();
-        if (!editor.Undo() || editor.Document != source || !editor.Redo() || editor.Document != source + "port: 7890\r\n" ||
-            editor.input.Document.CanUndo())
-            throw new InvalidOperationException("YAML undo or redo lost an edit, or coloring entered the undo history.");
+        if (!editor.Undo() || editor.Document != source)
+            throw new InvalidOperationException("YAML undo did not restore the profile.");
+        if (!editor.Redo() || editor.Document != source + "port: 7890\r\n")
+            throw new InvalidOperationException("YAML redo did not reapply the edit.");
+        if (editor.input.Document.CanUndo())
+            throw new InvalidOperationException("YAML coloring entered the text box's own undo history.");
         foreach (var text in new[] { "", "a: 1", "a: 1\n", "a: 1\n\n" })
             if (new ProfileYamlEditor(text, "").Document != text)
                 throw new InvalidOperationException("The YAML editor changed the end of a document.");

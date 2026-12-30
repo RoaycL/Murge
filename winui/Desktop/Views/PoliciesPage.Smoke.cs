@@ -96,10 +96,11 @@ public sealed partial class PoliciesPage
             _layout = new(true, NodeSort.Name);
             SaveLayout();
             _preferences = JsonSerializer.Deserialize<Preferences>(JsonSerializer.Serialize(_preferences))!;
-            MemberList.SelectedItem = "REJECT";
+            _pending = "REJECT"; // A click that the core has not confirmed yet.
+            Render();
             await SmokeProbeAsync(_ => Task.FromResult(91L), "DIRECT");
             var probe = SmokeProbeAsync(_ => late.Task, "REJECT");
-            if (_pending != "REJECT" || !_testing.Contains("REJECT") || Delay("DIRECT") != 91)
+            if (_pending != "REJECT" || SelectedMember != "REJECT" || !_testing.Contains("REJECT") || Delay("DIRECT") != 91)
                 throw new InvalidOperationException("Could not stage a pending selection and probe.");
             ApplySnapshot(other);
             late.SetResult(12);

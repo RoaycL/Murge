@@ -30,6 +30,10 @@ const SERVICE_VALIDATE_TIMEOUT: &str = "mihomo config validation failed: timeout
 /// A rolling/specific selection may make the service fetch and verify the
 /// official core before it replies.
 pub const START_TIMEOUT_MS: u64 = 150_000;
+/// An install resolves the release (API, then the release download host,
+/// each through the proxy and direct) and downloads up to two times with a
+/// four-minute budget each.
+pub const INSTALL_TIMEOUT_MS: u64 = 600_000;
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -715,15 +719,11 @@ impl TunServiceClient {
         if let Some(port) = proxy_port {
             request.insert("proxyPort".into(), json!(port));
         }
-        let response = self.exchange(request, START_TIMEOUT_MS).await?;
+        let response = self.exchange(request, INSTALL_TIMEOUT_MS).await?;
         if response.outcome != "installed" {
-            return Err(fail(
-                code::ARTIFACT_DOWNLOAD_FAILED,
-                response
-                    .error_code
-                    .clone()
-                    .unwrap_or_else(|| format!("Service returned {}", response.outcome)),
-            ));
+            // The service's own message names the failing step (GitHub
+            // metadata, download, digest); the bare error code does not.
+            return Err(fail(code::ARTIFACT_DOWNLOAD_FAILED, reason(&response)));
         }
         Ok(())
     }

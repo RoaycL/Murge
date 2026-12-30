@@ -156,7 +156,7 @@ try {
                 $suffix = "${size}${theme}"
                 foreach ($shot in @("connections${suffix}-drawer", "activity${suffix}-drawer", "activity${suffix}-history-drawer", "profile-proxy${suffix}",
                     "activity${suffix}-history-slot-drawer", "policies${suffix}-members-drawer",
-                    "shortcuts${suffix}-modal", "scenes${suffix}-modal", "network-diagnostics${suffix}-modal", "overrides${suffix}-comparison-modal",
+                    "shortcuts${suffix}-modal", "scenes${suffix}-modal", "network-diagnostics${suffix}-drawer", "overrides${suffix}-comparison-modal",
                     "policies${suffix}-drawer", "policies${suffix}-latency", "profiles${suffix}-drawer",
                     "profiles${suffix}-modal", "profiles${suffix}-editor", "profiles${suffix}-viewer", "processes${suffix}-drawer",
                     "resources${suffix}-health", "resources${suffix}-pending",

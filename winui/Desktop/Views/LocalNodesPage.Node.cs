@@ -85,7 +85,7 @@ internal sealed partial class LocalNodesPage
             dialog = Ui.Dialog(Creating ? L("增加代理") : L("编辑代理"), scroll, L("完成"), 920);
             dialog.Panel.MaxHeight = 720;
             dialog.Panel.VerticalAlignment = VerticalAlignment.Stretch;
-            dialog.CustomizeEditor(tabs, L("按协议填写，必填项留空会提示"), footerNote: note, beforeAccept: import);
+            dialog.CustomizeEditor(tabs, L("按协议填写，必填项留空会提示"), leading: import, footerNote: note);
             dialog.CanCancel = () => !busy;
             dialog.Apply = async () =>
             {

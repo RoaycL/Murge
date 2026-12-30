@@ -99,7 +99,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="GroupHeading" Text="{lang:Local Text='策略组'}" Style="{StaticResource SectionHeading}"
-                               FontWeight="Normal" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     <TextBox Grid.Column="1" x:Name="GroupSearch" PlaceholderText="{lang:Local Text='搜索策略组'}"
                              FontSize="{ThemeResource DetailFontSize}" MinHeight="27" CornerRadius="14" Padding="12,3,8,3"
                              AutomationProperties.Name="{lang:Local Text='搜索策略组'}" TextChanged="SearchChanged" />
@@ -119,7 +119,7 @@
                 <ContentControl x:Name="GroupList" IsTabStop="False" HorizontalContentAlignment="Stretch"
                                 AutomationProperties.Name="{lang:Local Text='策略组'}" />
                 <StackPanel x:Name="LocalPanel" Visibility="Collapsed" Spacing="12" Margin="0,76,0,0">
-                    <TextBlock Text="{lang:Local Text='本地节点'}" Style="{StaticResource SectionHeading}" FontWeight="Normal" />
+                    <TextBlock Text="{lang:Local Text='本地节点'}" Style="{StaticResource SectionHeading}" />
                     <ContentControl x:Name="NodeTiles" IsTabStop="False" HorizontalContentAlignment="Stretch" />
                     <TextBlock Text="{lang:Local Text='本地节点保存在订阅之外。更新或切换订阅时仍会保留，可将节点加入已有策略组。'}"
                                Style="{StaticResource ColumnLabel}" TextWrapping="Wrap" />
@@ -129,7 +129,7 @@
         <SplitView x:Name="Drawer" Visibility="Collapsed">
             <SplitView.Pane>
                 <Border CornerRadius="19" Margin="0,12,12,12" BorderThickness="1"
-                        Padding="20,25,20,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
+                        Padding="20,28,20,18" TabFocusNavigation="Cycle" AutomationProperties.Name="{lang:Local Text='策略组详情'}">
                     <Grid RowSpacing="10">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -157,8 +157,7 @@
                                     <TextBlock x:Name="GroupType" Style="{StaticResource ColumnLabel}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <Button Grid.Column="2" x:Name="Dismiss" VerticalAlignment="Top"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Background="{ThemeResource ButtonBackground}"
-                                        BorderThickness="0" Width="30" Height="30" Padding="0" Click="CloseMembers"
+                                        Click="CloseMembers"
                                         ToolTipService.ToolTip="{lang:Local Text='收起详情 (Esc)'}" AutomationProperties.Name="{lang:Local Text='收起策略组详情'}">
                                     <BitmapIcon UriSource="ms-appx:///Assets/Icons/PanelRightClose.png" Width="18" Height="18" />
                                 </Button>

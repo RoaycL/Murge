@@ -232,7 +232,11 @@ internal sealed partial class KernelSettingsPage : EditorPage
         change.IsEnabled = false;
         channel.SelectionChanged += (_, _) => change.IsEnabled = channel.SelectedIndex >= 0;
         AutomationProperties.SetName(channel, L("内核通道"));
-        var manage = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Content = L("管理版本") };
+        var manage = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+        {
+            Content = L("管理版本"), Background = (Brush)Application.Current.Resources["ButtonBackground"],
+            BorderBrush = (Brush)Application.Current.Resources["ButtonBorderBrush"], BackgroundSizing = BackgroundSizing.OuterBorderEdge
+        };
         change.VerticalAlignment = manage.VerticalAlignment = VerticalAlignment.Center;
         change.MinHeight = manage.MinHeight = channel.MinHeight = 32;
         var specific = new StackPanel { Visibility = Visibility.Collapsed };
@@ -275,7 +279,7 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
         HorizontalContentAlignment = HorizontalAlignment.Stretch
     };
 
-    public static Button Inspect(string section, string title) => ActionButton(LF($"查看{title}生效配置"), async () =>
+    public static Button Inspect(string section, string title) => ActionButton(LF($"查看{Spaced(title, true)}生效配置"), async () =>
     {
         var inspection = await Call("profiles:inspect-active-config");
         var values = inspection.Get("sections").Get(section);
@@ -322,6 +326,7 @@ internal sealed class SettingsForm(JsonElement source, EditorPage page)
             Header = label, Minimum = min, Maximum = max, Value = source.Int(key), FontSize = Ui.Scale(12),
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, Width = 132
         };
+        Fields.SetCentered(field, true);
         Edits.Watch(() => NumberInput(field));
         _read.Add(model =>
         {

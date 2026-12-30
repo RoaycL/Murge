@@ -221,6 +221,9 @@ public sealed partial class MainWindow
         Paint("SwitchKnobBrush", contrast ? paper : Colors.White);
         Paint("FormPanelBrush", contrast ? paper : Argb(0x0D7F7F7F));
         Paint("ButtonBackground", contrast ? paper : Argb(0x207F7F7F));
+        Paint("ButtonBackgroundPointerOver", contrast ? paper : Argb(0x337F7F7F));
+        Paint("ButtonBackgroundPressed", contrast ? paper : Argb(0x457F7F7F));
+        Paint("ButtonBackgroundDisabled", contrast ? paper : Argb(0x127F7F7F));
         Paint("ButtonBorderBrush", contrast ? ink : Colors.Transparent);
         Paint("TextControlBackground", contrast ? paper : Tone(0x80FFFFFF, 0xFF20232C));
         Paint("AccentFillColorDefaultBrush", accent);

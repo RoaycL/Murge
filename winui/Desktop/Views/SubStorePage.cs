@@ -250,7 +250,7 @@ internal sealed partial class SubStorePage : NativePage
         toolbar.Children.Add(update);
 
         if (enabled)
-            actions.Children.Add(Dashboard.Quiet(L("停用服务"), () => Run(() => Call("app-settings:set", new { subStoreEnabled = false }))));
+            actions.Children.Add(ActionButton(L("停用服务"), () => Run(() => Call("app-settings:set", new { subStoreEnabled = false }))));
         if (!running)
             actions.Children.Add(ActionButton(L("启动"), () => Run(async () =>
             {

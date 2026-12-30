@@ -371,7 +371,9 @@ internal sealed partial class OverridesPage : NativePage
                 && running.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.Object)
                 && !JsonElement.DeepEquals(value, running))
                 actual.Children.Add(Dashboard.Heading(L("与预演不同"), true));
-            rows.Children.Add(Dashboard.Columns(field, Label(ValueLabel(key, value, L("未指定"))), actual));
+            var expected = Label(ValueLabel(key, value, L("未指定")));
+            expected.VerticalAlignment = VerticalAlignment.Top;
+            rows.Children.Add(Dashboard.Columns(field, expected, actual));
         }
         return Stack(Card("", rows), Label(L("运行值取自打开预演时的内核。本地规则和内核设置也会影响结果，规则条数相同不代表内容或顺序相同。"), true));
     }

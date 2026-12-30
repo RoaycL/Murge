@@ -827,6 +827,13 @@ public sealed partial class MainWindow
             AutomationProperties.GetName(dialog.Panel) != L("重命名配置"))
             throw new InvalidOperationException($"Unexpected rename panel {dialog.Panel.ActualWidth} × {dialog.Panel.ActualHeight}.");
         CheckButtonHit(dialog.Accept);
+        var line = Descendants<ScrollViewer>(box).Single(part => part.Name == "ContentElement");
+        var center = line.TransformToVisual(box).TransformPoint(new(0, line.ActualHeight / 2)).Y;
+        if (Math.Abs(center - box.ActualHeight / 2) > 1)
+            throw new InvalidOperationException($"Text is off center at {center} in a {box.ActualHeight} px field.");
+        if (cancel.BackgroundSizing != dialog.Accept.BackgroundSizing || Math.Abs(cancel.ActualHeight - dialog.Accept.ActualHeight) > .5 ||
+            Math.Abs(cancel.TransformToVisual(dialog.Accept).TransformPoint(new(cancel.ActualWidth, 0)).X + 8) > 1)
+            throw new InvalidOperationException("Dialog actions differ in height or spacing.");
         await CaptureAsync(Smoke.ScreenshotPath($"profiles{suffix}-modal"));
         box.Text = " ";
         await WaitForViewAsync(() => !dialog.Accept.IsEnabled, "Rename prompt accepted a blank name.");

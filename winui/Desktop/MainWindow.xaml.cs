@@ -330,6 +330,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
     private void HideToTray()
     {
         AppWindow.Hide();
+        ResetCaptionButtons();
         SyncPresentation();
     }
 
@@ -361,6 +362,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
             presenter.Restore();
         AppWindow.Show();
         Activate();
+        ResetCaptionButtons();
         SyncPresentation();
     }
 

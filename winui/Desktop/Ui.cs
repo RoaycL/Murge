@@ -228,6 +228,25 @@ internal static class Ui
         return button;
     }
 
+    // Dialog and drawer dismiss buttons share one size, fill and position.
+    internal static void StyleDismiss(Button button)
+    {
+        button.Style = StyleFor("SecondaryAction");
+        button.ClearValue(Control.BackgroundProperty);
+        button.ClearValue(Control.BorderThicknessProperty);
+        button.Width = button.Height = 30;
+        button.MinWidth = button.MinHeight = 0;
+        button.Padding = new Thickness(0);
+        button.CornerRadius = new CornerRadius(7);
+        button.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        button.VerticalAlignment = VerticalAlignment.Top;
+    }
+
+    // Chinese typography separates embedded Latin names such as "TUN" with a space.
+    internal static string Spaced(string name, bool after = false) =>
+        Locale.LanguageTag != "zh-CN" || name.Length == 0 ? name
+            : (char.IsAscii(name[0]) ? " " : "") + name + (after && char.IsAscii(name[^1]) ? " " : "");
+
     // Detail panes cover the navigation rail and share a single scrim.
     internal static void PrepareDrawer(Page owner, Grid? root, SplitView drawer, Button dismiss)
     {
@@ -239,6 +258,7 @@ internal static class Ui
             drawer.IsPaneOpen = false;
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dismiss, "DrawerDismiss");
+        StyleDismiss(dismiss);
         ConfigureDrawer(drawer);
         drawer.PaneOpened += (_, _) =>
         {

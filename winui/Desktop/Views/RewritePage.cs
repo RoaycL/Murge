@@ -40,7 +40,7 @@ internal sealed partial class RewritePage : MitmStatusPage
                 ? Link(caption, () => ShowRules(rules, section)) : Note(caption);
             details.HorizontalAlignment = HorizontalAlignment.Left;
             if (details is Button) AutomationProperties.SetName(details, LF($"{title}，{caption}，查看来源"));
-            var edit = ActionButton(LF($"编辑{title}…"), () => EditLocal(original, section, title));
+            var edit = ActionButton(LF($"编辑{Spaced(title)}…"), () => EditLocal(original, section, title));
             ToolTipService.SetToolTip(edit, $"[{section}]");
             edit.Padding = new Thickness(9, 2, 9, 2);
             edit.FontSize = Ui.Scale(12);

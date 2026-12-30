@@ -504,6 +504,7 @@ public sealed partial class MainWindow
                                 await Task.Delay(50);
                             if (policy.MemberDrawer.Visibility != Visibility.Collapsed)
                                 throw new InvalidOperationException("The policy drawer did not dismiss.");
+                            if (suffixName.Length == 0) await CheckPolicyChoiceAsync(policy);
                         }
                         if (compact && page is NativePage native && DocumentScroll(native) is { ScrollableHeight: > 1 } scroll)
                         {
@@ -827,6 +828,13 @@ public sealed partial class MainWindow
             AutomationProperties.GetName(dialog.Panel) != L("重命名配置"))
             throw new InvalidOperationException($"Unexpected rename panel {dialog.Panel.ActualWidth} × {dialog.Panel.ActualHeight}.");
         CheckButtonHit(dialog.Accept);
+        var line = Descendants<ScrollViewer>(box).Single(part => part.Name == "ContentElement");
+        var center = line.TransformToVisual(box).TransformPoint(new(0, line.ActualHeight / 2)).Y;
+        if (Math.Abs(center - box.ActualHeight / 2) > 1)
+            throw new InvalidOperationException($"Text is off center at {center} in a {box.ActualHeight} px field.");
+        if (cancel.BackgroundSizing != dialog.Accept.BackgroundSizing || Math.Abs(cancel.ActualHeight - dialog.Accept.ActualHeight) > .5 ||
+            Math.Abs(cancel.TransformToVisual(dialog.Accept).TransformPoint(new(cancel.ActualWidth, 0)).X + 8) > 1)
+            throw new InvalidOperationException("Dialog actions differ in height or spacing.");
         await CaptureAsync(Smoke.ScreenshotPath($"profiles{suffix}-modal"));
         box.Text = " ";
         await WaitForViewAsync(() => !dialog.Accept.IsEnabled, "Rename prompt accepted a blank name.");
@@ -844,6 +852,28 @@ public sealed partial class MainWindow
         if (!ContrastEnabled && (text.Foreground is not SolidColorBrush brush ||
             ((brush.Color.R << 16) | (brush.Color.G << 8) | brush.Color.B) != rgb))
             throw new InvalidOperationException($"Wrong foreground for '{expected}', expected #{rgb:X6}.");
+    }
+
+    // One click applies a node, and the last of several quick clicks wins.
+    private static async Task CheckPolicyChoiceAsync(Views.PoliciesPage policy)
+    {
+        async Task Expect(string member)
+        {
+            var live = (await Core.PoliciesAsync(default)).Single(group => group.Name == "Work").Current;
+            if (policy.SelectedMember != member || live != member)
+                throw new InvalidOperationException($"Expected {member}, showed {policy.SelectedMember} with {live} in the core.");
+        }
+        policy.OpenMembers("Work");
+        await policy.ChooseAsync("REJECT");
+        await Expect("REJECT");
+        await policy.ChooseAsync("DIRECT");
+        await Expect("DIRECT");
+        var first = policy.ChooseAsync("REJECT");
+        await policy.ChooseAsync("DIRECT");
+        await first;
+        await Expect("DIRECT");
+        policy.MemberDrawer.IsPaneOpen = false;
+        for (int i = 0; i < 40 && policy.MemberDrawer.Visibility != Visibility.Collapsed; i++) await Task.Delay(50);
     }
 
     private async Task CheckPolicyLatencyAsync(Views.PoliciesPage policy, string suffix)

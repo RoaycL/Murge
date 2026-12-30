@@ -49,9 +49,7 @@
                                 <TextBlock x:Name="SheetSubtitle" Text="{Binding Subtitle}" ToolTipService.ToolTip="{Binding Subtitle}"
                                            Style="{StaticResource ColumnLabel}" FontSize="11" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <Button x:Name="Dismiss" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Click="CollapseClicked"
-                                    Width="32" Height="32" Padding="0" CornerRadius="7" VerticalAlignment="Top"
-                                    Background="{ThemeResource ButtonBackground}"
+                            <Button x:Name="Dismiss" Grid.Column="1" Click="CollapseClicked"
                                     AutomationProperties.Name="{lang:Local Text='收起详情'}" ToolTipService.ToolTip="{lang:Local Text='收起详情 (Esc)'}" />
                         </Grid>
                         <ScrollViewer x:Name="DetailScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"

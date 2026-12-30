@@ -50,9 +50,8 @@ internal sealed partial class AppDialog : Grid
         heading.IsTextTrimmedChanged += (_, _) =>
             ToolTipService.SetToolTip(heading, heading.IsTextTrimmed ? heading.Text : null);
         close = Views.Dashboard.Quiet(L("关闭"), Cancel, "\uE711");
-        close.Width = close.Height = 28;
-        close.MinWidth = close.MinHeight = 0;
-        close.Padding = new Thickness(0);
+        StyleDismiss(close);
+        ((FontIcon)close.Content).FontSize = 14;
         cancel = ActionButton(action.Length == 0 ? L("关闭") : L("取消"), Cancel);
         Accept = ActionButton(action, SubmitAsync, true);
         Accept.Visibility = action.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -61,6 +60,12 @@ internal sealed partial class AppDialog : Grid
         {
             text.MaxHeight = text.Height;
             text.Height = double.NaN;
+        }
+        if (content is ScrollViewer body)
+        {
+            // Keep the scroll bar in the panel's gutter, clear of the fields.
+            body.Margin = new Thickness(0, 0, -14, 0);
+            body.Padding = new Thickness(0, 0, 14, 0);
         }
         layout = new Grid
         {
@@ -100,14 +105,17 @@ internal sealed partial class AppDialog : Grid
 
     // The native node editor and group wizard keep their navigation outside
     // the scrolling form. Retain the standard Escape, cancel and save handling.
+    // Cancel stays beside the primary action. Only a wizard moves it to the
+    // leading edge, where Back and Next take its place.
     internal void CustomizeEditor(FrameworkElement? headerAction = null, string? subtitle = null,
-        FrameworkElement? beforeAccept = null, FrameworkElement? footerNote = null)
+        FrameworkElement? leading = null, FrameworkElement? footerNote = null, Button? back = null, bool keepClose = false)
     {
         var header = (Grid)layout.Children[0];
-        header.Children.Remove(close);
+        if (!keepClose) header.Children.Remove(close);
         if (headerAction != null)
         {
             SetColumn(headerAction, 1);
+            headerAction.VerticalAlignment = VerticalAlignment.Center;
             header.Children.Add(headerAction);
         }
         if (subtitle != null)
@@ -117,14 +125,18 @@ internal sealed partial class AppDialog : Grid
             header.Children.Add(new StackPanel { Spacing = 4, Children = { heading, Subtitle } });
         }
         var actions = (ButtonRow)layout.Children[2];
-        actions.Children.Remove(cancel);
-        if (beforeAccept != null) actions.Children.Insert(0, beforeAccept);
+        if (back != null)
+        {
+            actions.Children.Remove(cancel);
+            actions.Children.Insert(0, back);
+            leading = cancel;
+        }
         layout.Children.Remove(actions);
         var footer = new Grid { ColumnSpacing = 10 };
         footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new());
         footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        footer.Children.Add(cancel);
+        if (leading != null) footer.Children.Add(leading);
         if (footerNote != null)
         {
             SetColumn(footerNote, 1);

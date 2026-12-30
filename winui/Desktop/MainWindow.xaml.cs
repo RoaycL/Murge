@@ -460,7 +460,7 @@ public sealed partial class MainWindow : Microsoft.UI.Xaml.Window
         else SetHeaderAccessory(null);
         UpdateRefreshHint("");
         bool framed = ContentPanel.Visibility == Visibility.Visible;
-        PageHeader.Margin = new Thickness(0, framed ? 8 : 0, id == "rules" ? 0 : 12, id switch
+        PageHeader.Margin = new Thickness(0, framed ? 8 : 0, 12, id switch
         {
             "activity" or "policies" => 12, "more" => 24, "profiles" => 34,
             "mitm" => 8, "logs" or "substore" => 2,

@@ -23,7 +23,7 @@ internal sealed partial class ProvidersPage : NativePage
         AutomationProperties.SetName(text, entry.Name);
         var source = result.Str("source") == "inline" ? L("内联配置") : L("资源缓存");
         var dialog = Dialog(entry.Name, text, L("复制全部"), 840);
-        dialog.CustomizeEditor(subtitle: $"{source} · {result.Str("format")}");
+        dialog.CustomizeEditor(subtitle: $"{source} · {result.Str("format")}", keepClose: true);
         dialog.CloseButtonText = L("关闭");
         dialog.Accept.IsEnabled = content.Length > 0;
         var reset = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };

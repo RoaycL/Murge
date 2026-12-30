@@ -45,7 +45,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="{lang:Local Text='本地与覆写规则'}" Style="{StaticResource SectionHeading}" FontWeight="Normal"
+            <TextBlock Text="{lang:Local Text='本地与覆写规则'}" Style="{StaticResource SectionHeading}"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
                 <Button x:Name="LocalAdd" Content="{lang:Local Text='添加规则'}" Click="AddLocal" Style="{StaticResource SubtleButtonStyle}"

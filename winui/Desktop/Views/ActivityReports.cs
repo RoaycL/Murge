@@ -74,8 +74,10 @@ internal sealed partial class ActivityPage
         }, "\uE711");
         AutomationProperties.SetAutomationId(close, "DrawerDismiss");
         close.Content = AppIcons.Create("PanelRightClose", 18);
+        StyleDismiss(close);
         var heading = Dashboard.Heading(title);
         heading.FontSize = Ui.Scale(20);
+        heading.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
         var line = Dashboard.Line(heading, headerAction == null ? close : Row(headerAction, close));
         line.Margin = new Thickness(0, 0, 8, 0);
         reportHeader.Child = line;

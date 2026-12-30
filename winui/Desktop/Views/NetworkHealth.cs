@@ -129,6 +129,7 @@ internal static class NetworkHealth
         refresh = ActionButton(L("重新检查"), Inspect);
         var tools = ActionRow(Open(L("DNS 查询"), "dns"), Open(L("全部日志"), "logs"), export);
         if (networkInfo != null) tools.Children.Insert(0, Leave(L("网络信息"), networkInfo));
+        foreach (var tool in tools.Children.OfType<Button>()) tool.Style = StyleFor("SecondaryAction");
         var panel = Stack(Dashboard.Line(status, refresh), results, tools);
         scroll = ScrollContent(panel, 540);
         dialog = Dialog(L("网络诊断"), scroll, width: 620);

@@ -2,6 +2,7 @@
     x:Class="Client.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Client"
     xmlns:controls="using:Microsoft.UI.Xaml.Controls">
     <Application.Resources>
         <ResourceDictionary>
@@ -33,7 +34,17 @@
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#1164B9" />
             <SolidColorBrush x:Key="FormPanelBrush" Color="#0D7F7F7F" />
             <SolidColorBrush x:Key="ButtonBackground" Color="#207F7F7F" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#337F7F7F" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#457F7F7F" />
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#127F7F7F" />
             <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+            <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="ButtonBorderBrushDisabled" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrush" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPointerOver" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushPressed" ResourceKey="ButtonBorderBrush" />
+            <StaticResource x:Key="AccentButtonBorderBrushDisabled" ResourceKey="ButtonBorderBrush" />
             <SolidColorBrush x:Key="TextControlBackground" Color="#3DFFFFFF" />
             <SolidColorBrush x:Key="DrawerShade" Color="#6B0A0D13" />
             <SolidColorBrush x:Key="DialogShade" Color="#6B090B0F" />
@@ -146,6 +157,57 @@
             <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="TextFillColorSecondaryBrush" />
             <SolidColorBrush x:Key="NavigationViewItemForegroundSelected" Color="#191A1D" />
             <StaticResource x:Key="TextControlBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <!-- Theme dictionaries bind these states to the Windows accent before this palette is applied. -->
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="RadioButtonCheckGlyphFill" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="RadioButtonCheckGlyphFillPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="RadioButtonCheckGlyphFillPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ListViewItemCheckBoxSelectedBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ListViewItemCheckBoxSelectedPointerOverBrush" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="ListViewItemCheckBoxSelectedPressedBrush" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="ListViewItemSelectionIndicatorBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ListViewItemSelectionIndicatorPointerOverBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ListViewItemSelectionIndicatorPressedBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ListViewItemCheckBrush" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="ListViewItemCheckPressedBrush" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+            <StaticResource x:Key="SelectorBarItemPillFill" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ProgressBarForeground" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="AccentTextFillColorPrimaryBrush" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="AccentTextFillColorPrimaryBrush" />
+            <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="AccentTextFillColorPrimaryBrush" />
+            <!-- Collapsible options share the grouped form surface. -->
+            <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="FormPanelBrush" />
+            <StaticResource x:Key="ExpanderContentBackground" ResourceKey="FormPanelBrush" />
+            <StaticResource x:Key="ExpanderHeaderBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <StaticResource x:Key="ExpanderHeaderBorderPointerOverBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <StaticResource x:Key="ExpanderHeaderBorderPressedBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <StaticResource x:Key="ExpanderContentBorderBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
+            <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+                <Setter Property="local:Fields.Centered" Value="True" />
+            </Style>
+            <Style TargetType="PasswordBox" BasedOn="{StaticResource DefaultPasswordBoxStyle}">
+                <Setter Property="local:Fields.Centered" Value="True" />
+            </Style>
+            <!-- The indicator is centered in a 32 px row. A fixed text inset only suits one font size. -->
+            <Style TargetType="CheckBox" BasedOn="{StaticResource DefaultCheckBoxStyle}">
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Padding" Value="8,0,0,0" />
+            </Style>
             <Style x:Key="SidebarSection" TargetType="NavigationViewItemHeader">
                 <Setter Property="IsEnabled" Value="False" />
                 <Setter Property="IsTabStop" Value="False" />
@@ -175,6 +237,8 @@
             </Style>
             <Style x:Key="SecondaryAction" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="Background" Value="{ThemeResource ButtonBackground}" />
+                <!-- Match the filled bounds of the accent button beside it. -->
+                <Setter Property="BackgroundSizing" Value="OuterBorderEdge" />
                 <Setter Property="BorderBrush" Value="{ThemeResource ButtonBorderBrush}" />
             </Style>
             <Style x:Key="SectionHeading" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">

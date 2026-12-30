@@ -132,7 +132,7 @@ internal sealed partial class LocalNodesPage
             var title = rename ? LF($"编辑「{original}」") : creating ? L("策略组") : LF($"编辑策略组「{original}」");
             Dialog = Ui.Dialog(title, body, L("下一步"), 700);
             var preview = rename ? new Border { Width = 32, Height = 32 } : null;
-            Dialog.CustomizeEditor(preview, "", back, error);
+            Dialog.CustomizeEditor(preview, "", footerNote: error, back: rename ? null : back);
             Dialog.Apply = Advance;
             if (rename)
             {
@@ -297,6 +297,8 @@ internal sealed partial class LocalNodesPage
             Grid.SetRow(list, 1);
 
             var url = Line(L("路径"), provider);
+            // The taller switch must not stretch the number field in the same row.
+            seconds.VerticalAlignment = VerticalAlignment.Center;
             var refresh = Line(L("自动更新间隔（秒）"), Row(seconds, autoUpdate));
             var otherSources = new Expander
             {

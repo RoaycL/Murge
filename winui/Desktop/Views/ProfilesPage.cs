@@ -24,11 +24,13 @@ internal sealed partial class ProfilesPage : NativePage
         var close = Dashboard.Quiet(L("关闭"), () => { Details.IsPaneOpen = false; return Task.CompletedTask; }, "\uE711");
         close.Content = AppIcons.Create("PanelRightClose", 18);
         drawerTitle.FontSize = Ui.Scale(20);
+        drawerTitle.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+        drawerSubtitle.Style = StyleFor("ColumnLabel");
         drawerTitle.MaxLines = 2;
         drawerTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         drawerScroll.Content = contents;
         var heading = Stack(drawerTitle, drawerSubtitle);
-        heading.Spacing = 2;
+        heading.Spacing = 4;
         var footer = new Border
         {
             Child = actionsPanel, Padding = new Thickness(0, 12, 0, 0),
@@ -39,13 +41,12 @@ internal sealed partial class ProfilesPage : NativePage
             RowSpacing = 14, RowDefinitions = { new() { Height = GridLength.Auto }, new(), new() { Height = GridLength.Auto } },
             Children = { Dashboard.Line(heading, close), drawerScroll, footer }
         };
-        close.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetRow(drawerScroll, 1);
         Grid.SetRow(footer, 2);
         Details.Pane = new Border
         {
             Style = StyleFor("PanelCard"),
-            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(18, 28, 18, 18), TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = sheet
+            Margin = new Thickness(0, 12, 12, 12), Padding = new Thickness(20, 28, 20, 18), TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle, Child = sheet
         };
         PrepareDrawer(this, null, Details, close);
         Details.PaneClosed += (_, _) =>

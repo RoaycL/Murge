@@ -107,6 +107,29 @@ Function ResolveInstallDir
   StrCpy $INSTDIR "$1"
   Goto done
   unsupported:
+    ; An older release let users pick any directory (for example D:\Murge).
+    ; Offer to remove that copy with its own uninstaller and install into
+    ; Program Files instead. User data lives in %APPDATA% and is kept; the
+    ; old uninstaller saves the auto-start intent for the new install.
+    IfFileExists "$1\${MAINBINARYNAME}.exe" 0 refuse
+    IfFileExists "$1\uninstall.exe" 0 refuse
+    MessageBox MB_ICONQUESTION|MB_YESNO "The existing installation at $1 is outside Program Files and cannot be updated in place. Uninstall it and install to $INSTDIR? Profiles and settings are kept.$\r$\n旧版安装在 $1，不在 Program Files 中，无法原地升级。是否卸载旧版并安装到 $INSTDIR？配置和设置会保留。" /SD IDNO IDNO refuse
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    ExecWait '"$1\uninstall.exe" /S _?=$1' $2
+    ; With _?= the uninstaller runs in place and cannot delete itself.
+    Delete "$1\uninstall.exe"
+    RMDir "$1"
+    IfFileExists "$1\${MAINBINARYNAME}.exe" 0 migrated
+      MessageBox MB_ICONSTOP|MB_OK "Could not uninstall the old version at $1 (exit code $2). Uninstall it from Windows Settings and retry.$\r$\n未能卸载 $1 中的旧版（退出码 $2）。请在 Windows 设置的「应用」中卸载旧版后重试。" /SD IDOK
+      SetErrorLevel 1603
+      Abort
+  migrated:
+    ; The old uninstaller normally removes these; clear them so the next
+    ; update resolves to Program Files even if it did not.
+    DeleteRegKey HKLM "${MANUPRODUCTKEY}"
+    DeleteRegValue HKLM "${UNINSTALLKEY}" "InstallLocation"
+    Goto done
+  refuse:
     MessageBox MB_ICONSTOP|MB_OK "Existing installation at $0 cannot be updated in place. Back up settings, uninstall the old version and retry.$\r$\n旧版安装路径 $0 无法原地升级。请先备份配置，卸载旧版后重新安装。" /SD IDOK
     SetErrorLevel 1603
     Abort

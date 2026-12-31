@@ -222,7 +222,7 @@ function Get-ProxySnapshot {
 if ($Upgrade) {
     $asset = "$($brand.productName)_1.2.1_x64-setup.exe"
     $previous = Join-Path $env:RUNNER_TEMP $asset
-    gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP
+    gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP --clobber
     if ($LASTEXITCODE -ne 0) { throw 'Unable to download the published 1.2.1 installer.' }
     if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne 'c3cf5cbb7f1fdadb149af69e884bd49b5eed589e30cf3b5788c3a381ca42da08') {
         throw 'Published 1.2.1 installer checksum mismatch.'

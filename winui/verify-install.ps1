@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-param([switch] $Upgrade)
+param([switch] $Upgrade, [switch] $CustomDirectory)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -24,7 +24,11 @@ $registration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($br
 $notification = "HKLM:\Software\Classes\AppUserModelId\$($brand.appId)"
 $historical = @{}
 $defaultInstall = Join-Path $env:ProgramFiles $brand.productName
-$install = if ($Upgrade) { "$defaultInstall Upgrade Test" } else { $defaultInstall }
+if ($CustomDirectory -and !$Upgrade) { throw '-CustomDirectory requires -Upgrade.' }
+# A custom directory directly under the system drive root, as older releases
+# allowed (for example D:\Murge), is upgraded in place and locked down.
+$install = if ($CustomDirectory) { Join-Path "$env:SystemDrive\" "$($brand.productName) Custom Test" }
+           elseif ($Upgrade) { "$defaultInstall Upgrade Test" } else { $defaultInstall }
 $desktop = Join-Path $install "$($brand.executableName).exe"
 $uninstall = Join-Path $install 'uninstall.exe'
 $serviceRoot = Join-Path $env:ProgramData "$($template.namespaceId)\tun-service"
@@ -189,6 +193,27 @@ function Assert-UserData([object[]] $Files) {
     }
 }
 
+function Assert-ProtectedDirectory([string] $Path) {
+    $sid = [Security.Principal.SecurityIdentifier]
+    $acl = Get-Acl -LiteralPath $Path
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne 'S-1-5-32-544') {
+        throw "Custom installation directory is not protected and owned by Administrators: $($acl.Sddl)"
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' -and
+            ([int]$rule.FileSystemRights -band 0x500D0156)) {
+            throw "Custom installation directory grants write access to $($rule.IdentityReference): $($acl.Sddl)"
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $Path -Recurse -Force) {
+        $child = Get-Acl -LiteralPath $file.FullName
+        if ($child.GetOwner($sid).Value -ne 'S-1-5-32-544' -or @($child.GetAccessRules($true, $false, $sid)).Count) {
+            throw "Installed file keeps its own owner or access rules: $($file.FullName) $($child.Sddl)"
+        }
+    }
+    Write-Host "Verified protected custom installation directory $Path."
+}
+
 function Get-ProxySnapshot {
     Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' |
         Select-Object -Property @('ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL') | ConvertTo-Json -Compress
@@ -229,6 +254,7 @@ try {
             throw 'Upgrade forked the installation into the default location.'
         }
         Assert-UserData $saved
+        if ($CustomDirectory) { Assert-ProtectedDirectory $install }
         if ([IO.File]::ReadAllText($marker) -ne $oldHash -or (Get-FileHash -LiteralPath $desktop).Hash -eq $oldHash) {
             throw 'In-place update lost service state or kept the old desktop binary.'
         }
@@ -266,5 +292,5 @@ try {
 }
 if ($Upgrade) {
     Assert-UserData $saved
-    Write-Host "Verified 1.2.1 -> $version in-place upgrade, rollback to 1.2.1 and user data retention."
+    Write-Host "Verified 1.2.1 -> $version in-place upgrade at $install, rollback to 1.2.1 and user data retention."
 }

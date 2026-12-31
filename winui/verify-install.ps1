@@ -292,5 +292,12 @@ try {
 }
 if ($Upgrade) {
     Assert-UserData $saved
+    # The 1.2.1 uninstaller keeps its install-location key. The next run on this
+    # runner (-CustomDirectory) starts from a clean machine, so drop it here.
+    $location = "HKLM:\Software\$($brand.companyName)\$($brand.productName)"
+    if (Test-Path -LiteralPath $location) {
+        Write-Host "Removing the install-location key left by the 1.2.1 uninstaller: $((Get-Item -LiteralPath $location).GetValue(''))"
+        Remove-Item -LiteralPath $location -Recurse -Force
+    }
     Write-Host "Verified 1.2.1 -> $version in-place upgrade at $install, rollback to 1.2.1 and user data retention."
 }

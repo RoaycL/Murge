@@ -122,6 +122,12 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           GH_TOKEN: ${{ github.token }}
         run: ./winui/verify-install.ps1 -Upgrade
+      - name: Upgrade a 1.2.1 install in a custom directory in place and lock it down
+        if: matrix.arch == 'x64'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: ./winui/verify-install.ps1 -Upgrade -CustomDirectory
       - uses: actions/upload-artifact@v6
         if: matrix.arch == 'x64'
         with:

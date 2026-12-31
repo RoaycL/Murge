@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-param([switch] $Upgrade)
+param([switch] $Upgrade, [switch] $CustomDirectory)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -24,7 +24,11 @@ $registration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($br
 $notification = "HKLM:\Software\Classes\AppUserModelId\$($brand.appId)"
 $historical = @{}
 $defaultInstall = Join-Path $env:ProgramFiles $brand.productName
-$install = if ($Upgrade) { "$defaultInstall Upgrade Test" } else { $defaultInstall }
+if ($CustomDirectory -and !$Upgrade) { throw '-CustomDirectory requires -Upgrade.' }
+# A custom directory directly under the system drive root, as older releases
+# allowed (for example D:\Murge), is upgraded in place and locked down.
+$install = if ($CustomDirectory) { Join-Path "$env:SystemDrive\" "$($brand.productName) Custom Test" }
+           elseif ($Upgrade) { "$defaultInstall Upgrade Test" } else { $defaultInstall }
 $desktop = Join-Path $install "$($brand.executableName).exe"
 $uninstall = Join-Path $install 'uninstall.exe'
 $serviceRoot = Join-Path $env:ProgramData "$($template.namespaceId)\tun-service"
@@ -189,6 +193,27 @@ function Assert-UserData([object[]] $Files) {
     }
 }
 
+function Assert-ProtectedDirectory([string] $Path) {
+    $sid = [Security.Principal.SecurityIdentifier]
+    $acl = Get-Acl -LiteralPath $Path
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne 'S-1-5-32-544') {
+        throw "Custom installation directory is not protected and owned by Administrators: $($acl.Sddl)"
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' -and
+            ([int]$rule.FileSystemRights -band 0x500D0156)) {
+            throw "Custom installation directory grants write access to $($rule.IdentityReference): $($acl.Sddl)"
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $Path -Recurse -Force) {
+        $child = Get-Acl -LiteralPath $file.FullName
+        if ($child.GetOwner($sid).Value -ne 'S-1-5-32-544' -or @($child.GetAccessRules($true, $false, $sid)).Count) {
+            throw "Installed file keeps its own owner or access rules: $($file.FullName) $($child.Sddl)"
+        }
+    }
+    Write-Host "Verified protected custom installation directory $Path."
+}
+
 function Get-ProxySnapshot {
     Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' |
         Select-Object -Property @('ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL') | ConvertTo-Json -Compress
@@ -197,7 +222,7 @@ function Get-ProxySnapshot {
 if ($Upgrade) {
     $asset = "$($brand.productName)_1.2.1_x64-setup.exe"
     $previous = Join-Path $env:RUNNER_TEMP $asset
-    gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP
+    gh release download v1.2.1 --repo $env:GITHUB_REPOSITORY -p $asset -D $env:RUNNER_TEMP --clobber
     if ($LASTEXITCODE -ne 0) { throw 'Unable to download the published 1.2.1 installer.' }
     if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne 'c3cf5cbb7f1fdadb149af69e884bd49b5eed589e30cf3b5788c3a381ca42da08') {
         throw 'Published 1.2.1 installer checksum mismatch.'
@@ -229,6 +254,7 @@ try {
             throw 'Upgrade forked the installation into the default location.'
         }
         Assert-UserData $saved
+        if ($CustomDirectory) { Assert-ProtectedDirectory $install }
         if ([IO.File]::ReadAllText($marker) -ne $oldHash -or (Get-FileHash -LiteralPath $desktop).Hash -eq $oldHash) {
             throw 'In-place update lost service state or kept the old desktop binary.'
         }
@@ -266,5 +292,16 @@ try {
 }
 if ($Upgrade) {
     Assert-UserData $saved
-    Write-Host "Verified 1.2.1 -> $version in-place upgrade, rollback to 1.2.1 and user data retention."
+    # The next run on this runner (-CustomDirectory) expects a clean machine.
+    # The 1.2.1 uninstaller keeps its install-location key, so drop it here.
+    $location = "HKLM:\Software\$($brand.companyName)\$($brand.productName)"
+    if (Test-Path -LiteralPath $location) {
+        Write-Host "Removing the install-location key left by the 1.2.1 uninstaller: $((Get-Item -LiteralPath $location).GetValue(''))"
+        Remove-Item -LiteralPath $location -Recurse -Force
+    }
+    # Likewise the user-data fixture, now that retention has been verified.
+    foreach ($path in "$env:APPDATA/$($brand.appId)", "$env:LOCALAPPDATA/$($brand.appId)", "$env:APPDATA/$($brand.productName)") {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+    Write-Host "Verified 1.2.1 -> $version in-place upgrade at $install, rollback to 1.2.1 and user data retention."
 }
